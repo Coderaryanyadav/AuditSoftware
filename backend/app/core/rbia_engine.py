@@ -1,9 +1,9 @@
 """Pure-Decimal RBI SFB Directions 2026 RBIA Risk Exposure Engine (Para 51J, 51K, 18(3), 22)."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Iterable
+from decimal import ROUND_HALF_UP, Decimal
 
 TWO_DP = Decimal("0.01")
 HUNDRED = Decimal("100.00")
@@ -124,7 +124,7 @@ def validate_methodology_weights(params: Iterable[tuple[str, Decimal]]) -> dict:
         elif axis == "CONTROL":
             control_sum += w
         elif axis == "SPLIT":
-            half = (w / Decimal("2")).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+            half = (w / Decimal(2)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
             inherent_sum += half
             control_sum += w - half
     inherent_sum = q2(inherent_sum)

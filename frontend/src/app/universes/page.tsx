@@ -7,19 +7,99 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { apiFetch } from "@/lib/api";
 
-interface UniversesData {
-  causes: { id: number; display_id: string; title: string; category: string }[];
-  risks: { id: number; display_id: string; risk_statement: string }[];
-  controls: { id: number; display_id: string; control_title: string; control_type: string }[];
-  indent_templates: { id: number; display_id: string; title: string }[];
-  checklist_templates: { id: number; display_id: string; step_title: string; test_type: string }[];
+interface CauseRow {
+  id: number;
+  display_id: string;
+  title: string;
+  category: string;
+  status?: string;
 }
+
+interface RiskRow {
+  id: number;
+  display_id: string;
+  risk_event?: string;
+  potential_consequence?: string;
+  risk_statement: string;
+  cause_id: number | null;
+}
+
+interface ControlRow {
+  id: number;
+  display_id: string;
+  control_title: string;
+  control_type: string;
+  automation_level?: string;
+  risk_id: number | null;
+}
+
+interface IndentTemplateRow {
+  id: number;
+  display_id: string;
+  title: string;
+  request_description?: string;
+  control_id: number | null;
+}
+
+interface ChecklistTemplateRow {
+  id: number;
+  display_id: string;
+  step_title: string;
+  test_type: string;
+  control_id: number | null;
+}
+
+interface UniversesData {
+  causes: CauseRow[];
+  risks: RiskRow[];
+  controls: ControlRow[];
+  indent_templates: IndentTemplateRow[];
+  checklist_templates: ChecklistTemplateRow[];
+}
+
+type TabKey = "CAU" | "RSK" | "CTR" | "IND" | "CHK";
+
+const TABS: { key: TabKey; label: string; badge: string }[] = [
+  { key: "CAU", label: "Causes (CAU)", badge: "CAU" },
+  { key: "RSK", label: "Risks (RSK)", badge: "RSK" },
+  { key: "CTR", label: "Controls (CTR)", badge: "CTR" },
+  { key: "IND", label: "Indent Templates (IND)", badge: "IND" },
+  { key: "CHK", label: "Checklist Templates (CHK)", badge: "CHK" },
+];
 
 export default function UniversesPage() {
   const [data, setData] = useState<UniversesData | null>(null);
-  const [title, setTitle] = useState("");
-  const [category, setCategory] = useState("PROCESS");
+  const [activeTab, setActiveTab] = useState<TabKey>("RSK");
   const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  // CAU form
+  const [cauTitle, setCauTitle] = useState("");
+  const [cauDesc, setCauDesc] = useState("");
+  const [cauCategory, setCauCategory] = useState("PROCESS");
+
+  // RSK form (strictly separated Risk Event + Consequence -> auto-generated Risk Statement)
+  const [rskCauseId, setRskCauseId] = useState<string>("");
+  const [rskEvent, setRskEvent] = useState("");
+  const [rskConsequence, setRskConsequence] = useState("");
+
+  // CTR form
+  const [ctrRiskId, setCtrRiskId] = useState<string>("");
+  const [ctrTitle, setCtrTitle] = useState("");
+  const [ctrDesc, setCtrDesc] = useState("");
+  const [ctrType, setCtrType] = useState("PREVENTIVE");
+  const [ctrAuto, setCtrAuto] = useState("MANUAL");
+
+  // IND template form
+  const [indCtrId, setIndCtrId] = useState<string>("");
+  const [indTitle, setIndTitle] = useState("");
+  const [indDesc, setIndDesc] = useState("");
+
+  // CHK template form
+  const [chkCtrId, setChkCtrId] = useState<string>("");
+  const [chkTitle, setChkTitle] = useState("");
+  const [chkProcedure, setChkProcedure] = useState("");
+  const [chkType, setChkType] = useState("TOE");
 
   function load() {
     apiFetch<UniversesData>("/api/v1/universes")
@@ -27,69 +107,432 @@ export default function UniversesPage() {
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load universes."));
   }
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+  }, []);
+
+  const causeById = new Map((data?.causes ?? []).map((c) => [c.id, c]));
+  const riskById = new Map((data?.risks ?? []).map((r) => [r.id, r]));
+  const controlById = new Map((data?.controls ?? []).map((c) => [c.id, c]));
+
+  const generatedStatement =
+    rskEvent.trim() && rskConsequence.trim()
+      ? `Risk of ${rskConsequence.trim()} due to ${rskEvent.trim()}`
+      : "";
 
   async function addCause(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch("/api/v1/universes/causes", {
-      method: "POST",
-      body: JSON.stringify({ title, category }),
-    });
-    setTitle("");
-    load();
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiFetch<{ display_id: string }>("/api/v1/universes/causes", {
+        method: "POST",
+        body: JSON.stringify({
+          title: cauTitle,
+          description: cauDesc.trim() || null,
+          category: cauCategory,
+        }),
+      });
+      setCauTitle("");
+      setCauDesc("");
+      setMsg(`Created Master Cause ${res.display_id}`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create cause.");
+    }
   }
 
-  const sections = [
-    { label: `Causes (CAU)`, count: data?.causes.length ?? 0, rows: (data?.causes ?? []).map((r) => ({ id: r.display_id, text: `${r.title} [${r.category}]` })) },
-    { label: `Risks (RSK)`, count: data?.risks.length ?? 0, rows: (data?.risks ?? []).map((r) => ({ id: r.display_id, text: r.risk_statement })) },
-    { label: `Controls (CTR)`, count: data?.controls.length ?? 0, rows: (data?.controls ?? []).map((r) => ({ id: r.display_id, text: `${r.control_title} [${r.control_type}]` })) },
-    { label: `Templates (IND / CHK)`, count: (data?.indent_templates.length ?? 0) + (data?.checklist_templates.length ?? 0), rows: [
-      ...(data?.indent_templates ?? []).map((r) => ({ id: r.display_id, text: r.title })),
-      ...(data?.checklist_templates ?? []).map((r) => ({ id: r.display_id, text: `${r.step_title} [${r.test_type}]` })),
-    ]},
-  ];
+  async function addRisk(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiFetch<{ display_id: string; risk_statement: string }>("/api/v1/universes/risks", {
+        method: "POST",
+        body: JSON.stringify({
+          cause_id: rskCauseId ? Number(rskCauseId) : null,
+          risk_event: rskEvent,
+          potential_consequence: rskConsequence,
+        }),
+      });
+      setRskEvent("");
+      setRskConsequence("");
+      setRskCauseId("");
+      setMsg(`Created ${res.display_id}: "${res.risk_statement}"`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create risk.");
+    }
+  }
+
+  async function addControl(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiFetch<{ display_id: string }>("/api/v1/universes/controls", {
+        method: "POST",
+        body: JSON.stringify({
+          risk_id: ctrRiskId ? Number(ctrRiskId) : null,
+          control_title: ctrTitle,
+          control_description: ctrDesc,
+          control_type: ctrType,
+          automation_level: ctrAuto,
+        }),
+      });
+      setCtrTitle("");
+      setCtrDesc("");
+      setCtrRiskId("");
+      setMsg(`Created Master Control ${res.display_id}`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create control.");
+    }
+  }
+
+  async function addIndentTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiFetch<{ display_id: string }>("/api/v1/universes/indents", {
+        method: "POST",
+        body: JSON.stringify({
+          control_id: indCtrId ? Number(indCtrId) : null,
+          title: indTitle,
+          request_description: indDesc,
+        }),
+      });
+      setIndTitle("");
+      setIndDesc("");
+      setIndCtrId("");
+      setMsg(`Created Indent Template ${res.display_id}`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create indent template.");
+    }
+  }
+
+  async function addChecklistTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiFetch<{ display_id: string }>("/api/v1/universes/checklists", {
+        method: "POST",
+        body: JSON.stringify({
+          control_id: chkCtrId ? Number(chkCtrId) : null,
+          step_title: chkTitle,
+          test_procedure: chkProcedure,
+          test_type: chkType,
+        }),
+      });
+      setChkTitle("");
+      setChkProcedure("");
+      setChkCtrId("");
+      setMsg(`Created Checklist Template ${res.display_id}`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create checklist template.");
+    }
+  }
+
+  const counts: Record<TabKey, number> = {
+    CAU: data?.causes.length ?? 0,
+    RSK: data?.risks.length ?? 0,
+    CTR: data?.controls.length ?? 0,
+    IND: data?.indent_templates.length ?? 0,
+    CHK: data?.checklist_templates.length ?? 0,
+  };
 
   return (
     <AppShell>
       <PageHeader
-        title="5 Reusable Master Universes"
-        code="CRCIC Chain"
-        subtitle="Cause (CAU) → Risk (RSK) → Control (CTR) → Indent Template (IND) → Checklist Template (CHK)."
+        title="5 Reusable Master Universes (CRCIC Chain)"
+        code="CAU → RSK → CTR → IND → CHK"
+        subtitle="Strict risk taxonomy: Cause (CAU) → Risk Event + Consequence/Impact → Risk Statement (RSK) → Control (CTR) → Templates (IND/CHK)."
       />
-      {error && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
+      {error && <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
+      {msg && <div role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
 
-      <form onSubmit={addCause} className="mb-4 flex flex-wrap gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
-        <input required value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New Master Cause (CAU) title" className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs focus:border-[#0F1E33] focus:outline-none" />
-        <select value={category} onChange={(e) => setCategory(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
-          {["SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE"].map((c) => <option key={c} value={c}>{c}</option>)}
-        </select>
-        <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">+ Add CAU</button>
-      </form>
+      {/* 5-Tab Switcher matching Reference UI */}
+      <div className="mb-4 flex flex-wrap gap-2">
+        {TABS.map((t) => {
+          const active = activeTab === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setActiveTab(t.key)}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                active
+                  ? "bg-[#0F1E33] text-white shadow-sm"
+                  : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <span>{t.label}</span>
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                  active ? "bg-white/15 text-sky-200" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {counts[t.key]}
+              </span>
+            </button>
+          );
+        })}
+      </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        {sections.map((sec) => (
-          <div key={sec.label} className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-[#E5E9F0] bg-slate-50/70 px-4 py-3 text-xs font-semibold text-[#0F172A]">
-              <span>{sec.label}</span>
-              <span className="rounded-md border border-[#E5E9F0] bg-white px-2 py-0.5 font-mono text-[10px]">{sec.count}</span>
+      {/* TAB 1: CAUSES (CAU) */}
+      {activeTab === "CAU" && (
+        <div className="space-y-4">
+          <form onSubmit={addCause} className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">+ Add Master Cause (CAU) Record</div>
+            <div className="grid gap-2.5 sm:grid-cols-4">
+              <input required value={cauTitle} onChange={(e) => setCauTitle(e.target.value)} placeholder="Cause title (underlying vulnerability / control weakness)" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px] focus:border-[#0F1E33] focus:outline-none sm:col-span-2" />
+              <select value={cauCategory} onChange={(e) => setCauCategory(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                {["SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE"].map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">+ Add CAU</button>
+              <input value={cauDesc} onChange={(e) => setCauDesc(e.target.value)} placeholder="Optional description / root-cause guidance" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px] focus:border-[#0F1E33] focus:outline-none sm:col-span-4" />
             </div>
-            <div className="divide-y divide-slate-100 text-xs">
-              {sec.rows.length === 0 ? (
-                <div className="p-4">
-                  <EmptyState title={`No ${sec.label} yet`} description="Add records here or promote inline entries from an Audit Workspace (AUD)." />
-                </div>
+          </form>
+          <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
+            <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-[#0F172A]">
+              Master Causes Library (CAU) — {counts.CAU} records
+            </div>
+            <div className="divide-y divide-slate-100">
+              {counts.CAU === 0 ? (
+                <div className="p-4"><EmptyState title="No Master Causes yet" description="Add underlying vulnerabilities (CAU) above to anchor your risk taxonomy." /></div>
               ) : (
-                sec.rows.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-2 px-4 py-2.5 hover:bg-slate-50/60">
-                    <span className="truncate font-medium text-slate-800">{r.text}</span>
-                    <IdBadge id={r.id} />
+                data?.causes.map((c) => (
+                  <div key={c.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
+                    <div className="min-w-0">
+                      <span className="font-medium text-slate-900">{c.title}</span>
+                      <span className="ml-2 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">{c.category}</span>
+                    </div>
+                    <IdBadge id={c.display_id} />
                   </div>
                 ))
               )}
             </div>
           </div>
-        ))}
-      </div>
+        </div>
+      )}
+
+      {/* TAB 2: RISKS (RSK) */}
+      {activeTab === "RSK" && (
+        <div className="space-y-4">
+          <form onSubmit={addRisk} className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">+ Add Master RSK Record</div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Upstream Cause (CAU)</label>
+                <select value={rskCauseId} onChange={(e) => setRskCauseId(e.target.value)} className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                  <option value="">— Optional Link to CAU —</option>
+                  {(data?.causes ?? []).map((c) => (
+                    <option key={c.id} value={c.id}>{c.display_id} — {c.title}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Risk Event (Short Title) *</label>
+                <input required value={rskEvent} onChange={(e) => setRskEvent(e.target.value)} placeholder="e.g. Unauthorized CBS Emergency Deployment" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-[13px] focus:border-[#0F1E33] focus:outline-none" />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">Consequence / Impact *</label>
+                <input required value={rskConsequence} onChange={(e) => setRskConsequence(e.target.value)} placeholder="e.g. CBS downtime or customer ledger corruption" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-[13px] focus:border-[#0F1E33] focus:outline-none" />
+              </div>
+            </div>
+            {generatedStatement && (
+              <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950">
+                <span className="font-semibold">Auto-Generated Risk Statement:</span> &ldquo;{generatedStatement}&rdquo;
+              </div>
+            )}
+            <div className="mt-3 flex justify-end">
+              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">+ Add Master RSK</button>
+            </div>
+          </form>
+
+          <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
+            <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-[#0F172A]">
+              Master Risks Library (RSK) — {counts.RSK} records
+            </div>
+            <div className="divide-y divide-slate-100">
+              {counts.RSK === 0 ? (
+                <div className="p-4"><EmptyState title="No Master Risks yet" description="Link a Cause (CAU) and enter Risk Event + Consequence/Impact above." /></div>
+              ) : (
+                data?.risks.map((r) => {
+                  const parentCause = r.cause_id ? causeById.get(r.cause_id) : null;
+                  return (
+                    <div key={r.display_id} className="px-4 py-3 text-[13px] hover:bg-slate-50/60">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <IdBadge id={r.display_id} />
+                          {parentCause && (
+                            <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                              ← {parentCause.display_id}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <p className="mt-1.5 font-medium text-slate-900">{r.risk_statement}</p>
+                      {(r.risk_event || r.potential_consequence) && (
+                        <div className="mt-1 flex flex-wrap gap-4 text-[11px] text-slate-500">
+                          {r.risk_event && <span><strong className="text-slate-700">Event:</strong> {r.risk_event}</span>}
+                          {r.potential_consequence && <span><strong className="text-slate-700">Impact:</strong> {r.potential_consequence}</span>}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: CONTROLS (CTR) */}
+      {activeTab === "CTR" && (
+        <div className="space-y-4">
+          <form onSubmit={addControl} className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">+ Add Master Control (CTR) Record</div>
+            <div className="grid gap-2.5 sm:grid-cols-4">
+              <select value={ctrRiskId} onChange={(e) => setCtrRiskId(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                <option value="">— Optional Link to RSK —</option>
+                {(data?.risks ?? []).map((r) => <option key={r.id} value={r.id}>{r.display_id} — {r.risk_event || r.risk_statement.slice(0, 48)}</option>)}
+              </select>
+              <input required value={ctrTitle} onChange={(e) => setCtrTitle(e.target.value)} placeholder="Control Title" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px]" />
+              <select value={ctrType} onChange={(e) => setCtrType(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                <option value="PREVENTIVE">PREVENTIVE</option>
+                <option value="DETECTIVE">DETECTIVE</option>
+                <option value="CORRECTIVE">CORRECTIVE</option>
+              </select>
+              <select value={ctrAuto} onChange={(e) => setCtrAuto(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                <option value="MANUAL">MANUAL</option>
+                <option value="SEMI_AUTOMATED">SEMI_AUTOMATED</option>
+                <option value="AUTOMATED">AUTOMATED</option>
+              </select>
+              <input required value={ctrDesc} onChange={(e) => setCtrDesc(e.target.value)} placeholder="Control description & frequency" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px] sm:col-span-3" />
+              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">+ Add CTR</button>
+            </div>
+          </form>
+          <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
+            <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-[#0F172A]">
+              Master Controls Library (CTR) — {counts.CTR} records
+            </div>
+            <div className="divide-y divide-slate-100">
+              {counts.CTR === 0 ? (
+                <div className="p-4"><EmptyState title="No Master Controls yet" description="Add preventive, detective, or corrective controls linked to risks (RSK)." /></div>
+              ) : (
+                data?.controls.map((c) => {
+                  const parentRisk = c.risk_id ? riskById.get(c.risk_id) : null;
+                  return (
+                    <div key={c.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
+                      <div className="min-w-0">
+                        <span className="font-medium text-slate-900">{c.control_title}</span>
+                        <span className="ml-2 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">{c.control_type}</span>
+                        {c.automation_level && <span className="ml-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">{c.automation_level}</span>}
+                        {parentRisk && <span className="ml-2 font-mono text-[10px] text-slate-500">← {parentRisk.display_id}</span>}
+                      </div>
+                      <IdBadge id={c.display_id} />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: INDENT TEMPLATES (IND) */}
+      {activeTab === "IND" && (
+        <div className="space-y-4">
+          <form onSubmit={addIndentTemplate} className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">+ Add Indent Template (IND)</div>
+            <div className="grid gap-2.5 sm:grid-cols-4">
+              <select value={indCtrId} onChange={(e) => setIndCtrId(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                <option value="">— Optional Link to CTR —</option>
+                {(data?.controls ?? []).map((c) => <option key={c.id} value={c.id}>{c.display_id} — {c.control_title}</option>)}
+              </select>
+              <input required value={indTitle} onChange={(e) => setIndTitle(e.target.value)} placeholder="Indent / PBC Request Title" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px]" />
+              <input required value={indDesc} onChange={(e) => setIndDesc(e.target.value)} placeholder="Evidence required from auditee" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px]" />
+              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">+ Add IND</button>
+            </div>
+          </form>
+          <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
+            <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-[#0F172A]">
+              Indent / PBC Templates (IND) — {counts.IND} records
+            </div>
+            <div className="divide-y divide-slate-100">
+              {counts.IND === 0 ? (
+                <div className="p-4"><EmptyState title="No Indent Templates yet" description="Define reusable PBC evidence requests linked to controls (CTR)." /></div>
+              ) : (
+                data?.indent_templates.map((i) => {
+                  const parentCtr = i.control_id ? controlById.get(i.control_id) : null;
+                  return (
+                    <div key={i.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-900">{i.title}</div>
+                        {i.request_description && <div className="text-[11px] text-slate-500">{i.request_description}</div>}
+                        {parentCtr && <span className="font-mono text-[10px] text-slate-500">← {parentCtr.display_id}</span>}
+                      </div>
+                      <IdBadge id={i.display_id} />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: CHECKLIST TEMPLATES (CHK) */}
+      {activeTab === "CHK" && (
+        <div className="space-y-4">
+          <form onSubmit={addChecklistTemplate} className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">+ Add Checklist Template (CHK)</div>
+            <div className="grid gap-2.5 sm:grid-cols-4">
+              <select value={chkCtrId} onChange={(e) => setChkCtrId(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                <option value="">— Optional Link to CTR —</option>
+                {(data?.controls ?? []).map((c) => <option key={c.id} value={c.id}>{c.display_id} — {c.control_title}</option>)}
+              </select>
+              <input required value={chkTitle} onChange={(e) => setChkTitle(e.target.value)} placeholder="Test Step Title" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px]" />
+              <select value={chkType} onChange={(e) => setChkType(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                <option value="TOD">TOD (Test of Design)</option>
+                <option value="TOE">TOE (Test of Effectiveness)</option>
+                <option value="SUBSTANTIVE">SUBSTANTIVE</option>
+              </select>
+              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">+ Add CHK</button>
+              <input required value={chkProcedure} onChange={(e) => setChkProcedure(e.target.value)} placeholder="Detailed audit test procedure" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px] sm:col-span-4" />
+            </div>
+          </form>
+          <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
+            <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-[#0F172A]">
+              Checklist Templates (CHK) — {counts.CHK} records
+            </div>
+            <div className="divide-y divide-slate-100">
+              {counts.CHK === 0 ? (
+                <div className="p-4"><EmptyState title="No Checklist Templates yet" description="Define reusable ToD/ToE/Substantive test steps linked to controls (CTR)." /></div>
+              ) : (
+                data?.checklist_templates.map((c) => {
+                  const parentCtr = c.control_id ? controlById.get(c.control_id) : null;
+                  return (
+                    <div key={c.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
+                      <div className="min-w-0">
+                        <span className="font-medium text-slate-900">{c.step_title}</span>
+                        <span className="ml-2 rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800">{c.test_type}</span>
+                        {parentCtr && <span className="ml-2 font-mono text-[10px] text-slate-500">← {parentCtr.display_id}</span>}
+                      </div>
+                      <IdBadge id={c.display_id} />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </AppShell>
   );
 }

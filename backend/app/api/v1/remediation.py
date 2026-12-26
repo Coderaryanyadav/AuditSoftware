@@ -3,9 +3,9 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
-from app.core.upload_guard import validate_upload
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,7 +27,8 @@ from app.core.report_builder import (
     build_executive_summary_pptx,
 )
 from app.core.time_utils import utc_now
-from app.models.modules import AuditChecklist, MasterCause, ObservationRca
+from app.core.upload_guard import validate_upload
+from app.models.modules import AuditChecklist, MasterCause, MasterRisk, ObservationRca
 from app.models.rbia import ActionPlan, Audit, AuditEntity, AuditScopeRisk, Observation
 
 router = APIRouter(tags=["remediation"])
@@ -72,6 +73,8 @@ async def list_observations(
     obs_rows = (await session.execute(select(Observation).order_by(Observation.id.desc()))).scalars().all()
     acts = (await session.execute(select(ActionPlan).order_by(ActionPlan.id))).scalars().all()
     rcas = (await session.execute(select(ObservationRca))).scalars().all()
+    scope_risks = {sr.id: sr for sr in (await session.execute(select(AuditScopeRisk))).scalars().all()}
+    master_risks = {mr.display_id: mr for mr in (await session.execute(select(MasterRisk))).scalars().all()}
     acts_by_obs: dict[int, list[dict]] = {}
     for a in acts:
         acts_by_obs.setdefault(a.observation_id, []).append(
@@ -97,23 +100,34 @@ async def list_observations(
                 "promoted_cause_display_id": r.promoted_cause_display_id,
             }
         )
-    return [
-        {
-            "id": o.id,
-            "display_id": o.display_id,
-            "audit_id": o.audit_id,
-            "title": o.title,
-            "severity": o.severity,
-            "status": o.status,
-            "observation_owner_email": o.observation_owner_email,
-            "due_date": o.due_date.isoformat() if o.due_date else None,
-            "extension_count": o.extension_count,
-            "is_repeat_finding": o.is_repeat_finding,
-            "actions": acts_by_obs.get(o.id, []),
-            "rcas": rcas_by_obs.get(o.id, []),
-        }
-        for o in obs_rows
-    ]
+    result = []
+    for o in obs_rows:
+        sr = scope_risks.get(o.scope_risk_id) if o.scope_risk_id else None
+        mr = master_risks.get(sr.risk_display_id) if sr else None
+        result.append(
+            {
+                "id": o.id,
+                "display_id": o.display_id,
+                "audit_id": o.audit_id,
+                "title": o.title,
+                "criteria_condition": o.criteria_condition,
+                "recommendation": o.recommendation,
+                "severity": o.severity,
+                "status": o.status,
+                "observation_owner_email": o.observation_owner_email,
+                "due_date": o.due_date.isoformat() if o.due_date else None,
+                "extension_count": o.extension_count,
+                "is_repeat_finding": o.is_repeat_finding,
+                "scope_risk_display_id": sr.risk_display_id if sr else None,
+                "risk_statement": (mr.risk_statement if mr else sr.risk_title) if sr else None,
+                "potential_consequence": mr.potential_consequence if mr else None,
+                "inherent_matrix_cell": sr.inherent_matrix_cell if sr else None,
+                "residual_matrix_cell": sr.residual_matrix_cell if sr else None,
+                "actions": acts_by_obs.get(o.id, []),
+                "rcas": rcas_by_obs.get(o.id, []),
+            }
+        )
+    return result
 
 
 @router.post("/observations", status_code=201)

@@ -1,7 +1,6 @@
 """Phase 3: 5 Master Universes (CAU, RSK, CTR, IND, CHK), Standards Crosswalk (STD, CSM), and AI Ingestion (ING)."""
 from __future__ import annotations
 
-import hashlib
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -9,10 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
 from app.core.audit_logger import write_audit_log
-from app.core.upload_guard import validate_upload
 from app.core.database import get_db
 from app.core.ids import generate_display_id
 from app.core.time_utils import utc_now
+from app.core.upload_guard import validate_upload
 from app.models.modules import (
     ControlStandardMapping,
     IngestionStagingItem,

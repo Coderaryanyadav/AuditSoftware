@@ -161,6 +161,11 @@ export default function UsersAdminPage() {
               </div>
             ))}
           </div>
+          <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5 font-mono text-[10px] text-slate-600">
+            <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5">ClamAV Hook: Ready</span>
+            <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5">S3 WORM Archive: ops/</span>
+            <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-800">Partitions: 12 Mo Auto</span>
+          </div>
         </div>
       </div>
 

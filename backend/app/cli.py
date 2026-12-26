@@ -6,6 +6,7 @@ Usage:
 import argparse
 import asyncio
 from datetime import date
+
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
@@ -64,9 +65,22 @@ def main() -> None:
     b.add_argument("--domain", required=True, help="Official bank email domain (e.g. yourbank.com)")
     b.add_argument("--name", default="Head of Internal Audit", help="Full name of HIA_CAE")
 
+    s = sub.add_parser("seed-jana-demo", help="Opt-in seed of Jana Small Finance Bank demo data")
+    s.add_argument("--confirm-demo", action="store_true", required=True, help="Explicitly confirm loading demo data")
+
+    r = sub.add_parser("reset-demo", help="Clear demo records while keeping primary HIA user")
+    r.add_argument("--confirm-reset", action="store_true", required=True, help="Explicitly confirm clearing demo data")
+    r.add_argument("--keep-email", default="hia@yourbank.com", help="Primary HIA email to retain")
+
     args = parser.parse_args()
     if args.command == "bootstrap-hia":
         asyncio.run(bootstrap_hia(args.email, args.domain, args.name))
+    elif args.command == "seed-jana-demo":
+        from app.demo_seed import seed_jana_demo
+        asyncio.run(seed_jana_demo())
+    elif args.command == "reset-demo":
+        from app.demo_seed import reset_demo_data
+        asyncio.run(reset_demo_data(args.keep_email))
 
 
 if __name__ == "__main__":

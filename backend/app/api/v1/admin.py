@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import func, select
@@ -249,6 +250,7 @@ async def full_bank_export(
     import json
     import re
     import zipfile
+
     from fastapi.responses import StreamingResponse
     from sqlalchemy import text
 
@@ -295,3 +297,177 @@ async def full_bank_export(
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="sentinel_rbia_full_bank_export.zip"'},
     )
+
+
+class PolicyConfigUpdateIn(BaseModel):
+    bank_name: str = "Small Finance Bank"
+    primary_domain: str = "yourbank.com"
+    financial_year_start_month: int = 4
+    currency_symbol: str = "₹"
+    low_max: str = "1.66"
+    medium_max: str = "2.33"
+    high_max: str = "3.00"
+    freq_eh_vh_h_months: int = 12
+    freq_medium_months: int = 24
+    freq_low_months: int = 36
+    regulatory_ceiling_months: int = 36
+    ceiling_watch_months: int = 30
+    ceiling_warn_months: int = 33
+    fin_low_max_inr: str = "1000000.00"
+    fin_med_max_inr: str = "10000000.00"
+    rbi_fmr_threshold_inr: str = "100000.00"
+    customer_high_threshold: int = 100
+    deduct_high_obs: str = "15.00"
+    deduct_med_obs: str = "5.00"
+    deduct_low_obs: str = "1.00"
+    deduct_repeat_obs: str = "5.00"
+    deduct_chk_fail_per_pct: str = "0.50"
+    high_obs_anti_dilution_cap: str = "69.99"
+    extension_abuse_threshold: int = 2
+    staff_tenure_min_years: int = 3
+    otp_ttl_minutes: int = 5
+    otp_max_attempts: int = 3
+    session_timeout_minutes: int = 30
+    magic_link_expiry_days: int = 7
+    acb_resolution_note: str | None = None
+
+
+@router.get("/policy-config")
+async def get_policy_config(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    from sqlalchemy import text
+
+    row = (
+        await session.execute(
+            text("SELECT * FROM bank_policy_config ORDER BY version DESC LIMIT 1")
+        )
+    ).mappings().first()
+    if not row:
+        return {
+            "version": 0,
+            "policy_configured": False,
+            "bank_name": "Small Finance Bank",
+            "primary_domain": "yourbank.com",
+            "financial_year_start_month": 4,
+            "currency_symbol": "₹",
+            "low_max": "1.66",
+            "medium_max": "2.33",
+            "high_max": "3.00",
+            "freq_eh_vh_h_months": 12,
+            "freq_medium_months": 24,
+            "freq_low_months": 36,
+            "regulatory_ceiling_months": 36,
+            "ceiling_watch_months": 30,
+            "ceiling_warn_months": 33,
+            "fin_low_max_inr": "1000000.00",
+            "fin_med_max_inr": "10000000.00",
+            "rbi_fmr_threshold_inr": "100000.00",
+            "customer_high_threshold": 100,
+            "deduct_high_obs": "15.00",
+            "deduct_med_obs": "5.00",
+            "deduct_low_obs": "1.00",
+            "deduct_repeat_obs": "5.00",
+            "deduct_chk_fail_per_pct": "0.50",
+            "high_obs_anti_dilution_cap": "69.99",
+            "extension_abuse_threshold": 2,
+            "staff_tenure_min_years": 3,
+            "otp_ttl_minutes": 5,
+            "otp_max_attempts": 3,
+            "session_timeout_minutes": 30,
+            "magic_link_expiry_days": 7,
+            "acb_resolution_note": None,
+        }
+    return {k: (str(v) if v is not None and not isinstance(v, (bool, int, str, list, dict)) else v) for k, v in dict(row).items()}
+
+
+@router.put("/policy-config")
+async def save_policy_config(
+    payload: PolicyConfigUpdateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    from decimal import Decimal
+    from sqlalchemy import text
+
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may modify Bank Policy configuration.")
+    cur_ver = (await session.execute(text("SELECT COALESCE(MAX(version), 0) FROM bank_policy_config"))).scalar_one()
+    next_ver = int(cur_ver) + 1
+
+    await session.execute(
+        text(
+            """
+            INSERT INTO bank_policy_config (
+                version, policy_configured, bank_name, primary_domain, financial_year_start_month, currency_symbol,
+                low_max, medium_max, high_max,
+                freq_eh_vh_h_months, freq_medium_months, freq_low_months,
+                regulatory_ceiling_months, ceiling_watch_months, ceiling_warn_months,
+                fin_low_max_inr, fin_med_max_inr, rbi_fmr_threshold_inr, customer_high_threshold,
+                deduct_high_obs, deduct_med_obs, deduct_low_obs, deduct_repeat_obs, deduct_chk_fail_per_pct, high_obs_anti_dilution_cap,
+                extension_abuse_threshold, staff_tenure_min_years,
+                otp_ttl_minutes, otp_max_attempts, session_timeout_minutes, magic_link_expiry_days,
+                acb_resolution_note, updated_by_email
+            ) VALUES (
+                :ver, true, :bank_name, :primary_domain, :fy_m, :curr,
+                :low_max, :med_max, :high_max,
+                :f_h, :f_m, :f_l,
+                :f_ceil, :f_watch, :f_warn,
+                :fin_l, :fin_m, :fmr, :cust_h,
+                :d_h, :d_m, :d_l, :d_rep, :d_chk, :cap,
+                :ext_t, :ten_y,
+                :otp_t, :otp_m, :sess_m, :ml_d,
+                :note, :actor
+            )
+            """
+        ),
+        {
+            "ver": next_ver,
+            "bank_name": payload.bank_name.strip(),
+            "primary_domain": payload.primary_domain.strip().lower().lstrip("@"),
+            "fy_m": payload.financial_year_start_month,
+            "curr": payload.currency_symbol.strip(),
+            "low_max": Decimal(payload.low_max),
+            "med_max": Decimal(payload.medium_max),
+            "high_max": Decimal(payload.high_max),
+            "f_h": payload.freq_eh_vh_h_months,
+            "f_m": payload.freq_medium_months,
+            "f_l": payload.freq_low_months,
+            "f_ceil": payload.regulatory_ceiling_months,
+            "f_watch": payload.ceiling_watch_months,
+            "f_warn": payload.ceiling_warn_months,
+            "fin_l": Decimal(payload.fin_low_max_inr),
+            "fin_m": Decimal(payload.fin_med_max_inr),
+            "fmr": Decimal(payload.rbi_fmr_threshold_inr),
+            "cust_h": payload.customer_high_threshold,
+            "d_h": Decimal(payload.deduct_high_obs),
+            "d_m": Decimal(payload.deduct_med_obs),
+            "d_l": Decimal(payload.deduct_low_obs),
+            "d_rep": Decimal(payload.deduct_repeat_obs),
+            "d_chk": Decimal(payload.deduct_chk_fail_per_pct),
+            "cap": Decimal(payload.high_obs_anti_dilution_cap),
+            "ext_t": payload.extension_abuse_threshold,
+            "ten_y": payload.staff_tenure_min_years,
+            "otp_t": payload.otp_ttl_minutes,
+            "otp_m": payload.otp_max_attempts,
+            "sess_m": payload.session_timeout_minutes,
+            "ml_d": payload.magic_link_expiry_days,
+            "note": payload.acb_resolution_note,
+            "actor": principal.email,
+        },
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ADMIN",
+        action_type="UPDATE",
+        record_id=f"POLICY-v{next_ver}",
+        new_value_json={"bank_name": payload.bank_name, "version": next_ver, "acb_note": payload.acb_resolution_note},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "version": next_ver, "policy_configured": True}

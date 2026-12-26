@@ -3,18 +3,41 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #f5f7fa;
+  --bg-canvas: #f4f6f9;
   --bg-surface: #ffffff;
-  --border-subtle: #e5e9f0;
-  --sidebar-bg: #0f1e33;
+  --border-subtle: #e2e8f0;
+  --sidebar-bg: #0f2942;
   --sidebar-active: #1e324b;
   --ink-primary: #0f172a;
   --ink-secondary: #475569;
+  --ink-muted: #64748b;
+  --risk-c-bg: #fef2f2;
+  --risk-c-border: #fecaca;
+  --risk-c-text: #991b1b;
+  --risk-bf-bg: #fdf2f8;
+  --risk-bf-border: #fbcfe8;
+  --risk-bf-text: #9d174d;
+  --risk-aei-bg: #fff7ed;
+  --risk-aei-border: #fed7aa;
+  --risk-aei-text: #9a3412;
+  --risk-dh-bg: #fefce8;
+  --risk-dh-border: #fef08a;
+  --risk-dh-text: #854d0e;
+  --risk-g-bg: #f0fdfa;
+  --risk-g-border: #99f6e4;
+  --risk-g-text: #115e59;
+}
+
+html {
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
+  line-height: 1.5;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
@@ -46,5 +69,33 @@ a,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Board-ready print/PDF styling for /governance and /findings */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 12px !important;
+  }
+  aside,
+  header,
+  nav,
+  button,
+  .print\:hidden {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .shadow-sm,
+  .shadow-lg {
+    box-shadow: none !important;
+  }
+  .rounded-xl {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

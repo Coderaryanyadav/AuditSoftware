@@ -1,20 +1,20 @@
 from datetime import date, datetime
-from decimal import Decimal
+
 from sqlalchemy import (
+    CHAR,
     BigInteger,
     Boolean,
-    CHAR,
     CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
     Integer,
-    Numeric,
     String,
     Text,
 )
 from sqlalchemy.dialects.postgresql import INET, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
+
 from app.core.database import Base
 from app.core.time_utils import utc_now
 

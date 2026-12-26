@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from app.core.upload_guard import validate_upload
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from app.core.rbia_engine import (
     validate_methodology_weights,
 )
 from app.core.time_utils import utc_now
+from app.core.upload_guard import validate_upload
 from app.models.foundation import AuditLog, User
 from app.models.rbia import (
     AnnualAuditPlan,
@@ -473,7 +474,10 @@ async def upload_methodology_minutes(
     # Row-locked re-read prevents overwriting minutes if a concurrent lock committed during file.read()
     mth_locked = (
         await session.execute(
-            select(RbiaMethodology).where(RbiaMethodology.id == methodology_id).with_for_update()
+            select(RbiaMethodology)
+            .where(RbiaMethodology.id == methodology_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if not mth_locked or mth_locked.status == "ACB_APPROVED_LOCKED":

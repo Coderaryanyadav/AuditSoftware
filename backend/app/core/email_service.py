@@ -1,7 +1,9 @@
 """Production async SMTP email transport via aiosmtplib (Zero simulated inbox)."""
 from email.message import EmailMessage
+
 import aiosmtplib
 from fastapi import HTTPException, status
+
 from app.core.config import get_settings
 
 settings = get_settings()

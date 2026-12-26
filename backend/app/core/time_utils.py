@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -6,7 +6,7 @@ IST = ZoneInfo("Asia/Kolkata")
 
 def utc_now() -> datetime:
     """Return timezone-aware UTC datetime for PostgreSQL TIMESTAMPTZ storage."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def format_ist(dt: datetime | None) -> str | None:
@@ -14,5 +14,5 @@ def format_ist(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S IST")

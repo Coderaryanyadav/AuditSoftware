@@ -16,6 +16,9 @@ interface ScopeRisk {
   manager_signed_off: boolean;
 }
 interface WorkspaceData { audit: AuditRow; scope_risks: ScopeRisk[]; }
+interface CarriedObs { id: number; display_id: string; title: string; severity: string; origin_audit_display_id: string; }
+interface ReviewNote { id: number; target_module: string; target_id: string; author_email: string; note_text: string; status: string; }
+interface TimesheetRow { id: number; auditor_email: string; work_date: string; man_days: string; notes: string | null; }
 
 const MF_CELLS = [
   { key: "P4", label: "Tail-Risk · 3 · 100%", zone: "PINK" }, { key: "P2", label: "6 · 50–75%", zone: "PINK" }, { key: "P1", label: "9 · 100%", zone: "PINK" },
@@ -41,6 +44,12 @@ export default function AuditsWorkspacePage() {
   const [indSpoc, setIndSpoc] = useState("");
   const [chkTitle, setChkTitle] = useState("");
   const [chkType, setChkType] = useState<"TOD" | "TOE" | "SUBSTANTIVE">("TOE");
+  const [carried, setCarried] = useState<CarriedObs[]>([]);
+  const [notes, setNotes] = useState<ReviewNote[]>([]);
+  const [timesheets, setTimesheets] = useState<TimesheetRow[]>([]);
+  const [noteText, setNoteText] = useState("");
+  const [tsDate, setTsDate] = useState("");
+  const [tsDays, setTsDays] = useState("1.00");
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,9 +64,41 @@ export default function AuditsWorkspacePage() {
   }, []);
 
   useEffect(() => {
-    if (!selectedId) { setWs(null); return; }
+    if (!selectedId) { setWs(null); setCarried([]); setNotes([]); setTimesheets([]); return; }
     apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`).then(setWs).catch((err) => setError(err.message));
+    apiFetch<CarriedObs[]>(`/api/v1/audits/${selectedId}/carried-forward`).then(setCarried).catch(() => setCarried([]));
+    apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`).then(setNotes).catch(() => setNotes([]));
+    apiFetch<TimesheetRow[]>(`/api/v1/audits/${selectedId}/timesheets`).then(setTimesheets).catch(() => setTimesheets([]));
   }, [selectedId]);
+
+  async function addReviewNote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedId || !noteText.trim()) return;
+    await apiFetch(`/api/v1/audits/${selectedId}/review-notes`, {
+      method: "POST",
+      body: JSON.stringify({ target_module: "AUD", target_id: ws?.audit.display_id ?? String(selectedId), note_text: noteText.trim() }),
+    });
+    setNoteText("");
+    setNotes(await apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`));
+  }
+
+  async function resolveNote(noteId: number) {
+    if (!selectedId) return;
+    await apiFetch(`/api/v1/review-notes/${noteId}/resolve`, { method: "PATCH" });
+    setNotes(await apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`));
+  }
+
+  async function addTimesheet(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedId || !tsDate) return;
+    await apiFetch(`/api/v1/audits/${selectedId}/timesheets`, {
+      method: "POST",
+      body: JSON.stringify({ work_date: tsDate, man_days: tsDays }),
+    });
+    setTsDate("");
+    setTimesheets(await apiFetch<TimesheetRow[]>(`/api/v1/audits/${selectedId}/timesheets`));
+    setMsg("Timesheet entry logged.");
+  }
 
   async function launchAudit(e: React.FormEvent) {
     e.preventDefault();
@@ -150,6 +191,19 @@ export default function AuditsWorkspacePage() {
       {error && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
       {msg && <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
 
+      {carried.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+          <div className="font-semibold">Carried Forward ({carried.length}) — Unresolved Prior-Cycle Observations</div>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {carried.map((c) => (
+              <span key={c.display_id} className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2 py-0.5 font-mono text-[11px]">
+                <IdBadge id={c.display_id} /> [{c.severity}] {c.title} (from {c.origin_audit_display_id})
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       {showLaunch && (
         <form onSubmit={launchAudit} className="mb-4 grid gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-4">
           <select value={launchEntityId} onChange={(e) => setLaunchEntityId(Number(e.target.value))} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
@@ -163,7 +217,10 @@ export default function AuditsWorkspacePage() {
 
       <div className="mb-4 rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#0F172A]">Per-Audit Risk Prioritisation Matrix ({viewMode === "INHERENT" ? "Inherent" : "Residual"} M × F)</h2>
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">Risk Audit Matrix (M × F) — Risk Priority Rating ({viewMode === "INHERENT" ? "Inherent" : "Residual"})</h2>
+            <p className="text-[11px] text-slate-500">Priority Zone (P1–P5) vs. Standard Zone (S1–S4) — distinct from the Macro Entity Composite Risk Rating (Cells A–I).</p>
+          </div>
           <div className="flex items-center gap-2">
             <div className="inline-flex rounded-lg border border-[#E5E9F0] bg-slate-50 p-0.5 text-xs">
               <button type="button" onClick={() => setViewMode("INHERENT")} className={`rounded-md px-3 py-1 font-medium ${viewMode === "INHERENT" ? "bg-white text-[#0F172A] shadow-sm" : "text-slate-600"}`}>Inherent</button>
@@ -234,8 +291,8 @@ export default function AuditsWorkspacePage() {
           <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-5 py-3 text-xs font-semibold text-[#0F172A]">
             Scoped Risks (Auto-Sorted P1 → S4) — {ws?.scope_risks.length ?? 0}
           </div>
-          <table className="min-w-full divide-y divide-slate-100 text-xs">
-            <thead className="bg-white text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+          <table className="min-w-full divide-y divide-slate-100 text-[13px]">
+            <thead className="bg-white text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <tr><th className="px-5 py-2.5">Risk ID</th><th className="px-5 py-2.5">Title</th><th className="px-5 py-2.5">Inherent</th><th className="px-5 py-2.5">Residual</th><th className="px-5 py-2.5">Sign-Off</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -258,6 +315,44 @@ export default function AuditsWorkspacePage() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {selectedId && (
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <h3 className="text-xs font-semibold text-[#0F172A]">Workpaper Review Notes ({notes.filter((n) => n.status === "OPEN").length} Open)</h3>
+            <form onSubmit={addReviewNote} className="mt-2 flex gap-2">
+              <input required value={noteText} onChange={(e) => setNoteText(e.target.value)} placeholder="Add manager coaching / review note..." className="h-8 flex-1 rounded-lg border border-slate-300 px-2.5 text-xs" />
+              <button type="submit" className="h-8 rounded-lg bg-[#0F1E33] px-3 text-xs font-semibold text-white">Post</button>
+            </form>
+            <div className="mt-2.5 space-y-1.5">
+              {notes.map((n) => (
+                <div key={n.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-xs">
+                  <span>{n.note_text} <span className="font-mono text-[10px] text-slate-400">({n.status})</span></span>
+                  {n.status === "OPEN" && (
+                    <button type="button" onClick={() => resolveNote(n.id)} className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">Resolve</button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <h3 className="text-xs font-semibold text-[#0F172A]">Auditor Timesheets ({timesheets.length} Entries)</h3>
+            <form onSubmit={addTimesheet} className="mt-2 flex gap-2">
+              <input required type="date" aria-label="Work date" value={tsDate} onChange={(e) => setTsDate(e.target.value)} className="h-8 rounded-lg border border-slate-300 px-2 text-xs" />
+              <input required type="number" step="0.25" min="0.25" max="2" aria-label="Man days" value={tsDays} onChange={(e) => setTsDays(e.target.value)} className="h-8 w-20 rounded-lg border border-slate-300 px-2 font-mono text-xs" />
+              <button type="submit" className="h-8 rounded-lg bg-[#0F1E33] px-3 text-xs font-semibold text-white">Log Days</button>
+            </form>
+            <div className="mt-2.5 space-y-1 font-mono text-[11px] text-slate-600">
+              {timesheets.map((t) => (
+                <div key={t.id} className="flex justify-between border-b border-slate-100 py-1">
+                  <span>{t.work_date} · {t.auditor_email}</span>
+                  <span className="font-semibold text-[#0F172A]">{t.man_days}d</span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </AppShell>

@@ -1,8 +1,8 @@
 """Phase 4: Audit Engagement Workspace (AUD), P1-S4 Matrix, IND Evidence (SHA-256) & CHK Testing."""
 from __future__ import annotations
 
-import hashlib
 from datetime import date, timedelta
+
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select
@@ -15,8 +15,8 @@ from app.core.execution_engine import compute_inherent_magnitude, place_on_mf_ma
 from app.core.ids import generate_display_id
 from app.core.remediation_engine import validate_residual_risk_change
 from app.core.security import generate_opaque_token, sha256_hex
-from app.core.upload_guard import validate_upload
 from app.core.time_utils import utc_now
+from app.core.upload_guard import validate_upload
 from app.models.foundation import MagicLink
 from app.models.modules import AuditChecklist, AuditIndent, MasterCause, MasterControl, MasterRisk
 from app.models.rbia import AnnualAuditPlan, Audit, AuditEntity, AuditScopeRisk, Observation

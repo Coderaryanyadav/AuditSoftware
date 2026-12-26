@@ -1,6 +1,6 @@
 from datetime import timedelta
-from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
-from app.core.upload_guard import validate_upload
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,7 @@ from app.core.security import (
     sha256_hex,
 )
 from app.core.time_utils import format_ist, utc_now
+from app.core.upload_guard import validate_upload
 from app.models.foundation import AuthSession, DomainWhitelist, MagicLink, OtpChallenge, User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -341,3 +342,27 @@ async def magic_decide_ownership(
     )
     await session.commit()
     return {"ok": True, "ownership_status": obs.ownership_status}
+
+
+class ScopedRefineMapIn(BaseModel):
+    draft_comment: str
+
+
+@router.post("/magic/{token}/refine-map")
+async def magic_refine_map(
+    token: str,
+    payload: ScopedRefineMapIn,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+):
+    link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)))).scalar_one_or_none()
+    if not link or link.is_revoked or link.expires_at < utc_now() or link.target_module != "ACT":
+        raise HTTPException(status_code=403, detail="Invalid or unauthorized ACT magic link.")
+    if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
+        raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target ACT.")
+    if not settings.llm_base_url:
+        raise HTTPException(status_code=503, detail="AI service is not configured (LLM_BASE_URL missing).")
+    from app.core.llm_client import refine_map_with_llm
+
+    refined = await refine_map_with_llm(payload.draft_comment)
+    return {"ok": True, "refined_map": refined}

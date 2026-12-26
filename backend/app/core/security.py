@@ -2,8 +2,10 @@ import hashlib
 import hmac
 import secrets
 from collections import defaultdict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+
 from fastapi import Response
+
 from app.core.config import get_settings
 
 settings = get_settings()
@@ -31,7 +33,7 @@ def constant_time_equal(hex_a: str, hex_b: str) -> bool:
 
 
 def check_otp_rate_limit(key: str) -> bool:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     cutoff = now - timedelta(minutes=settings.otp_rate_limit_window_minutes)
     bucket = _rate_buckets[key]
     while bucket and bucket[0] < cutoff:

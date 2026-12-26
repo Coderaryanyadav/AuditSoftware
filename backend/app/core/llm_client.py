@@ -5,8 +5,10 @@ If LLM_BASE_URL is unset or unreachable, strictly raises HTTP 503 AI Service Una
 NEVER emits fake, mocked, or stubbed AI output.
 """
 import json
+
 import httpx
 from fastapi import HTTPException, status
+
 from app.core.config import get_settings
 
 settings = get_settings()

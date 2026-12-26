@@ -1,9 +1,9 @@
 """Phase 5 Residual Risk Lock, Strictly H/M/L Ratings, Parent-Child Roll-Up & 100-Point Rating."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
-from typing import Iterable
+from decimal import ROUND_HALF_UP, Decimal
 
 TWO_DP = Decimal("0.01")
 VALID_RATINGS = frozenset({"H", "M", "L"})
@@ -68,8 +68,7 @@ def compute_100_point_audit_rating(
     score -= Decimal(repeat_obs_count) * Decimal("5.00")
     score -= Decimal(str(chk_failure_rate_pct)) * Decimal("0.50")
 
-    if score < Decimal("0.00"):
-        score = Decimal("0.00")
+    score = max(score, Decimal("0.00"))
     score = score.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
     if score >= Decimal("80.00"):

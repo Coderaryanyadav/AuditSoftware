@@ -1,13 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
 from app.core.database import get_db
-from app.core.llm_client import invoke_llm_json
-from app.models.foundation import AuditLog
 from app.core.ids import generate_display_id
+from app.core.llm_client import invoke_llm_json
 from app.core.time_utils import utc_now
+from app.models.foundation import AuditLog
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession

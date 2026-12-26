@@ -73,7 +73,7 @@ export default function MagicLinkPage() {
   async function onRefineMap() {
     setError(null); setMsg(null); setRefining(true);
     try {
-      const res = await apiFetch<{ refined_map?: string }>("/api/v1/ai/refine-map", {
+      const res = await apiFetch<{ refined_map?: string }>(`/api/v1/auth/magic/${encodeURIComponent(token)}/refine-map`, {
         method: "POST",
         body: JSON.stringify({ draft_comment: mapText }),
       });
@@ -172,8 +172,8 @@ export default function MagicLinkPage() {
                   onChange={(e) => setEvidenceFile(e.target.files?.[0] ?? null)}
                   className="block w-full text-xs text-slate-600 file:mr-3 file:rounded file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
                 />
-                <button type="submit" disabled={!evidenceFile} className="h-9 w-full rounded-lg bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
-                  Submit Evidence
+                <button type="submit" disabled={!evidenceFile || busy} className="h-9 w-full rounded-lg bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
+                  {busy ? "Uploading…" : "Submit Evidence"}
                 </button>
               </form>
             )}

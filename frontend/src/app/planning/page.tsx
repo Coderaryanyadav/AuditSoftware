@@ -109,8 +109,11 @@ export default function PlanningPage() {
       {msg && <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">{msg}</div>}
 
       <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-[#0F172A]">Live 3×3 Risk Exposure Matrix (Inherent Risk × Control Risk)</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">Risk Exposure Matrix (Cells A–I) — Composite Risk Rating / Entity Risk Category</h2>
+            <p className="text-[11px] text-slate-500">Overall Risk Exposure Rating derived from Inherent Risk × Control Risk (distinct from the Audit Risk Priority Rating P1–S4).</p>
+          </div>
           <span className="font-mono text-[11px] text-slate-500">{totalPlotted} entities plotted</span>
         </div>
         <div className="grid grid-cols-3 gap-3">

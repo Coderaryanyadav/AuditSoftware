@@ -29,7 +29,7 @@ async def test_healthz_and_readyz_with_security_headers() -> None:
 async def test_magic_link_get_invalid_token_returns_410() -> None:
     async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
         r = await client.get("/api/v1/auth/magic/nonexistent-token-for-bot-check")
-        assert r.status_code in (404, 410)
+        assert r.status_code == 410
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,11 @@
 import shutil
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
-from app.core.database import AsyncSessionLocal
+
 from app.api.v1 import (
     admin,
     ai,
@@ -16,13 +18,39 @@ from app.api.v1 import (
     remediation,
     search,
     universes,
+    upgrades,
 )
 from app.core.config import get_settings
+from app.core.database import AsyncSessionLocal
 from app.core.security_headers import SecurityHeadersMiddleware
+from app.core.time_utils import utc_now
 
 settings = get_settings()
 
-app = FastAPI(title="SFB RBIA Production API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Ensure next 12 monthly audit_logs WORM partitions exist on startup."""
+    try:
+        now = utc_now()
+        async with AsyncSessionLocal() as session:
+            for i in range(12):
+                y1, m1 = automation._month_add(now.year, now.month, i)
+                y2, m2 = automation._month_add(now.year, now.month, i + 1)
+                part_name = f"audit_logs_{y1}_{m1:02d}"
+                await session.execute(
+                    text(
+                        f"CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF audit_logs "
+                        f"FOR VALUES FROM ('{y1}-{m1:02d}-01 00:00:00+00') TO ('{y2}-{m2:02d}-01 00:00:00+00');"
+                    )
+                )
+            await session.commit()
+    except Exception:
+        pass
+    yield
+
+
+app = FastAPI(title="SFB RBIA Production API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -75,3 +103,4 @@ app.include_router(execution.router, prefix="/api/v1")
 app.include_router(remediation.router, prefix="/api/v1")
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1")
+app.include_router(upgrades.router, prefix="/api/v1")

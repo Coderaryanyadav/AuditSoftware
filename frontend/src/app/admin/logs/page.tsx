@@ -77,8 +77,8 @@ export default function AuditLogsPage() {
             <div className="p-5"><EmptyState title="No audit log records yet" description="Every CREATE, VIEW, UPDATE, APPROVE, LOCK, and OTP event will appear here automatically." /></div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-100 text-xs">
-                <thead className="bg-white text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <table className="min-w-full divide-y divide-slate-100 text-[13px]">
+                <thead className="bg-white text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <tr><th className="px-4 py-2.5">Log ID</th><th className="px-4 py-2.5">Timestamp (IST)</th><th className="px-4 py-2.5">Action</th><th className="px-4 py-2.5">Module / Record</th><th className="px-4 py-2.5">Actor</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">

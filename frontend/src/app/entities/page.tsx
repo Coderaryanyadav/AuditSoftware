@@ -117,8 +117,8 @@ export default function EntitiesPage() {
       ) : (
         <div className="overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-100 text-xs">
-              <thead className="bg-slate-50/70 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            <table className="min-w-full divide-y divide-slate-100 text-[13px]">
+              <thead className="bg-slate-50/70 text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
                 <tr>
                   <th className="px-5 py-3">Entity ID</th>
                   <th className="px-5 py-3">Entity &amp; Business Activity</th>

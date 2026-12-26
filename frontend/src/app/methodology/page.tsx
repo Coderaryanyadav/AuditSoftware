@@ -20,6 +20,7 @@ export default function MethodologyPage() {
   const [resDate, setResDate] = useState("");
   const [refNo, setRefNo] = useState("");
   const [pdfUrl, setPdfUrl] = useState("");
+  const [uploadingPdf, setUploadingPdf] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,6 +48,32 @@ export default function MethodologyPage() {
     await apiFetch(`/api/v1/methodologies/${id}/load-sfb-benchmark`, { method: "POST" });
     setMsg("Loaded SFB Industry Benchmark (Inherent 100.00% / Control 100.00%).");
     load();
+  }
+
+  async function uploadMinutes(file: File | null) {
+    if (!file || !active) return;
+    setError(null); setMsg(null); setUploadingPdf(true);
+    try {
+      const apiBase = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`${apiBase}/api/v1/methodologies/${active.id}/upload-minutes`, {
+        method: "POST",
+        credentials: "include",
+        body: fd,
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({} as { detail?: string }));
+        throw new Error(body.detail || `Upload failed (HTTP ${res.status})`);
+      }
+      const data = (await res.json()) as { safe_filename: string; sha256: string };
+      setPdfUrl(`upload://${data.safe_filename}`);
+      setMsg(`Minutes PDF verified (SHA-256: ${data.sha256.slice(0, 12)}…)`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Minutes PDF upload failed.");
+    } finally {
+      setUploadingPdf(false);
+    }
   }
 
   async function lockMth(e: React.FormEvent) {
@@ -140,11 +167,25 @@ export default function MethodologyPage() {
           </div>
 
           {active.status !== "ACB_APPROVED_LOCKED" && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
+              <strong>Pending Approval (Maker-Checker):</strong> {rows.filter((r) => r.status !== "ACB_APPROVED_LOCKED").length} draft version(s) awaiting ACB Approval &amp; Lock.
+            </div>
+          )}
+
+          {active.status !== "ACB_APPROVED_LOCKED" && (
             <form onSubmit={lockMth} className="grid gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-4">
-              <input required type="date" value={resDate} onChange={(e) => setResDate(e.target.value)} className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
-              <input required value={refNo} onChange={(e) => setRefNo(e.target.value)} placeholder="ACB Resolution Ref #" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
-              <input required value={pdfUrl} onChange={(e) => setPdfUrl(e.target.value)} placeholder="Signed Minutes PDF path/URL" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
-              <button disabled={!active.weights_valid} type="submit" className="h-9 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-40">
+              <input required type="date" aria-label="ACB Resolution Date" value={resDate} onChange={(e) => setResDate(e.target.value)} className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
+              <input required aria-label="ACB Resolution Reference" value={refNo} onChange={(e) => setRefNo(e.target.value)} placeholder="ACB Resolution Ref #" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
+              <label className="flex h-9 cursor-pointer items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100">
+                <input
+                  type="file"
+                  accept=".pdf"
+                  className="sr-only"
+                  onChange={(e) => uploadMinutes(e.target.files?.[0] ?? null)}
+                />
+                {uploadingPdf ? "Uploading PDF…" : pdfUrl ? "✓ Minutes PDF Uploaded" : "↑ Upload Signed PDF"}
+              </label>
+              <button disabled={!active.weights_valid || !pdfUrl || uploadingPdf} type="submit" className="h-9 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-40">
                 Lock Methodology (ACB)
               </button>
             </form>

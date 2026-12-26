@@ -1,7 +1,9 @@
 import re
+
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.time_utils import utc_now
 from app.models.foundation import IdSequence
 
