@@ -1,6 +1,6 @@
 appId: com.sentinel.rbia
-productName: Sentinel RBIA
-copyright: Copyright © 2026 Sentinel RBIA
+productName: PRAMAAN
+copyright: Copyright © 2026 PRAMAAN
 directories:
   output: dist
 files:
@@ -15,7 +15,7 @@ mac:
         - arm64
         - x64
 dmg:
-  title: Sentinel RBIA
+  title: PRAMAAN
   contents:
     - x: 130
       y: 220

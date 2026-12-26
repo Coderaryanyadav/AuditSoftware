@@ -1,9 +1,9 @@
 {
   "name": "sentinel-rbia-desktop",
   "version": "1.0.0",
-  "description": "Sentinel RBIA — Small Finance Bank Risk-Based Internal Audit Desktop Client",
+  "description": "PRAMAAN — Small Finance Bank Risk-Based Internal Audit Desktop Client",
   "main": "main.js",
-  "author": "Sentinel RBIA",
+  "author": "PRAMAAN",
   "license": "PROPRIETARY",
   "scripts": {
     "start": "electron .",

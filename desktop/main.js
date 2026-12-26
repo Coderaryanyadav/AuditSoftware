@@ -74,7 +74,7 @@ async function createWindow() {
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: "warning",
       title: "Backend Server Unreachable",
-      message: `Unable to reach Sentinel RBIA backend at ${cfg.backendUrl}.`,
+      message: `Unable to reach PRAMAAN backend at ${cfg.backendUrl}.`,
       detail: "Ensure the Docker/backend server is running, then click Retry.",
       buttons: ["Retry", "Continue Anyway"],
       defaultId: 0,

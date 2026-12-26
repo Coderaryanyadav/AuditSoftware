@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from app.core.upload_guard import validate_upload
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -446,6 +447,52 @@ async def lock_methodology(
     )
     await session.commit()
     return {"ok": True, "display_id": mth.display_id, "status": mth.status}
+
+
+@router.post("/methodologies/{methodology_id}/upload-minutes")
+async def upload_methodology_minutes(
+    methodology_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology minutes cannot be overwritten.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if meta["extension"] != ".pdf":
+        raise HTTPException(status_code=400, detail="ACB Minutes must be a valid PDF file.")
+
+    # Row-locked re-read prevents overwriting minutes if a concurrent lock committed during file.read()
+    mth_locked = (
+        await session.execute(
+            select(RbiaMethodology).where(RbiaMethodology.id == methodology_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not mth_locked or mth_locked.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology minutes cannot be overwritten.")
+
+    mth_locked.acb_minutes_pdf_url = f"upload://{meta['safe_filename']}"
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="UPDATE",
+        record_id=mth_locked.display_id,
+        new_value_json={"acb_minutes_file": meta["safe_filename"], "sha256": meta["sha256"]},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
 
 
 @router.post("/methodologies/{methodology_id}/clone", status_code=201)

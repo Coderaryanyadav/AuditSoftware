@@ -1,5 +1,6 @@
 from datetime import timedelta
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
+from app.core.upload_guard import validate_upload
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -253,3 +254,90 @@ async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, response: Resp
     await session.commit()
     set_session_cookie(response, raw_sess, settings.magic_session_ttl_minutes * 60)
     return {"ok": True, "target_record_id": link.target_record_id}
+
+
+class ScopedOwnershipIn(BaseModel):
+    decision: str
+    reason: str | None = None
+
+
+@router.post("/magic/{token}/evidence")
+async def magic_upload_evidence(
+    token: str,
+    request: Request,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+):
+    from app.models.modules import AuditIndent
+
+    link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)))).scalar_one_or_none()
+    if not link or link.is_revoked or link.expires_at < utc_now() or link.target_module != "IND":
+        raise HTTPException(status_code=403, detail="Invalid or unauthorized IND magic link.")
+    if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
+        raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target IND.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id))).scalar_one_or_none()
+    if not ind:
+        raise HTTPException(status_code=404, detail="Indent not found.")
+    ind.evidence_file_name = meta["safe_filename"]
+    ind.evidence_sha256 = meta["sha256"]
+    ind.uploaded_by_email = principal.email
+    ind.uploaded_at_utc = utc_now()
+    ind.status = "SUBMITTED"
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="IND",
+        action_type="UPDATE",
+        record_id=ind.display_id,
+        new_value_json={"safe_filename": meta["safe_filename"], "sha256": meta["sha256"]},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
+
+
+@router.post("/magic/{token}/ownership")
+async def magic_decide_ownership(
+    token: str,
+    payload: ScopedOwnershipIn,
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+):
+    from app.models.rbia import Observation
+
+    link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)))).scalar_one_or_none()
+    if not link or link.is_revoked or link.expires_at < utc_now() or link.target_module != "OBS":
+        raise HTTPException(status_code=403, detail="Invalid or unauthorized OBS magic link.")
+    if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
+        raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target OBS.")
+    dec = payload.decision.strip().upper()
+    if dec not in ("ACCEPTED", "DENIED"):
+        raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
+    if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
+        raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
+    obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    obs.ownership_status = dec
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="OBS",
+        action_type="STATUS_CHANGE",
+        record_id=obs.display_id,
+        new_value_json={"ownership_status": dec, "reason": payload.reason},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "ownership_status": obs.ownership_status}

@@ -3,13 +3,14 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
+from app.core.upload_guard import validate_upload
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, require_audit_function
+from app.api.deps import Principal, get_current_principal, require_audit_function
 from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.execution_engine import check_p1_p5_manager_signoff
@@ -149,6 +150,8 @@ async def update_observation_status(obs_id: int, status_value: str, principal: P
         raise HTTPException(status_code=404, detail="Observation not found.")
     target = status_value.strip().upper()
     if target == "VERIFIED_CLOSED":
+        if principal.email.lower() == (obs.observation_owner_email or "").lower():
+            raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Observation owner cannot verify-close their own observation.")
         acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
         try:
             validate_observation_closure([{"status": a.status, "closure_workpaper_url": a.closure_workpaper_url} for a in acts])
@@ -157,6 +160,65 @@ async def update_observation_status(obs_id: int, status_value: str, principal: P
     obs.status = target
     await session.commit()
     return {"ok": True, "status": obs.status}
+
+
+@router.post("/observations/{obs_id}/raising-workpaper")
+async def upload_raising_workpaper(
+    obs_id: int,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    obs.raising_workpaper_url = f"upload://{meta['safe_filename']}"
+    await session.commit()
+    return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
+
+
+class OwnershipDecisionIn(BaseModel):
+    decision: str
+    reason: str | None = None
+
+
+@router.post("/observations/{obs_id}/ownership")
+async def decide_observation_ownership(
+    obs_id: int,
+    payload: OwnershipDecisionIn,
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    if not principal.is_audit_function and principal.scoped_target_record_id != obs.display_id:
+        raise HTTPException(status_code=403, detail="Forbidden: scoped session cannot modify this observation.")
+    dec = payload.decision.strip().upper()
+    if dec not in ("ACCEPTED", "DENIED"):
+        raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
+    if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
+        raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
+    obs.ownership_status = dec
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="OBS",
+        action_type="STATUS_CHANGE",
+        record_id=obs.display_id,
+        new_value_json={"ownership_status": dec, "reason": payload.reason},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "ownership_status": obs.ownership_status}
 
 
 @router.post("/observations/{obs_id}/actions", status_code=201)
@@ -188,8 +250,11 @@ async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Pr
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
     new_status = payload.status.strip().upper()
-    if new_status == "VERIFIED_CLOSED" and not (payload.closure_workpaper_url or act.closure_workpaper_url):
-        raise HTTPException(status_code=422, detail="Closure Workpaper URL is mandatory to verify/close an ACT.")
+    if new_status == "VERIFIED_CLOSED":
+        if principal.email.lower() == (act.action_owner_email or "").lower():
+            raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Action owner cannot verify-close their own action plan.")
+        if not (payload.closure_workpaper_url or act.closure_workpaper_url):
+            raise HTTPException(status_code=422, detail="Closure Workpaper URL is mandatory to verify/close an ACT.")
     act.status = new_status
     if payload.management_comments is not None:
         act.management_comments = payload.management_comments
@@ -199,6 +264,26 @@ async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Pr
         act.closure_workpaper_url = payload.closure_workpaper_url
     await session.commit()
     return {"ok": True, "status": act.status}
+
+
+@router.post("/actions/{act_id}/closure-workpaper")
+async def upload_closure_workpaper(
+    act_id: int,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id))).scalar_one_or_none()
+    if not act:
+        raise HTTPException(status_code=404, detail="Action plan not found.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    act.closure_workpaper_url = f"upload://{meta['safe_filename']}"
+    await session.commit()
+    return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
 
 
 @router.post("/observations/{obs_id}/rcas", status_code=201)

@@ -59,7 +59,7 @@ export default function LoginPage() {
             </svg>
           </div>
           <div>
-            <div className="text-sm font-bold tracking-wider">SENTINEL RBIA</div>
+            <div className="text-sm font-bold tracking-wider">PRAMAAN</div>
             <div className="text-[10px] font-semibold tracking-widest text-slate-400">SFB RBIA PLATFORM</div>
           </div>
         </div>
@@ -94,7 +94,7 @@ export default function LoginPage() {
             <div className="text-[11px] font-semibold uppercase tracking-wider text-sky-700">
               Passwordless Portal Access
             </div>
-            <h2 className="mt-1 text-xl font-semibold text-[#0F172A]">Sign in to Sentinel RBIA</h2>
+            <h2 className="mt-1 text-xl font-semibold text-[#0F172A]">Sign in to PRAMAAN</h2>
             <p className="mt-1 text-xs text-slate-500">Enter your whitelisted bank email to receive a 6-digit OTP.</p>
           </div>
 

@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SENTINEL RBIA — Small Finance Bank Internal Audit",
+  title: "PRAMAAN — Small Finance Bank Internal Audit",
   description: "RBI (Small Finance Banks – Internal Audit Function) Directions, 2026",
 };
 

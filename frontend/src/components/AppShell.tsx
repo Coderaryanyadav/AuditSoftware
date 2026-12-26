@@ -39,7 +39,7 @@ const MODULE_ROUTES: Record<string, string> = {
 const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10" },
   { href: "/governance", label: "Board Report", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6" },
-  { href: "/planning", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" },
+  { href: "/entities", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" },
   { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4" },
   { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8" },
   { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
@@ -50,10 +50,10 @@ const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[
   {
     prefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"],
     tabs: [
-      { href: "/entities", label: "Entities" },
-      { href: "/methodology", label: "Methodology" },
-      { href: "/risk-assessment", label: "Risk Assessment" },
-      { href: "/planning", label: "Matrix & Plan" },
+      { href: "/entities", label: "1. Entities" },
+      { href: "/methodology", label: "2. Methodology" },
+      { href: "/risk-assessment", label: "3. Risk Assessment" },
+      { href: "/planning", label: "4. Matrix & Plan" },
     ],
   },
   {
@@ -234,7 +234,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isNavActive = (item: NavItem) =>
     item.href === "/" ? pathname === "/" : item.matchPrefixes.some((p) => pathname.startsWith(p));
 
-  const pageTitle = PAGE_TITLES[pathname] ?? "SENTINEL RBIA";
+  const pageTitle = PAGE_TITLES[pathname] ?? "PRAMAAN";
   const isTtlWarning = remaining !== "30:00" && remaining < "05:00";
 
   const sidebarContent = (isCompact: boolean) => (
@@ -248,7 +248,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           {!isCompact && (
             <div className="leading-tight">
-              <div className="text-[12px] font-bold tracking-wider text-white">SENTINEL RBIA</div>
+              <div className="text-[12px] font-bold tracking-wider text-white">PRAMAAN</div>
               <div className="text-[9px] font-semibold tracking-widest text-slate-400">SFB RBIA PLATFORM</div>
             </div>
           )}
