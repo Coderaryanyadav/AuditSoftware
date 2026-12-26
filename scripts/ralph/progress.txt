@@ -1,0 +1,22 @@
+# Ralph Progress Log — Sentinel RBIA
+Started: 2026-12-27
+---
+
+## Codebase Patterns
+- Backend tests: run `test_production_invariants.py` from repo root (`python3 -m unittest backend/tests/test_production_invariants.py -v`), and `test_security_hardening.py` inside Docker (`docker compose exec -T backend python -m unittest tests/test_security_hardening.py -v`) because `fastapi` is installed in the container, not host Python.
+- Database math: strictly `Decimal` / `NUMERIC` — never `float(`.
+- Ratings: strictly `H`, `M`, `L` — never `"Critical"`.
+- Frontend API calls: always use `apiFetch` (`credentials: 'include'`) from `frontend/src/lib/api.ts`.
+- Air-gapped UI: zero `next/font/google` or external CDN URLs in `frontend/src/`.
+- File uploads: always call `app.core.upload_guard.validate_upload(filename, raw)` before storing metadata or computing hashes.
+---
+
+## 2026-12-27 - US-001, US-002, US-003, US-004 (Initial Ralph Loop Pass)
+- US-001: Revoked `AuthSession.is_revoked = True` in PostgreSQL on `POST /api/v1/auth/logout` and logged `LOGOUT` to `audit_logs` (`backend/app/api/v1/auth.py`).
+- US-002: Added `↓ Full Bank Export (ZIP)` button in `/admin/users` wired to `POST /api/v1/admin/full-bank-export` with `credentials: "include"` (`frontend/src/app/admin/users/page.tsx`).
+- US-003: Changed audit log `action_type` to `OVERRIDE` when `is_external_vendor_override=True` on `POST /api/v1/admin/domains` (`backend/app/api/v1/admin.py`).
+- US-004: Expanded `backend/tests/test_security_hardening.py` with empty-file, invalid-extension, and static route coverage checks (`test_all_upload_endpoints_call_validate_upload`).
+- **Learnings for future iterations:**
+  - `test_security_hardening.py` must run inside the `sfb_rbia_backend` container because `fastapi` is not installed in global macOS Python.
+  - Project root does not yet have a `.git` repo; initialize with `git init` before running `coderabbit review --uncommitted` or branch-based `ralph.sh` runs.
+---

@@ -1,0 +1,64 @@
+import hashlib
+import hmac
+import secrets
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+from fastapi import Response
+from app.core.config import get_settings
+
+settings = get_settings()
+_rate_buckets: dict[str, deque[datetime]] = defaultdict(deque)
+
+
+def generate_otp_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def generate_opaque_token(nbytes: int = 32) -> str:
+    return secrets.token_urlsafe(nbytes)
+
+
+def sha256_hex(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def hash_otp(email: str, otp_code: str, purpose: str, scope_hash: str = "") -> str:
+    return sha256_hex(f"{email.strip().lower()}|{otp_code.strip()}|{purpose}|{scope_hash}")
+
+
+def constant_time_equal(hex_a: str, hex_b: str) -> bool:
+    return hmac.compare_digest(hex_a.encode("utf-8"), hex_b.encode("utf-8"))
+
+
+def check_otp_rate_limit(key: str) -> bool:
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=settings.otp_rate_limit_window_minutes)
+    bucket = _rate_buckets[key]
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= settings.otp_rate_limit_max:
+        return False
+    bucket.append(now)
+    return True
+
+
+def set_session_cookie(response: Response, raw_token: str, max_age_seconds: int) -> None:
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=raw_token,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        max_age=max_age_seconds,
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        path="/",
+    )

@@ -1,0 +1,25 @@
+appId: com.sentinel.rbia
+productName: Sentinel RBIA
+copyright: Copyright © 2026 Sentinel RBIA
+directories:
+  output: dist
+files:
+  - main.js
+  - preload.js
+  - package.json
+mac:
+  category: public.app-category.finance
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+dmg:
+  title: Sentinel RBIA
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications

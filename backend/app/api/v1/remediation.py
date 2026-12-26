@@ -1,0 +1,298 @@
+"""Phase 5: Observations (OBS), Child Actions (ACT), RCA, 100-pt Finalization & Binary Reports."""
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.execution_engine import check_p1_p5_manager_signoff
+from app.core.ids import generate_display_id
+from app.core.remediation_engine import (
+    calculate_parent_due_date,
+    compute_100_point_audit_rating,
+    validate_observation_closure,
+    validate_severity_hml,
+)
+from app.core.report_builder import (
+    build_audit_report_docx,
+    build_audit_report_pdf,
+    build_executive_summary_pptx,
+)
+from app.core.time_utils import utc_now
+from app.models.modules import AuditChecklist, MasterCause, ObservationRca
+from app.models.rbia import ActionPlan, Audit, AuditEntity, AuditScopeRisk, Observation
+
+router = APIRouter(tags=["remediation"])
+
+
+class ObservationCreateIn(BaseModel):
+    audit_id: int
+    scope_risk_id: int | None = None
+    title: str
+    criteria_condition: str
+    recommendation: str
+    severity: str
+    is_repeat_finding: bool = False
+    observation_owner_email: EmailStr
+    raising_workpaper_url: str
+
+
+class ActionCreateIn(BaseModel):
+    action_description: str
+    action_owner_email: EmailStr
+    department: str
+    target_date: date
+
+
+class ActionUpdateIn(BaseModel):
+    status: str
+    management_comments: str | None = None
+    closure_evidence_url: str | None = None
+    closure_workpaper_url: str | None = None
+
+
+class RcaCreateIn(BaseModel):
+    category: str
+    why_summary: str
+
+
+@router.get("/observations")
+async def list_observations(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    obs_rows = (await session.execute(select(Observation).order_by(Observation.id.desc()))).scalars().all()
+    acts = (await session.execute(select(ActionPlan).order_by(ActionPlan.id))).scalars().all()
+    rcas = (await session.execute(select(ObservationRca))).scalars().all()
+    acts_by_obs: dict[int, list[dict]] = {}
+    for a in acts:
+        acts_by_obs.setdefault(a.observation_id, []).append(
+            {
+                "id": a.id,
+                "display_id": a.display_id,
+                "action_description": a.action_description,
+                "action_owner_email": a.action_owner_email,
+                "department": a.department,
+                "target_date": a.target_date.isoformat(),
+                "status": a.status,
+                "closure_workpaper_url": a.closure_workpaper_url,
+            }
+        )
+    rcas_by_obs: dict[int, list[dict]] = {}
+    for r in rcas:
+        rcas_by_obs.setdefault(r.observation_id, []).append(
+            {
+                "id": r.id,
+                "display_id": r.display_id,
+                "category": r.category,
+                "why_summary": r.why_summary,
+                "promoted_cause_display_id": r.promoted_cause_display_id,
+            }
+        )
+    return [
+        {
+            "id": o.id,
+            "display_id": o.display_id,
+            "audit_id": o.audit_id,
+            "title": o.title,
+            "severity": o.severity,
+            "status": o.status,
+            "observation_owner_email": o.observation_owner_email,
+            "due_date": o.due_date.isoformat() if o.due_date else None,
+            "extension_count": o.extension_count,
+            "is_repeat_finding": o.is_repeat_finding,
+            "actions": acts_by_obs.get(o.id, []),
+            "rcas": rcas_by_obs.get(o.id, []),
+        }
+        for o in obs_rows
+    ]
+
+
+@router.post("/observations", status_code=201)
+async def create_observation(payload: ObservationCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    try:
+        sev = validate_severity_hml(payload.severity)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not payload.raising_workpaper_url.strip():
+        raise HTTPException(status_code=422, detail="Raising Workpaper URL is mandatory to raise an OBS.")
+    did = await generate_display_id(session, "OBS", year=utc_now().year)
+    obs = Observation(
+        display_id=did,
+        audit_id=payload.audit_id,
+        scope_risk_id=payload.scope_risk_id,
+        title=payload.title.strip(),
+        criteria_condition=payload.criteria_condition.strip(),
+        recommendation=payload.recommendation.strip(),
+        severity=sev,
+        is_repeat_finding=payload.is_repeat_finding,
+        observation_owner_email=payload.observation_owner_email.strip().lower(),
+        raising_workpaper_url=payload.raising_workpaper_url.strip(),
+        status="OPEN",
+    )
+    session.add(obs)
+    await session.commit()
+    return {"id": obs.id, "display_id": did, "severity": sev}
+
+
+@router.patch("/observations/{obs_id}/status")
+async def update_observation_status(obs_id: int, status_value: str, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    target = status_value.strip().upper()
+    if target == "VERIFIED_CLOSED":
+        acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
+        try:
+            validate_observation_closure([{"status": a.status, "closure_workpaper_url": a.closure_workpaper_url} for a in acts])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    obs.status = target
+    await session.commit()
+    return {"ok": True, "status": obs.status}
+
+
+@router.post("/observations/{obs_id}/actions", status_code=201)
+async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    did = await generate_display_id(session, "ACT", year=utc_now().year)
+    act = ActionPlan(
+        display_id=did,
+        observation_id=obs_id,
+        action_description=payload.action_description.strip(),
+        action_owner_email=payload.action_owner_email.strip().lower(),
+        department=payload.department.strip(),
+        target_date=payload.target_date,
+        status="OPEN",
+    )
+    session.add(act)
+    await session.flush()
+    all_acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
+    obs.due_date = calculate_parent_due_date([{"status": a.status, "target_date": a.target_date} for a in all_acts])
+    await session.commit()
+    return {"id": act.id, "display_id": did, "parent_due_date": obs.due_date.isoformat() if obs.due_date else None}
+
+
+@router.patch("/actions/{act_id}")
+async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id))).scalar_one_or_none()
+    if not act:
+        raise HTTPException(status_code=404, detail="Action plan not found.")
+    new_status = payload.status.strip().upper()
+    if new_status == "VERIFIED_CLOSED" and not (payload.closure_workpaper_url or act.closure_workpaper_url):
+        raise HTTPException(status_code=422, detail="Closure Workpaper URL is mandatory to verify/close an ACT.")
+    act.status = new_status
+    if payload.management_comments is not None:
+        act.management_comments = payload.management_comments
+    if payload.closure_evidence_url is not None:
+        act.closure_evidence_url = payload.closure_evidence_url
+    if payload.closure_workpaper_url is not None:
+        act.closure_workpaper_url = payload.closure_workpaper_url
+    await session.commit()
+    return {"ok": True, "status": act.status}
+
+
+@router.post("/observations/{obs_id}/rcas", status_code=201)
+async def add_rca(obs_id: int, payload: RcaCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "RCA", year=utc_now().year)
+    rca = ObservationRca(display_id=did, observation_id=obs_id, category=payload.category.upper(), why_summary=payload.why_summary.strip())
+    session.add(rca)
+    await session.commit()
+    return {"id": rca.id, "display_id": did}
+
+
+@router.post("/rcas/{rca_id}/promote-cau")
+async def promote_rca_to_cau(rca_id: int, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    rca = (await session.execute(select(ObservationRca).where(ObservationRca.id == rca_id))).scalar_one_or_none()
+    if not rca:
+        raise HTTPException(status_code=404, detail="RCA not found.")
+    cau_did = await generate_display_id(session, "CAU", year=utc_now().year)
+    session.add(MasterCause(display_id=cau_did, title=rca.why_summary[:200], description=rca.why_summary, category=rca.category))
+    rca.promoted_cause_display_id = cau_did
+    await session.commit()
+    return {"ok": True, "cause_display_id": cau_did}
+
+
+@router.post("/audits/{audit_id}/finalize")
+async def finalize_audit(audit_id: int, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    risks = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id))).scalars().all()
+    unsigned = check_p1_p5_manager_signoff([{"risk_display_id": r.risk_display_id, "inherent_matrix_cell": r.inherent_matrix_cell, "manager_signed_off": r.manager_signed_off} for r in risks])
+    if unsigned:
+        raise HTTPException(status_code=422, detail=f"P1-P5 risks missing Audit_Manager sign-off: {', '.join(unsigned)}")
+
+    obs_rows = (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all()
+    chk_rows = (await session.execute(select(AuditChecklist).where(AuditChecklist.audit_id == audit_id))).scalars().all()
+    fail_rate = Decimal("0.00")
+    if chk_rows:
+        fails = sum(1 for c in chk_rows if c.result == "FAIL")
+        fail_rate = (Decimal(fails) / Decimal(len(chk_rows))) * Decimal("100.00")
+
+    rating = compute_100_point_audit_rating(
+        high_obs_count=sum(1 for o in obs_rows if o.severity == "H"),
+        medium_obs_count=sum(1 for o in obs_rows if o.severity == "M"),
+        low_obs_count=sum(1 for o in obs_rows if o.severity == "L"),
+        repeat_obs_count=sum(1 for o in obs_rows if o.is_repeat_finding),
+        chk_failure_rate_pct=fail_rate,
+    )
+    aud.control_health_score = rating["control_health_score"]
+    aud.report_rating = rating["report_rating"]
+    aud.status = "FINALIZED"
+    aud.finalized_at_utc = utc_now()
+
+    # Closed-loop feedback to Entity
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
+    if ent:
+        ent.last_closed_audit_date = date.today()
+
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="AUD", action_type="LOCK", record_id=aud.display_id, audit_id_context=aud.display_id, new_value_json={"score": str(aud.control_health_score), "rating": aud.report_rating}, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"ok": True, "control_health_score": str(aud.control_health_score), "report_rating": aud.report_rating}
+
+
+@router.get("/audits/{audit_id}/report/{fmt}")
+async def download_audit_report(audit_id: int, fmt: str, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
+    obs_rows = (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all()
+    data = {
+        "display_id": aud.display_id,
+        "entity_name": ent.entity_name if ent else "N/A",
+        "audit_title": aud.audit_title,
+        "control_health_score": str(aud.control_health_score or "100.00"),
+        "report_rating": aud.report_rating or "L",
+        "observations": [
+            {
+                "display_id": o.display_id,
+                "title": o.title,
+                "severity": o.severity,
+                "criteria_condition": o.criteria_condition,
+                "recommendation": o.recommendation,
+                "risk_statement": "",
+                "impact_summary": "",
+                "rca_summary": "",
+            }
+            for o in obs_rows
+        ],
+    }
+    f = fmt.lower()
+    if f == "pptx":
+        return Response(content=build_executive_summary_pptx(data), media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Executive_Summary.pptx"'})
+    if f == "docx":
+        return Response(content=build_audit_report_docx(data), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.docx"'})
+    if f == "pdf":
+        return Response(content=build_audit_report_pdf(data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.pdf"'})
+    raise HTTPException(status_code=400, detail="Format must be pptx, docx, or pdf.")

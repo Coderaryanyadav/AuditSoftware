@@ -1,0 +1,297 @@
+from __future__ import annotations
+
+from datetime import date
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.time_utils import format_ist, utc_now
+from app.models.foundation import AuditLog, DomainWhitelist, IdSequence, User
+from app.models.rbia import CustomFieldDefinition
+
+router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/foundation-summary")
+async def foundation_summary(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    active_users = (await session.execute(select(func.count(User.id)).where(User.is_active.is_(True)))).scalar_one()
+    log_events = (await session.execute(select(func.count(AuditLog.id)))).scalar_one()
+    blocked_events = (
+        await session.execute(select(func.count(AuditLog.id)).where(AuditLog.action_type.in_(["LOGIN_FAIL", "ACCESS_BLOCKED"])))
+    ).scalar_one()
+    custom_fields = (
+        await session.execute(select(func.count(CustomFieldDefinition.id)).where(CustomFieldDefinition.is_active.is_(True)))
+    ).scalar_one()
+    seq_rows = (
+        await session.execute(select(IdSequence).order_by(IdSequence.prefix, IdSequence.year.desc()))
+    ).scalars().all()
+    return {
+        "active_tier1_users": int(active_users),
+        "immutable_log_events": int(log_events),
+        "blocked_access_events": int(blocked_events),
+        "custom_fields_active": int(custom_fields),
+        "sequences": [
+            {
+                "prefix": s.prefix.strip(),
+                "year": s.year,
+                "last_val": int(s.last_val),
+                "next_display_id": f"{s.prefix.strip()}-{s.year}-{int(s.last_val) + 1:09d}",
+            }
+            for s in seq_rows
+        ],
+    }
+
+
+class UserCreateIn(BaseModel):
+    email: EmailStr
+    full_name: str
+    role: str
+    department: str
+    is_audit_function: bool = True
+    audit_tenure_start_date: date | None = None
+
+
+class DomainIn(BaseModel):
+    domain: str
+    is_external_vendor_override: bool = False
+
+
+class CustomFieldIn(BaseModel):
+    target_module: str
+    field_key: str
+    label: str
+    field_type: str
+    options_json: list[str] | None = None
+    is_required: bool = False
+
+
+@router.get("/users")
+async def list_users(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(User).order_by(User.id.desc()))).scalars().all()
+    return [
+        {
+            "id": u.id,
+            "display_id": u.display_id,
+            "email": u.email,
+            "full_name": u.full_name,
+            "role": u.role,
+            "department": u.department,
+            "is_audit_function": u.is_audit_function,
+            "audit_tenure_start_date": u.audit_tenure_start_date.isoformat() if u.audit_tenure_start_date else None,
+            "is_active": u.is_active,
+            "created_at_ist": format_ist(u.created_at_utc),
+        }
+        for u in rows
+    ]
+
+
+@router.post("/users", status_code=201)
+async def create_user(
+    payload: UserCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role not in ("HIA_CAE", "Sys_Admin"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may register users.")
+    display_id = await generate_display_id(session, "USR", year=utc_now().year)
+    user = User(
+        display_id=display_id,
+        email=payload.email.strip().lower(),
+        full_name=payload.full_name.strip(),
+        role=payload.role,
+        department=payload.department.strip(),
+        is_audit_function=payload.is_audit_function,
+        audit_tenure_start_date=payload.audit_tenure_start_date,
+        is_active=True,
+    )
+    session.add(user)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="USR",
+        action_type="CREATE",
+        record_id=display_id,
+        new_value_json={"email": user.email, "role": user.role},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"display_id": display_id, "email": user.email, "role": user.role}
+
+
+@router.get("/domains")
+async def list_domains(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(DomainWhitelist).order_by(DomainWhitelist.domain))).scalars().all()
+    return [
+        {
+            "id": d.id,
+            "domain": d.domain,
+            "is_external_vendor_override": d.is_external_vendor_override,
+            "updated_by_email": d.updated_by_email,
+        }
+        for d in rows
+    ]
+
+
+@router.post("/domains", status_code=201)
+async def add_domain(
+    payload: DomainIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if payload.is_external_vendor_override and principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may enable external vendor domain overrides.")
+    if principal.role not in ("HIA_CAE", "Sys_Admin"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may manage domain whitelist.")
+    dom = DomainWhitelist(
+        domain=payload.domain.strip().lower().lstrip("@"),
+        is_external_vendor_override=payload.is_external_vendor_override,
+        updated_by_email=principal.email,
+    )
+    session.add(dom)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="USR",
+        action_type="OVERRIDE" if dom.is_external_vendor_override else "CREATE",
+        record_id=dom.domain,
+        new_value_json={"external_override": dom.is_external_vendor_override},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"domain": dom.domain, "is_external_vendor_override": dom.is_external_vendor_override}
+
+
+@router.get("/custom-fields")
+async def list_custom_fields(
+    target_module: str | None = None,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    stmt = select(CustomFieldDefinition).where(CustomFieldDefinition.is_active.is_(True))
+    if target_module:
+        stmt = stmt.where(CustomFieldDefinition.target_module == target_module.upper())
+    rows = (await session.execute(stmt.order_by(CustomFieldDefinition.target_module, CustomFieldDefinition.id))).scalars().all()
+    return [
+        {
+            "id": f.id,
+            "target_module": f.target_module,
+            "field_key": f.field_key,
+            "label": f.label,
+            "field_type": f.field_type,
+            "options_json": f.options_json,
+            "is_required": f.is_required,
+        }
+        for f in rows
+    ]
+
+
+@router.post("/custom-fields", status_code=201)
+async def create_custom_field(
+    payload: CustomFieldIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may add custom field definitions.")
+    field = CustomFieldDefinition(
+        target_module=payload.target_module.upper(),
+        field_key=payload.field_key.strip().lower(),
+        label=payload.label.strip(),
+        field_type=payload.field_type.upper(),
+        options_json=payload.options_json,
+        is_required=payload.is_required,
+    )
+    session.add(field)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name=field.target_module,
+        action_type="CREATE",
+        record_id=field.field_key,
+        new_value_json={"label": field.label, "field_type": field.field_type},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": field.id, "target_module": field.target_module, "field_key": field.field_key}
+
+
+@router.post("/full-bank-export")
+async def full_bank_export(
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """RBI Outsourcing Clean-Exit: HIA_CAE-only full bank data export as ZIP (JSON tables + manifest)."""
+    import io
+    import json
+    import re
+    import zipfile
+    from fastapi.responses import StreamingResponse
+    from sqlalchemy import text
+
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may execute full bank data export.")
+
+    # Exclude ephemeral auth secrets (session token hashes & OTP challenges) from clean-exit export
+    excluded_tables = {"auth_sessions", "otp_challenges", "alembic_version"}
+    ident_re = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+    tables_res = await session.execute(
+        text("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")
+    )
+    table_names = [
+        row[0] for row in tables_res.fetchall()
+        if row[0] not in excluded_tables and ident_re.match(row[0])
+    ]
+
+    buf = io.BytesIO()
+    manifest: dict[str, int] = {}
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for tbl in table_names:
+            rows = (await session.execute(text(f'SELECT * FROM "{tbl}"'))).mappings().all()
+            data = [{k: str(v) if v is not None else None for k, v in dict(r).items()} for r in rows]
+            manifest[tbl] = len(data)
+            zf.writestr(f"tables/{tbl}.json", json.dumps(data, indent=2))
+        zf.writestr("manifest.json", json.dumps({"exported_by": principal.email, "excluded_ephemeral": sorted(excluded_tables), "tables": manifest}, indent=2))
+
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ADMIN",
+        action_type="EXPORT",
+        record_id="FULL_BANK_EXPORT",
+        new_value_json={"table_count": len(table_names), "manifest": manifest},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="sentinel_rbia_full_bank_export.zip"'},
+    )

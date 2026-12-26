@@ -1,0 +1,238 @@
+"""Pure-Decimal RBI SFB Directions 2026 RBIA Risk Exposure Engine (Para 51J, 51K, 18(3), 22)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Iterable
+
+TWO_DP = Decimal("0.01")
+HUNDRED = Decimal("100.00")
+
+# Axis cutoff boundaries (strictly inclusive Decimal bands)
+AXIS_CUTOFFS = (
+    (Decimal("1.00"), Decimal("1.66"), "L"),
+    (Decimal("1.67"), Decimal("2.33"), "M"),
+    (Decimal("2.34"), Decimal("3.00"), "H"),
+)
+
+# 9 mandatory RBI Paragraph 22 parameter definitions (BLANK weightages on Day 1)
+RBI_PARA_22_PARAMETERS: list[dict] = [
+    {
+        "param_number": 1,
+        "parameter_name": "Previous internal audit reports & compliance",
+        "rbi_reference": "Para 22(1)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+    {
+        "param_number": 2,
+        "parameter_name": "Proposed changes in business lines / focus",
+        "rbi_reference": "Para 22(2)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 3,
+        "parameter_name": "Significant change in management / key personnel",
+        "rbi_reference": "Para 22(3)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 4,
+        "parameter_name": "Results of latest regulatory examination report",
+        "rbi_reference": "Para 22(4)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 5,
+        "parameter_name": "Reports of external auditors",
+        "rbi_reference": "Para 22(5)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 6,
+        "parameter_name": "Industry trends & environmental factors",
+        "rbi_reference": "Para 22(6)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 7,
+        "parameter_name": "Time elapsed since last audit",
+        "rbi_reference": "Para 22(7)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+    {
+        "param_number": 8,
+        "parameter_name": "Volume of business & complexity of activities",
+        "rbi_reference": "Para 22(8)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+    {
+        "param_number": 9,
+        "parameter_name": "Substantial performance variations from budget",
+        "rbi_reference": "Para 22(9)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+]
+
+# Explicit user-triggered "Load SFB Industry Benchmark" weights (Decimal strings)
+SFB_INDUSTRY_BENCHMARK_WEIGHTS: dict[int, tuple[str, Decimal]] = {
+    8: ("INHERENT", Decimal("35.00")),
+    2: ("INHERENT", Decimal("25.00")),
+    6: ("INHERENT", Decimal("15.00")),
+    3: ("INHERENT", Decimal("15.00")),
+    9: ("INHERENT", Decimal("10.00")),
+    1: ("CONTROL", Decimal("35.00")),
+    4: ("CONTROL", Decimal("30.00")),
+    5: ("CONTROL", Decimal("20.00")),
+    7: ("CONTROL", Decimal("15.00")),
+}
+
+# 3x3 Risk Exposure Matrix: (inherent_rating, control_rating) -> (cell, composite_rating, cycle_months)
+RISK_EXPOSURE_MATRIX: dict[tuple[str, str], tuple[str, str, int]] = {
+    ("H", "H"): ("C", "EH", 12),
+    ("H", "M"): ("B", "VH", 12),
+    ("M", "H"): ("F", "VH", 12),
+    ("H", "L"): ("A", "H", 12),
+    ("M", "M"): ("E", "H", 12),
+    ("L", "H"): ("I", "H", 12),
+    ("M", "L"): ("D", "M", 24),
+    ("L", "M"): ("H", "M", 24),
+    ("L", "L"): ("G", "L", 36),
+}
+
+
+def q2(value: Decimal | int | str) -> Decimal:
+    return Decimal(str(value)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+def validate_methodology_weights(params: Iterable[tuple[str, Decimal]]) -> dict:
+    """Hard validation: Inherent sum == 100.00 AND Control sum == 100.00."""
+    inherent_sum = Decimal("0.00")
+    control_sum = Decimal("0.00")
+    for axis, weight in params:
+        w = q2(weight)
+        if axis == "INHERENT":
+            inherent_sum += w
+        elif axis == "CONTROL":
+            control_sum += w
+        elif axis == "SPLIT":
+            half = (w / Decimal("2")).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+            inherent_sum += half
+            control_sum += w - half
+    inherent_sum = q2(inherent_sum)
+    control_sum = q2(control_sum)
+    valid = (inherent_sum == HUNDRED) and (control_sum == HUNDRED)
+    return {
+        "inherent_sum": inherent_sum,
+        "control_sum": control_sum,
+        "is_valid": valid,
+    }
+
+
+def score_binary_checklist(answers: Iterable[bool]) -> int:
+    """0 Yes = 1, 1 Yes = 2, >=2 Yes = 3."""
+    yes_count = sum(1 for a in answers if bool(a))
+    if yes_count == 0:
+        return 1
+    if yes_count == 1:
+        return 2
+    return 3
+
+
+def rating_from_numeric_score(score: Decimal) -> str:
+    s = q2(score)
+    for lo, hi, rating in AXIS_CUTOFFS:
+        if lo <= s <= hi:
+            return rating
+    raise ValueError(f"Numeric risk score {s} is outside valid range [1.00, 3.00].")
+
+
+def compute_weighted_axis_score(entries: Iterable[tuple[int, Decimal]]) -> Decimal:
+    total = Decimal("0.00")
+    for score, weight_pct in entries:
+        if score not in (1, 2, 3):
+            raise ValueError(f"Parameter score must be 1, 2, or 3; got {score}.")
+        total += Decimal(score) * (q2(weight_pct) / HUNDRED)
+    return q2(total)
+
+
+def compute_trend(current_score: Decimal, prior_score: Decimal | None) -> str:
+    if prior_score is None:
+        return "STABLE"
+    curr = q2(current_score)
+    prev = q2(prior_score)
+    if curr > prev:
+        return "INCREASING"
+    if curr < prev:
+        return "DECREASING"
+    return "STABLE"
+
+
+@dataclass(frozen=True)
+class ExposureResult:
+    inherent_score: Decimal
+    control_score: Decimal
+    inherent_rating: str
+    control_rating: str
+    matrix_cell: str
+    composite_rating: str
+    cycle_months: int
+    inherent_trend: str
+    control_trend: str
+    escalated_to_cell_c: bool
+    mandatory_100_pct_testing: bool
+    plan_tier: str
+
+
+def evaluate_risk_exposure(
+    inherent_entries: Iterable[tuple[int, Decimal]],
+    control_entries: Iterable[tuple[int, Decimal]],
+    *,
+    prior_inherent_score: Decimal | None = None,
+    prior_control_score: Decimal | None = None,
+) -> ExposureResult:
+    inh_score = compute_weighted_axis_score(inherent_entries)
+    ctl_score = compute_weighted_axis_score(control_entries)
+    inh_rating = rating_from_numeric_score(inh_score)
+    ctl_rating = rating_from_numeric_score(ctl_score)
+    cell, composite, cycle = RISK_EXPOSURE_MATRIX[(inh_rating, ctl_rating)]
+
+    inh_trend = compute_trend(inh_score, prior_inherent_score)
+    ctl_trend = compute_trend(ctl_score, prior_control_score)
+
+    escalated = cell in ("B", "F") and (inh_trend == "INCREASING" or ctl_trend == "INCREASING")
+    mandatory_100 = (cell == "C") or escalated
+
+    if cell == "C" or escalated:
+        tier = "TIER_1"
+    elif cell in ("B", "F"):
+        tier = "TIER_2"
+    elif cell in ("A", "E", "I"):
+        tier = "TIER_3"
+    elif cell in ("D", "H"):
+        tier = "CYCLE_24M"
+    else:
+        tier = "CYCLE_36M"
+
+    return ExposureResult(
+        inherent_score=inh_score,
+        control_score=ctl_score,
+        inherent_rating=inh_rating,
+        control_rating=ctl_rating,
+        matrix_cell=cell,
+        composite_rating=composite,
+        cycle_months=cycle,
+        inherent_trend=inh_trend,
+        control_trend=ctl_trend,
+        escalated_to_cell_c=escalated,
+        mandatory_100_pct_testing=mandatory_100,
+        plan_tier=tier,
+    )

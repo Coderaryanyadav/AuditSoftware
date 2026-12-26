@@ -1,0 +1,77 @@
+"""OWASP security headers, Origin CSRF check, and safe HTTP 500 error handling."""
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.core.config import get_settings
+
+logger = logging.getLogger("sfb_rbia.security")
+settings = get_settings()
+
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def log_security_event(event: str, **fields: object) -> None:
+    """Emit structured SIEM-ready JSON log (Splunk / QRadar / ELK compatible)."""
+    logger.info(json.dumps({"event": event, **fields}, default=str))
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next) -> Response:
+        request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+        request.state.request_id = request_id
+
+        # Strict Origin CSRF defense on state-changing requests
+        if request.method in STATE_CHANGING_METHODS:
+            origin = request.headers.get("origin")
+            if origin and origin.rstrip("/") != settings.frontend_origin.rstrip("/"):
+                log_security_event(
+                    "CSRF_ORIGIN_BLOCKED",
+                    request_id=request_id,
+                    method=request.method,
+                    path=request.url.path,
+                    origin=origin,
+                )
+                resp = JSONResponse(
+                    status_code=403,
+                    content={"detail": "CSRF Origin validation failed.", "request_id": request_id},
+                )
+                resp.headers["X-Request-ID"] = request_id
+                return resp
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            log_security_event("UNHANDLED_EXCEPTION", request_id=request_id, path=request.url.path)
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": "Internal server error.", "request_id": request_id},
+            )
+
+        for header, value in SECURITY_HEADERS.items():
+            response.headers[header] = value
+        response.headers["X-Request-ID"] = request_id
+
+        if response.status_code in (401, 403, 409, 422):
+            log_security_event(
+                "SECURITY_RESPONSE",
+                request_id=request_id,
+                status=response.status_code,
+                method=request.method,
+                path=request.url.path,
+            )
+        return response

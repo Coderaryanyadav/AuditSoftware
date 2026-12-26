@@ -1,0 +1,40 @@
+# CodeRabbit configuration for Sentinel RBIA (SFB RBI 2026 Compliant)
+language: en-US
+early_access: false
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/*.lock"
+    - "!**/node_modules/**"
+    - "!**/.next/**"
+    - "!**/dist/**"
+    - "!chat.md"
+  path_instructions:
+    - path: "backend/app/**/*.py"
+      instructions: |
+        Enforce Small Finance Bank (SFB) RBI 2026 & CERT-In invariants:
+        1. Zero password or password_hash columns anywhere.
+        2. Use Python Decimal and PostgreSQL NUMERIC for ALL scores, weights, and 100-point ratings (never float).
+        3. Strictly 3-level ratings: H, M, L (NO 'Critical' tier).
+        4. Every file upload endpoint must validate via app.core.upload_guard.validate_upload (magic-byte MIME, 25 MB cap, UUID name, server-side SHA-256).
+        5. Enforce is_audit_function Chinese Wall and strict target_record_id scoping on Magic Link endpoints.
+        6. Zero hard deletes on business records; write every mutation, export, and auth event to immutable audit_logs.
+        7. Never leak stack traces, SQL, or unmasked PII in HTTP 500 responses or logs; preserve X-Request-ID.
+    - path: "frontend/src/**/*.{ts,tsx}"
+      instructions: |
+        Enforce banking UI & air-gapped standards:
+        1. Zero external CDNs or next/font/google imports (air-gapped deployment).
+        2. Zero hardcoded mock/demo arrays or placeholder KPI metrics.
+        3. Use credentials: 'include' via apiFetch for all authenticated requests.
+        4. Strictly H / M / L severity badges (never 'Critical').
+        5. Keep 'use client' directives accurate and preserve strict TypeScript typing.
+    - path: "docker-compose.yml"
+      instructions: |
+        Ensure non-root containers, resource limits (mem_limit, cpus), healthchecks, and zero hardcoded production secrets.

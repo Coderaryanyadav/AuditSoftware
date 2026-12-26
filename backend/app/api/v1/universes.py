@@ -1,0 +1,310 @@
+"""Phase 3: 5 Master Universes (CAU, RSK, CTR, IND, CHK), Standards Crosswalk (STD, CSM), and AI Ingestion (ING)."""
+from __future__ import annotations
+
+import hashlib
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.upload_guard import validate_upload
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.time_utils import utc_now
+from app.models.modules import (
+    ControlStandardMapping,
+    IngestionStagingItem,
+    MasterCause,
+    MasterChecklistTemplate,
+    MasterControl,
+    MasterIndentTemplate,
+    MasterRisk,
+    RegulatoryIngestion,
+    StandardClause,
+)
+
+router = APIRouter(tags=["universes"])
+
+
+class CauseIn(BaseModel):
+    title: str
+    description: str | None = None
+    category: str
+
+
+class RiskIn(BaseModel):
+    cause_id: int | None = None
+    risk_event: str
+    potential_consequence: str
+
+
+class ControlIn(BaseModel):
+    risk_id: int | None = None
+    control_title: str
+    control_description: str
+    control_type: str = "PREVENTIVE"
+    automation_level: str = "MANUAL"
+    default_control_owner_email: str | None = None
+
+
+class IndentTemplateIn(BaseModel):
+    control_id: int | None = None
+    title: str
+    request_description: str
+
+
+class ChecklistTemplateIn(BaseModel):
+    control_id: int | None = None
+    step_title: str
+    test_procedure: str
+    test_type: str = "TOE"
+
+
+class StandardClauseIn(BaseModel):
+    framework_name: str
+    version: str = "2026"
+    clause_number: str
+    clause_title: str
+    requirement_text: str
+
+
+class MappingIn(BaseModel):
+    control_id: int
+    standard_clause_id: int
+
+
+@router.get("/universes")
+async def get_all_universes(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    causes = (await session.execute(select(MasterCause).order_by(MasterCause.id.desc()))).scalars().all()
+    risks = (await session.execute(select(MasterRisk).order_by(MasterRisk.id.desc()))).scalars().all()
+    controls = (await session.execute(select(MasterControl).order_by(MasterControl.id.desc()))).scalars().all()
+    ind_tpls = (await session.execute(select(MasterIndentTemplate).order_by(MasterIndentTemplate.id.desc()))).scalars().all()
+    chk_tpls = (await session.execute(select(MasterChecklistTemplate).order_by(MasterChecklistTemplate.id.desc()))).scalars().all()
+    return {
+        "causes": [{"id": c.id, "display_id": c.display_id, "title": c.title, "category": c.category, "status": c.status} for c in causes],
+        "risks": [{"id": r.id, "display_id": r.display_id, "risk_event": r.risk_event, "potential_consequence": r.potential_consequence, "risk_statement": r.risk_statement, "cause_id": r.cause_id} for r in risks],
+        "controls": [{"id": c.id, "display_id": c.display_id, "control_title": c.control_title, "control_type": c.control_type, "automation_level": c.automation_level, "risk_id": c.risk_id} for c in controls],
+        "indent_templates": [{"id": i.id, "display_id": i.display_id, "title": i.title, "request_description": i.request_description, "control_id": i.control_id} for i in ind_tpls],
+        "checklist_templates": [{"id": c.id, "display_id": c.display_id, "step_title": c.step_title, "test_type": c.test_type, "control_id": c.control_id} for c in chk_tpls],
+    }
+
+
+@router.post("/universes/causes", status_code=201)
+async def create_cause(payload: CauseIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CAU", year=utc_now().year)
+    row = MasterCause(display_id=did, title=payload.title.strip(), description=payload.description, category=payload.category.upper())
+    session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CAU", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/universes/risks", status_code=201)
+async def create_risk(payload: RiskIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "RSK", year=utc_now().year)
+    stmt = f"Risk of {payload.potential_consequence.strip()} due to {payload.risk_event.strip()}"
+    row = MasterRisk(display_id=did, cause_id=payload.cause_id, risk_event=payload.risk_event.strip(), potential_consequence=payload.potential_consequence.strip(), risk_statement=stmt)
+    session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="RSK", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"id": row.id, "display_id": did, "risk_statement": stmt}
+
+
+@router.post("/universes/controls", status_code=201)
+async def create_control(payload: ControlIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CTR", year=utc_now().year)
+    row = MasterControl(
+        display_id=did,
+        risk_id=payload.risk_id,
+        control_title=payload.control_title.strip(),
+        control_description=payload.control_description.strip(),
+        control_type=payload.control_type.upper(),
+        automation_level=payload.automation_level.upper(),
+        default_control_owner_email=payload.default_control_owner_email,
+    )
+    session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CTR", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/universes/indents", status_code=201)
+async def create_indent_template(payload: IndentTemplateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "IND", year=utc_now().year)
+    row = MasterIndentTemplate(display_id=did, control_id=payload.control_id, title=payload.title.strip(), request_description=payload.request_description.strip())
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/universes/checklists", status_code=201)
+async def create_checklist_template(payload: ChecklistTemplateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CHK", year=utc_now().year)
+    row = MasterChecklistTemplate(display_id=did, control_id=payload.control_id, step_title=payload.step_title.strip(), test_procedure=payload.test_procedure.strip(), test_type=payload.test_type.upper())
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.get("/crosswalk")
+async def list_crosswalk(
+    framework: str | None = None,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    stmt = select(StandardClause).order_by(StandardClause.framework_name, StandardClause.clause_number)
+    if framework:
+        stmt = stmt.where(StandardClause.framework_name == framework)
+    clauses = (await session.execute(stmt)).scalars().all()
+    mappings = (await session.execute(select(ControlStandardMapping))).scalars().all()
+    controls = {c.id: c for c in (await session.execute(select(MasterControl))).scalars().all()}
+    map_by_clause: dict[int, list[dict]] = {}
+    for m in mappings:
+        ctr = controls.get(m.control_id)
+        if ctr:
+            map_by_clause.setdefault(m.standard_clause_id, []).append(
+                {"mapping_id": m.display_id, "control_display_id": ctr.display_id, "control_title": ctr.control_title}
+            )
+    frameworks = sorted({c.framework_name for c in (await session.execute(select(StandardClause))).scalars().all()})
+    return {
+        "frameworks": frameworks,
+        "clauses": [
+            {
+                "id": c.id,
+                "display_id": c.display_id,
+                "framework_name": c.framework_name,
+                "version": c.version,
+                "clause_number": c.clause_number,
+                "clause_title": c.clause_title,
+                "requirement_text": c.requirement_text,
+                "mapped_controls": map_by_clause.get(c.id, []),
+            }
+            for c in clauses
+        ],
+    }
+
+
+@router.post("/crosswalk/clauses", status_code=201)
+async def create_standard_clause(payload: StandardClauseIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "STD", year=utc_now().year)
+    row = StandardClause(
+        display_id=did,
+        framework_name=payload.framework_name.strip(),
+        version=payload.version.strip(),
+        clause_number=payload.clause_number.strip(),
+        clause_title=payload.clause_title.strip(),
+        requirement_text=payload.requirement_text.strip(),
+    )
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/crosswalk/mappings", status_code=201)
+async def create_mapping(payload: MappingIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CSM", year=utc_now().year)
+    row = ControlStandardMapping(display_id=did, control_id=payload.control_id, standard_clause_id=payload.standard_clause_id)
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.get("/ingestions")
+async def list_ingestions(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    ings = (await session.execute(select(RegulatoryIngestion).order_by(RegulatoryIngestion.id.desc()))).scalars().all()
+    items = (await session.execute(select(IngestionStagingItem).order_by(IngestionStagingItem.id))).scalars().all()
+    by_ing: dict[int, list[dict]] = {}
+    for it in items:
+        by_ing.setdefault(it.ingestion_id, []).append(
+            {
+                "id": it.id,
+                "clause_number": it.clause_number,
+                "requirement_text": it.requirement_text,
+                "status": it.status,
+                "similarity_score": it.similarity_score,
+                "draft_crcic_json": it.draft_crcic_json,
+                "committed_ids_json": it.committed_ids_json,
+            }
+        )
+    return [
+        {
+            "id": i.id,
+            "display_id": i.display_id,
+            "framework_name": i.framework_name,
+            "source_filename": i.source_filename,
+            "source_sha256": i.source_sha256,
+            "status": i.status,
+            "uploaded_by_email": i.uploaded_by_email,
+            "staging_items": by_ing.get(i.id, []),
+        }
+        for i in ings
+    ]
+
+
+@router.post("/ingestions/upload", status_code=201)
+async def upload_circular(
+    framework_name: str = Form(...),
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    did = await generate_display_id(session, "ING", year=utc_now().year)
+    ing = RegulatoryIngestion(
+        display_id=did,
+        framework_name=framework_name.strip(),
+        source_filename=meta["safe_filename"],
+        source_sha256=meta["sha256"],
+        status="AI_DRAFT",
+        uploaded_by_email=principal.email,
+    )
+    session.add(ing)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ING",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"filename": ing.source_filename, "sha256": meta["sha256"]},
+    )
+    await session.commit()
+    return {"id": ing.id, "display_id": did, "sha256": meta["sha256"], "safe_filename": meta["safe_filename"]}
+
+
+@router.post("/ingestions/staging/{item_id}/commit")
+async def commit_staging_item(
+    item_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Maker-Checker: Only Audit_Manager or HIA_CAE may commit.")
+    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id))).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Staging item not found.")
+    std_did = await generate_display_id(session, "STD", year=utc_now().year)
+    item.status = "APPROVED"
+    item.committed_ids_json = {"std_display_id": std_did}
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ING",
+        action_type="APPROVE",
+        record_id=std_did,
+    )
+    await session.commit()
+    return {"ok": True, "committed_ids": item.committed_ids_json}

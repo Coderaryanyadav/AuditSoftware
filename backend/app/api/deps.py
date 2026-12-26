@@ -1,0 +1,63 @@
+from datetime import timedelta
+from dataclasses import dataclass
+from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.security import sha256_hex
+from app.core.time_utils import utc_now
+from app.models.foundation import AuthSession
+
+settings = get_settings()
+
+
+@dataclass(frozen=True)
+class Principal:
+    session_id: int
+    session_tier: str
+    email: str
+    role: str
+    is_audit_function: bool
+    scoped_target_module: str | None
+    scoped_target_record_id: str | None
+    expires_at_utc: str
+
+
+async def get_current_principal(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> Principal:
+    raw = request.cookies.get(settings.session_cookie_name)
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    sess = (await session.execute(select(AuthSession).where(AuthSession.token_hash == sha256_hex(raw)))).scalar_one_or_none()
+    now = utc_now()
+    if not sess or sess.is_revoked or sess.expires_at_utc < now:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked.")
+    sess.last_activity_utc = now
+    ttl = settings.magic_session_ttl_minutes if sess.session_tier == "AUDITEE_SCOPED" else settings.session_timeout_minutes
+    sess.expires_at_utc = now + timedelta(minutes=ttl)
+    await session.commit()
+    return Principal(
+        session_id=sess.id,
+        session_tier=sess.session_tier,
+        email=sess.actor_email,
+        role=sess.actor_role,
+        is_audit_function=sess.is_audit_function,
+        scoped_target_module=sess.scoped_target_module,
+        scoped_target_record_id=sess.scoped_target_record_id,
+        expires_at_utc=sess.expires_at_utc.isoformat(),
+    )
+
+
+async def require_audit_function(
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+) -> Principal:
+    if principal.session_tier != "PORTAL" or not principal.is_audit_function:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Functional Chinese Wall: is_audit_function=TRUE required.")
+    if principal.role == "ACB_Board_ReadOnly" and request.method != "GET":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ACB_Board_ReadOnly is restricted to GET requests.")
+    return principal

@@ -1,0 +1,28 @@
+# Secrets & environment
+.env
+.env.local
+.env.*.local
+
+# Dependencies & builds
+node_modules/
+frontend/node_modules/
+desktop/node_modules/
+frontend/.next/
+frontend/out/
+desktop/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Backups & sensitive runtime exports
+backups/
+worm_archive/
+*.sql.gz
+*.sql.gz.enc
+*.zip
+*.dmg
+
+# Graphify generated cache / OS / IDE
+graphify-out/
+.DS_Store
+*.log

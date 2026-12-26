@@ -1,0 +1,600 @@
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.rbia_engine import (
+    RBI_PARA_22_PARAMETERS,
+    SFB_INDUSTRY_BENCHMARK_WEIGHTS,
+    evaluate_risk_exposure,
+    q2,
+    validate_methodology_weights,
+)
+from app.core.time_utils import utc_now
+from app.models.foundation import AuditLog, User
+from app.models.rbia import (
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    CustomFieldDefinition,
+    EntityRiskAssessment,
+    MethodologyParameter,
+    Observation,
+    RbiaMethodology,
+)
+
+router = APIRouter(tags=["planning"])
+
+
+class EntityCreateIn(BaseModel):
+    entity_name: str
+    entity_type: str
+    business_activity: str
+    department_head_email: EmailStr
+    is_fraud_prone: bool = False
+    is_aml_cft: bool = False
+    is_critical_it: bool = False
+    is_new_business_line: bool = False
+    is_outsourced: bool = False
+    last_closed_audit_date: date | None = None
+
+
+class MethodologyCreateIn(BaseModel):
+    name: str
+
+
+class ParamWeightUpdateIn(BaseModel):
+    param_number: int
+    axis: str
+    weightage_pct: Decimal
+
+
+@router.get("/overview")
+async def hub_overview(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    active_users = (await session.execute(select(func.count(User.id)).where(User.is_active.is_(True)))).scalar_one()
+    log_count = (await session.execute(select(func.count(AuditLog.id)))).scalar_one()
+    blocked_count = (await session.execute(select(func.count(AuditLog.id)).where(AuditLog.action_type == "LOGIN_FAIL"))).scalar_one()
+    custom_fields = (await session.execute(select(func.count(CustomFieldDefinition.id)).where(CustomFieldDefinition.is_active.is_(True)))).scalar_one()
+    entities = (await session.execute(select(func.count(AuditEntity.id)))).scalar_one()
+    audits = (await session.execute(select(func.count(Audit.id)))).scalar_one()
+    open_obs = (await session.execute(select(func.count(Observation.id)).where(Observation.status != "VERIFIED_CLOSED"))).scalar_one()
+    return {
+        "active_tier1_users": active_users,
+        "immutable_log_events": log_count,
+        "blocked_access_events": blocked_count,
+        "custom_fields_active": custom_fields,
+        "auditable_entities": entities,
+        "audit_engagements": audits,
+        "open_observations": open_obs,
+    }
+
+
+@router.get("/entities")
+async def list_entities(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(AuditEntity).order_by(AuditEntity.id.desc()))).scalars().all()
+    return [
+        {
+            "id": e.id,
+            "display_id": e.display_id,
+            "entity_name": e.entity_name,
+            "entity_type": e.entity_type,
+            "business_activity": e.business_activity,
+            "department_head_email": e.department_head_email,
+            "is_fraud_prone": e.is_fraud_prone,
+            "is_aml_cft": e.is_aml_cft,
+            "is_critical_it": e.is_critical_it,
+            "is_outsourced": e.is_outsourced,
+            "last_closed_audit_date": e.last_closed_audit_date.isoformat() if e.last_closed_audit_date else None,
+        }
+        for e in rows
+    ]
+
+
+@router.post("/entities", status_code=201)
+async def create_entity(
+    payload: EntityCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    did = await generate_display_id(session, "ENT", year=utc_now().year)
+    ent = AuditEntity(
+        display_id=did,
+        entity_name=payload.entity_name.strip(),
+        entity_type=payload.entity_type.upper(),
+        business_activity=payload.business_activity.strip(),
+        department_head_email=payload.department_head_email.strip().lower(),
+        is_fraud_prone=payload.is_fraud_prone,
+        is_aml_cft=payload.is_aml_cft,
+        is_critical_it=payload.is_critical_it,
+        is_new_business_line=payload.is_new_business_line,
+        is_outsourced=payload.is_outsourced,
+        last_closed_audit_date=payload.last_closed_audit_date,
+    )
+    session.add(ent)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ENT",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"entity_name": ent.entity_name, "entity_type": ent.entity_type},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": ent.id, "display_id": did}
+
+
+@router.post("/methodologies", status_code=201)
+async def create_methodology(
+    payload: MethodologyCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Creates a clean DRAFT methodology with the 9 RBI Para 22 params and BLANK (0.00) weightages."""
+    did = await generate_display_id(session, "MTH", year=utc_now().year)
+    mth = RbiaMethodology(display_id=did, name=payload.name.strip(), version=1, status="DRAFT")
+    session.add(mth)
+    await session.flush()
+    for p in RBI_PARA_22_PARAMETERS:
+        session.add(
+            MethodologyParameter(
+                methodology_id=mth.id,
+                param_number=p["param_number"],
+                parameter_name=p["parameter_name"],
+                rbi_reference=p["rbi_reference"],
+                axis=p["default_axis"],
+                scoring_mode=p["default_scoring_mode"],
+                weightage_pct=Decimal("0.00"),
+            )
+        )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"name": mth.name, "status": "DRAFT"},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": mth.id, "display_id": did, "status": "DRAFT"}
+
+
+@router.get("/methodologies")
+async def list_methodologies(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
+    out = []
+    for m in rows:
+        params = (
+            await session.execute(
+                select(MethodologyParameter)
+                .where(MethodologyParameter.methodology_id == m.id)
+                .order_by(MethodologyParameter.param_number)
+            )
+        ).scalars().all()
+        validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+        out.append(
+            {
+                "id": m.id,
+                "display_id": m.display_id,
+                "name": m.name,
+                "version": m.version,
+                "status": m.status,
+                "inherent_sum": str(validation["inherent_sum"]),
+                "control_sum": str(validation["control_sum"]),
+                "weights_valid": validation["is_valid"],
+                "parameters": [
+                    {
+                        "param_number": p.param_number,
+                        "parameter_name": p.parameter_name,
+                        "rbi_reference": p.rbi_reference,
+                        "axis": p.axis,
+                        "scoring_mode": p.scoring_mode,
+                        "weightage_pct": str(q2(p.weightage_pct)),
+                    }
+                    for p in params
+                ],
+            }
+        )
+    return out
+
+
+@router.post("/methodologies/{methodology_id}/load-sfb-benchmark")
+async def load_sfb_benchmark(
+    methodology_id: int,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology cannot be mutated. Clone to v2.0.")
+    params = (
+        await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
+    ).scalars().all()
+    for p in params:
+        if p.param_number in SFB_INDUSTRY_BENCHMARK_WEIGHTS:
+            axis, weight = SFB_INDUSTRY_BENCHMARK_WEIGHTS[p.param_number]
+            p.axis = axis
+            p.weightage_pct = weight
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="UPDATE",
+        record_id=mth.display_id,
+        new_value_json={"action": "LOAD_SFB_INDUSTRY_BENCHMARK"},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "display_id": mth.display_id}
+
+
+@router.patch("/methodologies/{methodology_id}/weights")
+async def update_methodology_weights(
+    methodology_id: int,
+    updates: list[ParamWeightUpdateIn],
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology cannot be mutated. Clone to v2.0.")
+    params = (
+        await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
+    ).scalars().all()
+    by_num = {p.param_number: p for p in params}
+    for u in updates:
+        if u.param_number in by_num:
+            by_num[u.param_number].axis = u.axis.upper()
+            by_num[u.param_number].weightage_pct = q2(u.weightage_pct)
+    await session.commit()
+    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    return {
+        "inherent_sum": str(validation["inherent_sum"]),
+        "control_sum": str(validation["control_sum"]),
+        "weights_valid": validation["is_valid"],
+    }
+
+
+@router.get("/planning/matrix")
+async def get_risk_exposure_matrix(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+    plans = (await session.execute(select(AnnualAuditPlan).order_by(AnnualAuditPlan.id.desc()))).scalars().all()
+    entities = {e.id: e for e in (await session.execute(select(AuditEntity))).scalars().all()}
+    cells: dict[str, list[dict]] = {c: [] for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
+    for era in eras:
+        ent = entities.get(era.entity_id)
+        cells[era.matrix_cell].append(
+            {
+                "era_display_id": era.display_id,
+                "entity_display_id": ent.display_id if ent else "",
+                "entity_name": ent.entity_name if ent else "",
+                "inherent_score": str(era.inherent_numeric_score),
+                "control_score": str(era.control_numeric_score),
+                "composite_rating": era.composite_rating,
+                "inherent_trend": era.inherent_trend,
+                "control_trend": era.control_trend,
+                "escalated_to_cell_c": era.escalated_to_cell_c,
+            }
+        )
+    return {
+        "cells": cells,
+        "plans": [
+            {
+                "id": p.id,
+                "display_id": p.display_id,
+                "financial_year": p.financial_year,
+                "entity_id": p.entity_id,
+                "entity_name": entities[p.entity_id].entity_name if p.entity_id in entities else "",
+                "cycle_months": p.cycle_months,
+                "planned_quarter": p.planned_quarter,
+                "plan_tier": p.plan_tier,
+                "mandatory_100_pct_testing": p.mandatory_100_pct_testing,
+                "is_surprise_check": p.is_surprise_check,
+                "status": p.status,
+            }
+            for p in plans
+        ],
+    }
+
+
+@router.post("/planning/auto-generate-plan", status_code=201)
+async def auto_generate_annual_plan(
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Auto-generate PLN-YYYY-000000001 rows from ERA records into Q1-Q4 tiers."""
+    eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+    existing_era_ids = set(
+        (await session.execute(select(AnnualAuditPlan.era_id))).scalars().all()
+    )
+    created: list[str] = []
+    for era in eras:
+        if era.id in existing_era_ids:
+            continue
+        if era.matrix_cell == "C" or era.escalated_to_cell_c:
+            tier, quarter, cycle = "TIER_1", "Q1", 12
+        elif era.matrix_cell in ("B", "F"):
+            tier, quarter, cycle = "TIER_2", "Q2", 12
+        elif era.matrix_cell in ("A", "E", "I"):
+            tier, quarter, cycle = "TIER_3", "Q3", 12
+        elif era.matrix_cell in ("D", "H"):
+            tier, quarter, cycle = "CYCLE_24M", "Q4", 24
+        else:
+            tier, quarter, cycle = "CYCLE_36M", "Q4", 36
+
+        did = await generate_display_id(session, "PLN", year=utc_now().year)
+        session.add(
+            AnnualAuditPlan(
+                display_id=did,
+                financial_year=era.financial_year,
+                entity_id=era.entity_id,
+                era_id=era.id,
+                cycle_months=cycle,
+                planned_quarter=quarter,
+                plan_tier=tier,
+                mandatory_100_pct_testing=era.mandatory_100_pct_testing,
+                is_surprise_check=(era.matrix_cell == "G"),
+                status="PLANNED",
+            )
+        )
+        created.append(did)
+
+    if created:
+        await write_audit_log(
+            session,
+            actor_email=principal.email,
+            actor_role=principal.role,
+            module_name="PLN",
+            action_type="CREATE",
+            new_value_json={"generated_count": len(created), "plan_ids": created},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+        await session.commit()
+    return {"created_count": len(created), "plan_ids": created}
+
+
+class MethodologyLockIn(BaseModel):
+    acb_resolution_date: date
+    acb_reference_number: str
+    acb_minutes_pdf_url: str
+
+
+class EraParamScoreIn(BaseModel):
+    param_number: int
+    score: int
+    raw_fact: str = ""
+
+
+class EraCreateIn(BaseModel):
+    entity_id: int
+    methodology_id: int
+    financial_year: str = "FY 2026-27"
+    scores: list[EraParamScoreIn]
+
+
+@router.post("/methodologies/{methodology_id}/lock")
+async def lock_methodology(
+    methodology_id: int,
+    payload: MethodologyLockIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may lock an RBIA Methodology.")
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Methodology is already locked.")
+    params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
+    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    if not validation["is_valid"]:
+        raise HTTPException(status_code=422, detail="Inherent and Control weights must each sum to exactly 100.00% before locking.")
+    mth.status = "ACB_APPROVED_LOCKED"
+    mth.acb_resolution_date = payload.acb_resolution_date
+    mth.acb_reference_number = payload.acb_reference_number.strip()
+    mth.acb_minutes_pdf_url = payload.acb_minutes_pdf_url.strip()
+    mth.locked_at_utc = utc_now()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="LOCK",
+        record_id=mth.display_id,
+        new_value_json={"acb_reference_number": mth.acb_reference_number},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "display_id": mth.display_id, "status": mth.status}
+
+
+@router.post("/methodologies/{methodology_id}/clone", status_code=201)
+async def clone_methodology(
+    methodology_id: int,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    src = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not src:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    did = await generate_display_id(session, "MTH", year=utc_now().year)
+    cloned = RbiaMethodology(display_id=did, name=src.name, version=src.version + 1, status="DRAFT")
+    session.add(cloned)
+    await session.flush()
+    src_params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == src.id))).scalars().all()
+    for p in src_params:
+        session.add(
+            MethodologyParameter(
+                methodology_id=cloned.id,
+                param_number=p.param_number,
+                parameter_name=p.parameter_name,
+                rbi_reference=p.rbi_reference,
+                axis=p.axis,
+                scoring_mode=p.scoring_mode,
+                weightage_pct=p.weightage_pct,
+            )
+        )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"cloned_from": src.display_id, "version": cloned.version},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": cloned.id, "display_id": did, "version": cloned.version}
+
+
+@router.get("/eras")
+async def list_eras(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+    entities = {e.id: e.entity_name for e in (await session.execute(select(AuditEntity))).scalars().all()}
+    return [
+        {
+            "id": r.id,
+            "display_id": r.display_id,
+            "entity_id": r.entity_id,
+            "entity_name": entities.get(r.entity_id, ""),
+            "financial_year": r.financial_year,
+            "inherent_numeric_score": str(r.inherent_numeric_score),
+            "control_numeric_score": str(r.control_numeric_score),
+            "inherent_rating": r.inherent_rating,
+            "control_rating": r.control_rating,
+            "matrix_cell": r.matrix_cell,
+            "composite_rating": r.composite_rating,
+            "escalated_to_cell_c": r.escalated_to_cell_c,
+            "mandatory_100_pct_testing": r.mandatory_100_pct_testing,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/eras", status_code=201)
+async def create_era(
+    payload: EraCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == payload.entity_id))).scalar_one_or_none()
+    if not ent:
+        raise HTTPException(status_code=404, detail="Entity not found.")
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == payload.methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
+    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    if not validation["is_valid"]:
+        raise HTTPException(status_code=422, detail="Methodology weights must sum to 100.00% / 100.00% before scoring an ERA.")
+
+    score_map = {s.param_number: s.score for s in payload.scores}
+    inh_entries: list[tuple[int, Decimal]] = []
+    ctl_entries: list[tuple[int, Decimal]] = []
+    inputs_log: list[dict] = []
+
+    for p in params:
+        raw_score = score_map.get(p.param_number, 1)
+        # Day-1 Unaudited Default Rule: Params (1) & (7) auto-default to 3
+        if ent.last_closed_audit_date is None and p.param_number in (1, 7):
+            raw_score = 3
+        if p.axis == "INHERENT":
+            inh_entries.append((raw_score, p.weightage_pct))
+        elif p.axis == "CONTROL":
+            ctl_entries.append((raw_score, p.weightage_pct))
+        inputs_log.append({"param_number": p.param_number, "score": raw_score, "axis": p.axis, "weight": str(p.weightage_pct)})
+
+    prior = (
+        await session.execute(
+            select(EntityRiskAssessment)
+            .where(EntityRiskAssessment.entity_id == ent.id)
+            .order_by(EntityRiskAssessment.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    res = evaluate_risk_exposure(
+        inh_entries,
+        ctl_entries,
+        prior_inherent_score=prior.inherent_numeric_score if prior else None,
+        prior_control_score=prior.control_numeric_score if prior else None,
+    )
+    did = await generate_display_id(session, "ERA", year=utc_now().year)
+    era = EntityRiskAssessment(
+        display_id=did,
+        entity_id=ent.id,
+        methodology_id=mth.id,
+        financial_year=payload.financial_year,
+        inherent_numeric_score=res.inherent_score,
+        control_numeric_score=res.control_score,
+        inherent_rating=res.inherent_rating,
+        control_rating=res.control_rating,
+        matrix_cell=res.matrix_cell,
+        composite_rating=res.composite_rating,
+        inherent_trend=res.inherent_trend,
+        control_trend=res.control_trend,
+        escalated_to_cell_c=res.escalated_to_cell_c,
+        mandatory_100_pct_testing=res.mandatory_100_pct_testing,
+        parameter_inputs_json=inputs_log,
+    )
+    session.add(era)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ERA",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"entity": ent.display_id, "cell": res.matrix_cell, "composite": res.composite_rating},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": era.id, "display_id": did, "matrix_cell": res.matrix_cell, "composite_rating": res.composite_rating}

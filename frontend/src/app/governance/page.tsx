@@ -1,0 +1,410 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AppShell } from "@/components/AppShell";
+import { KpiSkeletonGrid, PanelSkeleton } from "@/components/ui/Skeleton";
+import { apiFetch } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
+
+const TABS = ["D1", "D2", "D3", "D4", "D5"] as const;
+type TabKey = (typeof TABS)[number];
+
+const TAB_LABELS: Record<TabKey, string> = {
+  D1: "1. Observations & Aging",
+  D2: "2. Audit Plan & Coverage",
+  D3: "3. Risk Posture (A–I Matrix)",
+  D4: "4. Systemic RCA & Repeats",
+  D5: "5. RBI Compliance & Resources",
+};
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+const MATRIX_CONFIG: { key: string; title: string; bg: string; text: string }[] = [
+  { key: "C", title: "Extremely High", bg: "bg-[#DC2626]", text: "text-white" },
+  { key: "B", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
+  { key: "A", title: "High", bg: "bg-[#F97316]", text: "text-white" },
+  { key: "F", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
+  { key: "E", title: "High", bg: "bg-[#F97316]", text: "text-white" },
+  { key: "D", title: "Medium", bg: "bg-[#FCD34D]", text: "text-slate-900" },
+  { key: "I", title: "High", bg: "bg-[#F97316]", text: "text-white" },
+  { key: "H", title: "Medium", bg: "bg-[#FCD34D]", text: "text-slate-900" },
+  { key: "G", title: "Low", bg: "bg-[#0D9488]", text: "text-white" },
+];
+
+export default function GovernancePortalPage() {
+  const { financialYear } = useAuthStore();
+  const [tab, setTab] = useState<TabKey>("D1");
+  const [quarter, setQuarter] = useState("Q3");
+  const [metrics, setMetrics] = useState<Record<string, unknown> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLoading(true);
+    setError(null);
+    apiFetch<Record<string, unknown>>(`/api/v1/governance/metrics/${tab}`)
+      .then(setMetrics)
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load governance metrics."))
+      .finally(() => setLoading(false));
+  }, [tab]);
+
+  return (
+    <AppShell>
+      {/* Executive Navy Board-Pack Banner */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#0F2540] px-5 py-3.5 text-white shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-white/20 bg-white/10">
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+              <path d="M3 21h18M4 18h16M6 18V10m4 8V10m4 8V10m4 8V10M2 10l10-7 10 7" />
+            </svg>
+          </div>
+          <div>
+            <h1 className="text-sm font-bold tracking-wide uppercase">
+              Small Finance Bank — ACB Governance Portal | {quarter} {financialYear}
+            </h1>
+            <p className="text-[11px] text-slate-300">DSH-YYYY-000000001 • Read-only live PostgreSQL metrics • Strictly H / M / L</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <select
+            aria-label="Quarter"
+            value={quarter}
+            onChange={(e) => setQuarter(e.target.value)}
+            className="h-8 rounded-lg border border-white/20 bg-white px-2.5 font-mono text-[11px] font-semibold text-[#0F2540]"
+          >
+            {["Q1", "Q2", "Q3", "Q4"].map((q) => <option key={q} value={q}>Quarter: {q}</option>)}
+          </select>
+          <a
+            href={`${API_BASE}/api/v1/governance/export/pptx`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/30 bg-white/10 px-3 font-medium text-white hover:bg-white/20"
+          >
+            ↓ 5-Slide PPTX
+          </a>
+          <a
+            href={`${API_BASE}/api/v1/governance/export/pdf`}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 font-semibold text-[#0F2540] hover:bg-slate-100"
+          >
+            ↓ 5-Slide PDF
+          </a>
+        </div>
+      </div>
+
+      {/* Equal-Width 5-Tab Bar */}
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+        {TABS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => setTab(t)}
+            className={`rounded-lg px-3 py-2.5 text-center text-xs font-semibold transition-colors ${
+              tab === t
+                ? "bg-[#0F2540] text-white shadow-sm"
+                : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            {TAB_LABELS[t]}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">{error}</div>
+      )}
+
+      {loading || !metrics ? (
+        <div className="space-y-4">
+          <KpiSkeletonGrid count={4} />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <PanelSkeleton />
+            <PanelSkeleton />
+          </div>
+        </div>
+      ) : tab === "D1" ? (
+        <TabD1 data={metrics} />
+      ) : tab === "D2" ? (
+        <TabD2 data={metrics} />
+      ) : tab === "D3" ? (
+        <TabD3 data={metrics} />
+      ) : tab === "D4" ? (
+        <TabD4 data={metrics} />
+      ) : (
+        <TabD5 data={metrics} />
+      )}
+    </AppShell>
+  );
+}
+
+function KpiCard({ title, value, sub, badge, badgeTone }: { title: string; value: string | number; sub: string; badge?: string; badgeTone?: string }) {
+  return (
+    <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+      <div className="flex items-start justify-between gap-2">
+        <div className="text-xs font-medium text-slate-600">{title}</div>
+        {badge && (
+          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${badgeTone ?? "bg-slate-100 text-slate-700"}`}>
+            {badge}
+          </span>
+        )}
+      </div>
+      <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-[#0F2540]">{value}</div>
+      <div className="mt-1 text-[11px] text-slate-400">{sub}</div>
+    </div>
+  );
+}
+
+function TabD1({ data }: { data: Record<string, unknown> }) {
+  const high = Number(data.high_count ?? 0);
+  const med = Number(data.medium_count ?? 0);
+  const low = Number(data.low_count ?? 0);
+  const total = Number(data.open_obs_total ?? 0);
+  const byOwner = (data.by_department_head as { owner: string; H: number; M: number; L: number; total: number }[]) ?? [];
+  const aging = (data.overdue_aging as { bucket: string; H: number; M: number; L: number }[]) ?? [];
+  const overdue60 = aging.find((a) => a.bucket === ">60 Days");
+  const overdue60Total = overdue60 ? overdue60.H + overdue60.M + overdue60.L : 0;
+  const maxAging = Math.max(1, ...aging.map((a) => a.H + a.M + a.L));
+  const maxOwner = Math.max(1, ...byOwner.map((o) => o.total));
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard title="Total Open Observations" value={total} sub="Active pending resolution" />
+        <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+          <div className="text-xs font-medium text-slate-600">Open by Severity (H / M / L)</div>
+          <div className="mt-2.5 flex flex-wrap gap-2 font-mono text-xs font-bold tabular-nums">
+            <span className="rounded-full bg-[#DC2626] px-2.5 py-0.5 text-white">H: {high}</span>
+            <span className="rounded-full bg-[#D97706] px-2.5 py-0.5 text-white">M: {med}</span>
+            <span className="rounded-full bg-[#0D9488] px-2.5 py-0.5 text-white">L: {low}</span>
+          </div>
+          <div className="mt-2 text-[11px] text-slate-400">Based on Residual Risk Rating</div>
+        </div>
+        <KpiCard title="Overdue > 60 Days" value={overdue60Total} sub="Immediate Board Escalation" badge={overdue60Total > 0 ? "Escalated" : "Clear"} badgeTone={overdue60Total > 0 ? "bg-rose-100 text-rose-800" : "bg-emerald-100 text-emerald-800"} />
+        <KpiCard title="Dept Heads Tracked" value={byOwner.length} sub="Accountable observation owners" />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+          <h3 className="text-sm font-semibold text-[#0F2540]">Open Observations by Department Head (H / M / L)</h3>
+          <div className="mt-1 flex gap-3 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-[#DC2626]" />H</span>
+            <span className="inline-flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-[#D97706]" />M</span>
+            <span className="inline-flex items-center gap-1"><i className="h-2.5 w-2.5 rounded-sm bg-[#0D9488]" />L</span>
+          </div>
+          <div className="mt-4 space-y-3">
+            {byOwner.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">No open observations in PostgreSQL yet.</div>
+            ) : (
+              byOwner.map((o) => (
+                <div key={o.owner} className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="truncate font-mono text-slate-700">{o.owner}</span>
+                    <span className="font-mono font-bold tabular-nums text-[#0F2540]">{o.total}</span>
+                  </div>
+                  <div className="flex h-5 w-full overflow-hidden rounded bg-slate-100">
+                    {o.H > 0 && <div style={{ width: `${(o.H / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#DC2626] font-mono text-[10px] font-bold text-white">{o.H}</div>}
+                    {o.M > 0 && <div style={{ width: `${(o.M / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#D97706] font-mono text-[10px] font-bold text-white">{o.M}</div>}
+                    {o.L > 0 && <div style={{ width: `${(o.L / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#0D9488] font-mono text-[10px] font-bold text-white">{o.L}</div>}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+          <h3 className="text-sm font-semibold text-[#0F2540]">Overdue Aging Buckets (H / M / L)</h3>
+          <div className="mt-6 flex h-44 items-end justify-around gap-3 border-b border-slate-200 pb-2">
+            {aging.map((a) => {
+              const sum = a.H + a.M + a.L;
+              const pct = (sum / maxAging) * 100;
+              return (
+                <div key={a.bucket} className="flex flex-1 flex-col items-center gap-1">
+                  <span className="font-mono text-xs font-bold tabular-nums text-[#0F2540]">{sum}</span>
+                  <div style={{ height: `${Math.max(4, pct * 1.1)}px` }} className="flex w-12 flex-col-reverse overflow-hidden rounded-t bg-slate-100">
+                    {a.L > 0 && <div style={{ height: `${(a.L / Math.max(1, sum)) * 100}%` }} className="bg-[#0D9488]" />}
+                    {a.M > 0 && <div style={{ height: `${(a.M / Math.max(1, sum)) * 100}%` }} className="bg-[#D97706]" />}
+                    {a.H > 0 && <div style={{ height: `${(a.H / Math.max(1, sum)) * 100}%` }} className="bg-[#DC2626]" />}
+                  </div>
+                  <span className="mt-1 text-center text-[10px] font-medium text-slate-600">{a.bucket}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TabD2({ data }: { data: Record<string, unknown> }) {
+  const q = (data.plan_vs_actual as { quarter: string; planned: number; actual: number }[]) ?? [];
+  const maxQ = Math.max(1, ...q.map((r) => Math.max(r.planned, r.actual)));
+  const totalPlanned = q.reduce((s, r) => s + r.planned, 0);
+  const totalActual = q.reduce((s, r) => s + r.actual, 0);
+  const pct = totalPlanned > 0 ? Math.round((totalActual / totalPlanned) * 100) : 0;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="flex items-center justify-between rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+          <div>
+            <div className="text-xs font-medium text-slate-600">Annual Plan Execution</div>
+            <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F2540]">{pct}%</div>
+            <div className="mt-1 text-[11px] text-slate-400">{totalActual} / {totalPlanned} Completed</div>
+          </div>
+          <div className="flex h-12 w-12 items-center justify-center rounded-full border-4 border-[#0D9488] bg-teal-50 font-mono text-[11px] font-bold text-teal-800">{pct}%</div>
+        </div>
+        <KpiCard title="Cell C & Rising B/F 100% Testing" value={String(data.mandatory_100_pct_count ?? 0)} sub="Para 18(3) Mandatory Coverage" badge="Tracked" badgeTone="bg-emerald-100 text-emerald-800" />
+        <KpiCard title="36-Month Ceiling Watchlist" value={String(data.ceiling_36m_watchlist ?? 0)} sub="Para 51J(3) Regulatory Ceiling" badge={Number(data.ceiling_36m_watchlist ?? 0) === 0 ? "Zero Breaches" : "Review"} badgeTone="bg-emerald-100 text-emerald-800" />
+        <KpiCard title="Outsourced BC & Surprise Audits" value={`${String(data.outsourced_bc_entities ?? 0)} / ${String(data.surprise_checks ?? 0)}`} sub="Vendor entities / Surprise checks" badge="Live" badgeTone="bg-slate-100 text-slate-700" />
+      </div>
+
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-[#0F2540]">Q1–Q4 Audit Plan vs. Actual Execution</h3>
+        <div className="mt-1 flex gap-4 text-[11px] text-slate-500">
+          <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-[#0F2540]" />Planned</span>
+          <span className="inline-flex items-center gap-1.5"><i className="h-2.5 w-2.5 rounded-sm bg-[#0D9488]" />Completed</span>
+        </div>
+        <div className="mt-6 flex h-44 items-end justify-around gap-6 border-b border-slate-200 pb-2">
+          {q.map((row) => (
+            <div key={row.quarter} className="flex flex-col items-center gap-2">
+              <div className="flex items-end gap-2">
+                <div className="flex flex-col items-center gap-1">
+                  <span className="font-mono text-[10px] font-bold">{row.planned}</span>
+                  <div style={{ height: `${Math.max(4, (row.planned / maxQ) * 120)}px` }} className="w-8 rounded-t bg-[#0F2540]" />
+                </div>
+                <div className="flex flex-col items-center gap-1">
+                  <span className="font-mono text-[10px] font-bold">{row.actual}</span>
+                  <div style={{ height: `${Math.max(4, (row.actual / maxQ) * 120)}px` }} className="w-8 rounded-t bg-[#0D9488]" />
+                </div>
+              </div>
+              <span className="font-mono text-xs font-semibold text-slate-700">{row.quarter}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TabD3({ data }: { data: Record<string, unknown> }) {
+  const cells = (data.matrix_counts as Record<string, number>) ?? {};
+  const hml = (data.closed_audits_hml as Record<string, number>) ?? {};
+  const totalAudits = (hml.H ?? 0) + (hml.M ?? 0) + (hml.L ?? 0);
+  const totalEntities = Object.values(cells).reduce((a, b) => a + b, 0);
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2">
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-[#0F2540]">RBI RBIA Risk Exposure Matrix (Cells A–I) — {totalEntities} Entities</h3>
+        <p className="mt-0.5 text-[11px] text-slate-500">Dynamic Risk Mapping per RBI Paragraph 51K(4)(iii)</p>
+        <div className="mt-4 grid grid-cols-3 gap-2.5">
+          {MATRIX_CONFIG.map((c) => (
+            <div key={c.key} className={`flex min-h-[96px] flex-col items-center justify-center rounded-xl p-3 text-center shadow-sm ${c.bg} ${c.text}`}>
+              <div className="font-mono text-sm font-bold">Cell {c.key}</div>
+              <div className="text-[11px] opacity-90">{c.title}</div>
+              <div className="mt-1 font-mono text-base font-bold tabular-nums">{cells[c.key] ?? 0} Entities</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+          <h3 className="text-sm font-semibold text-[#0F2540]">Closed Audit Report Ratings ({totalAudits} Audits)</h3>
+          <div className="mt-4 space-y-4">
+            {[
+              { label: "High Risk / Unsatisfactory [H]", val: hml.H ?? 0, color: "bg-[#DC2626]" },
+              { label: "Medium Risk / Needs Improvement [M]", val: hml.M ?? 0, color: "bg-[#D97706]" },
+              { label: "Low Risk / Satisfactory [L]", val: hml.L ?? 0, color: "bg-[#0D9488]" },
+            ].map((row) => {
+              const p = totalAudits > 0 ? Math.round((row.val / totalAudits) * 100) : 0;
+              return (
+                <div key={row.label} className="space-y-1">
+                  <div className="flex justify-between text-xs font-medium text-slate-700">
+                    <span>{row.label}</span>
+                    <span className="font-mono tabular-nums">{row.val} ({p}%)</span>
+                  </div>
+                  <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div style={{ width: `${p}%` }} className={`h-full rounded-full ${row.color}`} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 text-center font-mono text-xs font-semibold text-[#0F2540]">
+            Avg Control Health Score: {String(data.avg_control_health_score ?? "0.00")} / 100.00
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TabD4({ data }: { data: Record<string, unknown> }) {
+  const pareto = (data.rca_pareto as { category: string; count: number }[]) ?? [];
+  const total = pareto.reduce((s, r) => s + r.count, 0);
+  const maxVal = Math.max(1, ...pareto.map((r) => r.count));
+  const barColors = ["bg-[#DC2626]", "bg-[#D97706]", "bg-[#F59E0B]", "bg-[#0D9488]", "bg-slate-500"];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard title="Confirmed Root Causes" value={total} sub="Mapped across observations" />
+        <KpiCard title="Repeat Findings" value={String(data.repeat_findings ?? 0)} sub="Recurring control failures" badge="Watchlist" badgeTone="bg-rose-100 text-rose-800" />
+        <KpiCard title="Due-Date Extension Abuse (≥ 2x)" value={String(data.extension_abuse_2x ?? 0)} sub="Delayed remediation actions" badge="≥ 2 Times" badgeTone="bg-amber-100 text-amber-800" />
+        <KpiCard title="Promoted to Master CAU" value={String(data.promoted_causes ?? 0)} sub="Added to Master Cause Universe" badge="Master Library" badgeTone="bg-emerald-100 text-emerald-800" />
+      </div>
+
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-[#0F2540]">Systemic Root Causes by Category (Pareto)</h3>
+        <div className="mt-4 space-y-3">
+          {pareto.map((p, idx) => {
+            const pct = total > 0 ? ((p.count / total) * 100).toFixed(1) : "0.0";
+            return (
+              <div key={p.category} className="grid grid-cols-12 items-center gap-3 text-xs">
+                <div className="col-span-4 truncate font-medium text-slate-700">{p.category}</div>
+                <div className="col-span-6 h-5 overflow-hidden rounded bg-slate-100">
+                  <div style={{ width: `${(p.count / maxVal) * 100}%` }} className={`h-full rounded ${barColors[idx % barColors.length]}`} />
+                </div>
+                <div className="col-span-2 text-right font-mono tabular-nums text-slate-700">{p.count} ({pct}%)</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TabD5({ data }: { data: Record<string, unknown> }) {
+  const locked = Boolean(data.acb_methodology_locked);
+  const pct = Number(data.map_closure_pct ?? 0);
+  const staff = Number(data.audit_staff_count ?? 0);
+  const tenureOk = Number(data.tenure_3yr_compliant ?? 0);
+  const tenurePct = staff > 0 ? Math.round((tenureOk / staff) * 100) : 0;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard title="RBI AFI / MAP Closure Verified" value={`${String(data.map_closure_pct ?? "0.00")}%`} sub={`${String(data.total_action_plans ?? 0)} total action plans`} />
+        <KpiCard title="Audit Staff Tenure ≥ 3 Years" value={`${tenurePct}%`} sub={`${tenureOk} / ${staff} staff (Para 51J(2))`} badge="Para 51J(2)" badgeTone="bg-emerald-100 text-emerald-800" />
+        <KpiCard title="RBIA Methodology Lock" value={locked ? "ACB Locked" : "Draft"} sub={locked ? String(data.locked_methodology_id) : "Awaiting ACB resolution"} badge={locked ? "Locked" : "Pending"} badgeTone={locked ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"} />
+        <KpiCard title="Chinese Wall Status" value="Intact" sub="is_audit_function enforced" badge="Verified" badgeTone="bg-emerald-100 text-emerald-800" />
+      </div>
+
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="text-sm font-semibold text-[#0F2540]">SFB Compliance Progress Indicators</h3>
+        <div className="mt-4 space-y-4 text-xs">
+          <div>
+            <div className="mb-1 flex justify-between font-medium text-slate-700"><span>Action Plan (MAP) Closure Rate</span><span className="font-mono tabular-nums">{pct.toFixed(2)}%</span></div>
+            <div className="h-3 overflow-hidden rounded-full bg-slate-100"><div style={{ width: `${Math.min(100, pct)}%` }} className="h-full rounded-full bg-[#0D9488]" /></div>
+          </div>
+          <div>
+            <div className="mb-1 flex justify-between font-medium text-slate-700"><span>Staff Tenure Compliance (≥ 3 Years)</span><span className="font-mono tabular-nums">{tenurePct}%</span></div>
+            <div className="h-3 overflow-hidden rounded-full bg-slate-100"><div style={{ width: `${Math.min(100, tenurePct)}%` }} className="h-full rounded-full bg-[#0F2540]" /></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

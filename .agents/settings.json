@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "read_file(~/Desktop/PROJECTS/AUDIT SOFTWARE/.agents/gsd-core/*)",
+      "read_file(~/Desktop/PROJECTS/AUDIT SOFTWARE/.agents/agents/gsd-*)",
+      "read_file(~/Desktop/PROJECTS/AUDIT SOFTWARE/.agents/skills/gsd-*)",
+      "command(node ~/Desktop/PROJECTS/AUDIT SOFTWARE/.agents/hooks/*)"
+    ]
+  }
+}

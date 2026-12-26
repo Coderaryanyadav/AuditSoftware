@@ -1,0 +1,343 @@
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+from io import BytesIO
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.time_utils import utc_now
+from app.models.foundation import User
+from app.models.modules import ObservationRca
+from app.models.rbia import (
+    ActionPlan,
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    DashboardLayout,
+    EntityRiskAssessment,
+    Observation,
+    RbiaMethodology,
+)
+
+router = APIRouter(prefix="/governance", tags=["governance"])
+
+
+class LayoutSaveIn(BaseModel):
+    layout_json: list[dict]
+
+
+@router.get("/metrics/{tab}")
+async def governance_metrics(
+    tab: str,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    if key == "D1":
+        obs_rows = (await session.execute(select(Observation))).scalars().all()
+        open_obs = [o for o in obs_rows if o.status != "VERIFIED_CLOSED"]
+        today = date.today()
+        by_owner: dict[str, dict[str, int]] = {}
+        aging = {
+            "Not Due": {"H": 0, "M": 0, "L": 0},
+            "0-30 Days": {"H": 0, "M": 0, "L": 0},
+            "31-60 Days": {"H": 0, "M": 0, "L": 0},
+            ">60 Days": {"H": 0, "M": 0, "L": 0},
+        }
+        for o in open_obs:
+            owner_bucket = by_owner.setdefault(o.observation_owner_email, {"H": 0, "M": 0, "L": 0, "total": 0})
+            if o.severity in ("H", "M", "L"):
+                owner_bucket[o.severity] += 1
+                owner_bucket["total"] += 1
+            if not o.due_date or o.due_date >= today:
+                b = "Not Due"
+            else:
+                delta = (today - o.due_date).days
+                b = "0-30 Days" if delta <= 30 else ("31-60 Days" if delta <= 60 else ">60 Days")
+            if o.severity in ("H", "M", "L"):
+                aging[b][o.severity] += 1
+        return {
+            "tab": "D1",
+            "open_obs_total": len(open_obs),
+            "by_department_head": [{"owner": k, **v} for k, v in by_owner.items()],
+            "overdue_aging": [{"bucket": k, **v} for k, v in aging.items()],
+            "high_count": sum(1 for o in open_obs if o.severity == "H"),
+            "medium_count": sum(1 for o in open_obs if o.severity == "M"),
+            "low_count": sum(1 for o in open_obs if o.severity == "L"),
+        }
+
+    if key == "D2":
+        plans = (await session.execute(select(AnnualAuditPlan))).scalars().all()
+        audits = (await session.execute(select(Audit))).scalars().all()
+        entities = (await session.execute(select(AuditEntity))).scalars().all()
+        q_summary = []
+        for q in ("Q1", "Q2", "Q3", "Q4"):
+            planned = sum(1 for p in plans if p.planned_quarter == q)
+            actual = sum(1 for p in plans if p.planned_quarter == q and p.status == "COMPLETED")
+            q_summary.append({"quarter": q, "planned": planned, "actual": actual})
+        return {
+            "tab": "D2",
+            "plan_vs_actual": q_summary,
+            "mandatory_100_pct_count": sum(1 for p in plans if p.mandatory_100_pct_testing),
+            "surprise_checks": sum(1 for p in plans if p.is_surprise_check),
+            "outsourced_bc_entities": sum(1 for e in entities if e.is_outsourced),
+            "total_audits": len(audits),
+            "ceiling_36m_watchlist": sum(1 for p in plans if p.cycle_months >= 36),
+        }
+
+    if key == "D3":
+        eras = (await session.execute(select(EntityRiskAssessment))).scalars().all()
+        audits = (await session.execute(select(Audit).where(Audit.status == "FINALIZED"))).scalars().all()
+        cells = {c: 0 for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
+        for era in eras:
+            if era.matrix_cell in cells:
+                cells[era.matrix_cell] += 1
+        scores = [Decimal(str(a.control_health_score)) for a in audits if a.control_health_score is not None]
+        avg_score = (
+            (sum(scores, Decimal("0.00")) / Decimal(len(scores))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if scores
+            else Decimal("0.00")
+        )
+        return {
+            "tab": "D3",
+            "matrix_counts": cells,
+            "closed_audits_hml": {
+                "H": sum(1 for a in audits if a.report_rating == "H"),
+                "M": sum(1 for a in audits if a.report_rating == "M"),
+                "L": sum(1 for a in audits if a.report_rating == "L"),
+            },
+            "avg_control_health_score": str(avg_score),
+        }
+
+    if key == "D4":
+        rcas = (await session.execute(select(ObservationRca))).scalars().all()
+        obs_rows = (await session.execute(select(Observation))).scalars().all()
+        cats = {c: 0 for c in ("SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE")}
+        for r in rcas:
+            if r.category in cats:
+                cats[r.category] += 1
+        return {
+            "tab": "D4",
+            "rca_pareto": [{"category": k, "count": v} for k, v in cats.items()],
+            "repeat_findings": sum(1 for o in obs_rows if o.is_repeat_finding),
+            "extension_abuse_2x": sum(1 for o in obs_rows if o.extension_count >= 2),
+            "promoted_causes": sum(1 for r in rcas if r.promoted_cause_display_id is not None),
+        }
+
+    if key == "D5":
+        actions = (await session.execute(select(ActionPlan))).scalars().all()
+        closed_acts = sum(1 for a in actions if a.status == "VERIFIED_CLOSED")
+        closure_pct = (
+            ((Decimal(closed_acts) / Decimal(len(actions))) * Decimal("100.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if actions
+            else Decimal("0.00")
+        )
+        users = (await session.execute(select(User).where(User.is_audit_function.is_(True)))).scalars().all()
+        today = date.today()
+        tenure_ok = sum(
+            1 for u in users if u.audit_tenure_start_date and (today - u.audit_tenure_start_date).days >= 3 * 365
+        )
+        mths = (await session.execute(select(RbiaMethodology))).scalars().all()
+        locked_mth = next((m for m in mths if m.status == "ACB_APPROVED_LOCKED"), None)
+        return {
+            "tab": "D5",
+            "map_closure_pct": str(closure_pct),
+            "total_action_plans": len(actions),
+            "audit_staff_count": len(users),
+            "tenure_3yr_compliant": tenure_ok,
+            "acb_methodology_locked": bool(locked_mth),
+            "locked_methodology_id": locked_mth.display_id if locked_mth else None,
+        }
+
+    raise HTTPException(status_code=400, detail="Tab must be one of D1, D2, D3, D4, D5.")
+
+
+@router.get("/layout/{tab}")
+async def get_layout(
+    tab: str,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    personal = (
+        await session.execute(
+            select(DashboardLayout)
+            .where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+            .order_by(DashboardLayout.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if personal:
+        return {"source": "PERSONAL", "layout_json": personal.layout_json}
+    official = (
+        await session.execute(
+            select(DashboardLayout)
+            .where(DashboardLayout.tab_key == key, DashboardLayout.is_official_default.is_(True))
+            .order_by(DashboardLayout.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return {"source": "OFFICIAL" if official else "DEFAULT", "layout_json": official.layout_json if official else []}
+
+
+@router.put("/layout/{tab}")
+async def save_personal_layout(
+    tab: str,
+    payload: LayoutSaveIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    existing = (
+        await session.execute(
+            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.layout_json = payload.layout_json
+        existing.updated_at_utc = utc_now()
+    else:
+        did = await generate_display_id(session, "DSH", year=utc_now().year)
+        session.add(
+            DashboardLayout(
+                display_id=did,
+                user_email=principal.email,
+                tab_key=key,
+                is_official_default=False,
+                layout_json=payload.layout_json,
+            )
+        )
+    await session.commit()
+    return {"ok": True}
+
+
+@router.delete("/layout/{tab}")
+async def reset_layout(
+    tab: str,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    rows = (
+        await session.execute(
+            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+        )
+    ).scalars().all()
+    for r in rows:
+        await session.delete(r)
+    await session.commit()
+    return {"ok": True}
+
+
+@router.post("/layout/{tab}/lock-official")
+async def lock_official_layout(
+    tab: str,
+    payload: LayoutSaveIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may lock the Official ACB Default Layout.")
+    key = tab.upper()
+    existing = (
+        await session.execute(
+            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.is_official_default.is_(True))
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.layout_json = payload.layout_json
+        existing.updated_at_utc = utc_now()
+    else:
+        did = await generate_display_id(session, "DSH", year=utc_now().year)
+        session.add(
+            DashboardLayout(
+                display_id=did,
+                user_email=None,
+                tab_key=key,
+                is_official_default=True,
+                layout_json=payload.layout_json,
+            )
+        )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="DSH",
+        action_type="LOCK",
+        record_id=key,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+@router.get("/export/pptx")
+async def export_acb_pack_pptx(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    from pptx import Presentation
+
+    prs = Presentation()
+    for tab in ("D1", "D2", "D3", "D4", "D5"):
+        data = await governance_metrics(tab, principal, session)
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = f"ACB Governance Pack — {tab}"
+        tf = slide.placeholders[1].text_frame
+        tf.text = f"Live PostgreSQL Metrics ({tab})"
+        for k, v in data.items():
+            if k == "tab":
+                continue
+            p = tf.add_paragraph()
+            p.text = f"{k}: {v}"
+    buf = BytesIO()
+    prs.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={"Content-Disposition": 'attachment; filename="ACB_Governance_5_Slide_Pack.pptx"'},
+    )
+
+
+@router.get("/export/pdf")
+async def export_acb_pack_pdf(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    from reportlab.lib.pagesizes import landscape, A4
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=landscape(A4))
+    for tab in ("D1", "D2", "D3", "D4", "D5"):
+        data = await governance_metrics(tab, principal, session)
+        c.setFont("Helvetica-Bold", 16)
+        c.drawString(40, 540, f"ACB Governance Pack — {tab}")
+        y = 500
+        c.setFont("Helvetica", 11)
+        for k, v in data.items():
+            if k == "tab":
+                continue
+            c.drawString(40, y, f"{k}: {v}"[:120])
+            y -= 20
+        c.showPage()
+    c.save()
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="ACB_Governance_5_Slide_Pack.pdf"'},
+    )

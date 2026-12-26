@@ -1,0 +1,365 @@
+"""Phase 4: Audit Engagement Workspace (AUD), P1-S4 Matrix, IND Evidence (SHA-256) & CHK Testing."""
+from __future__ import annotations
+
+import hashlib
+from datetime import date, timedelta
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.execution_engine import compute_inherent_magnitude, place_on_mf_matrix
+from app.core.ids import generate_display_id
+from app.core.remediation_engine import validate_residual_risk_change
+from app.core.security import generate_opaque_token, sha256_hex
+from app.core.upload_guard import validate_upload
+from app.core.time_utils import utc_now
+from app.models.foundation import MagicLink
+from app.models.modules import AuditChecklist, AuditIndent, MasterCause, MasterControl, MasterRisk
+from app.models.rbia import AnnualAuditPlan, Audit, AuditEntity, AuditScopeRisk, Observation
+
+router = APIRouter(prefix="/audits", tags=["execution"])
+
+
+class LaunchAuditIn(BaseModel):
+    entity_id: int
+    plan_id: int | None = None
+    audit_title: str
+    audit_spoc_email: EmailStr
+    start_date: date | None = None
+    target_end_date: date | None = None
+
+
+class ScopeRiskIn(BaseModel):
+    risk_title: str
+    cause_title: str | None = None
+    control_title: str | None = None
+    promote_to_master: bool = False
+    p1_fin: int
+    p2_reg: int
+    p3_ops: int
+    p4_rep: int
+    p5_cust: int
+    frequency: int
+
+
+class ResidualUpdateIn(BaseModel):
+    residual_magnitude: int
+    residual_frequency: int
+    control_effectiveness: str
+
+
+class IndentCreateIn(BaseModel):
+    scope_risk_id: int | None = None
+    title: str
+    request_description: str
+    spoc_email: EmailStr
+
+
+class ChecklistCreateIn(BaseModel):
+    scope_risk_id: int | None = None
+    indent_id: int | None = None
+    step_title: str
+    test_type: str = "TOE"
+
+
+class ChecklistUpdateIn(BaseModel):
+    population_size: int = 0
+    sample_size: int = 0
+    exceptions_count: int = 0
+    result: str
+    notes: str | None = None
+
+
+@router.get("")
+async def list_audits(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    audits = (await session.execute(select(Audit).order_by(Audit.id.desc()))).scalars().all()
+    entities = {e.id: e.entity_name for e in (await session.execute(select(AuditEntity))).scalars().all()}
+    return [
+        {
+            "id": a.id,
+            "display_id": a.display_id,
+            "entity_id": a.entity_id,
+            "entity_name": entities.get(a.entity_id, ""),
+            "audit_title": a.audit_title,
+            "composite_risk_rating": a.composite_risk_rating,
+            "mandatory_100_pct_testing": a.mandatory_100_pct_testing,
+            "audit_spoc_email": a.audit_spoc_email,
+            "status": a.status,
+            "control_health_score": str(a.control_health_score) if a.control_health_score is not None else None,
+            "report_rating": a.report_rating,
+        }
+        for a in audits
+    ]
+
+
+@router.post("", status_code=201)
+async def launch_audit(
+    payload: LaunchAuditIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    did = await generate_display_id(session, "AUD", year=utc_now().year)
+    mandatory_100 = False
+    comp_rating = None
+    if payload.plan_id:
+        plan = (await session.execute(select(AnnualAuditPlan).where(AnnualAuditPlan.id == payload.plan_id))).scalar_one_or_none()
+        if plan:
+            mandatory_100 = plan.mandatory_100_pct_testing
+            plan.status = "IN_PROGRESS"
+    aud = Audit(
+        display_id=did,
+        entity_id=payload.entity_id,
+        plan_id=payload.plan_id,
+        audit_title=payload.audit_title.strip(),
+        composite_risk_rating=comp_rating,
+        mandatory_100_pct_testing=mandatory_100,
+        audit_spoc_email=payload.audit_spoc_email.strip().lower(),
+        start_date=payload.start_date,
+        target_end_date=payload.target_end_date,
+        status="SCOPING",
+    )
+    session.add(aud)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="AUD", action_type="CREATE", record_id=did, audit_id_context=did, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"id": aud.id, "display_id": did}
+
+
+@router.get("/{audit_id}/workspace")
+async def audit_workspace(
+    audit_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    risks = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id).order_by(AuditScopeRisk.inherent_risk_score.desc()))).scalars().all()
+    indents = (await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id).order_by(AuditIndent.id.desc()))).scalars().all()
+    checklists = (await session.execute(select(AuditChecklist).where(AuditChecklist.audit_id == audit_id).order_by(AuditChecklist.id.desc()))).scalars().all()
+    return {
+        "audit": {
+            "id": aud.id,
+            "display_id": aud.display_id,
+            "audit_title": aud.audit_title,
+            "status": aud.status,
+            "audit_spoc_email": aud.audit_spoc_email,
+            "control_health_score": str(aud.control_health_score) if aud.control_health_score is not None else None,
+            "report_rating": aud.report_rating,
+        },
+        "scope_risks": [
+            {
+                "id": r.id,
+                "risk_display_id": r.risk_display_id,
+                "risk_title": r.risk_title,
+                "inherent_magnitude": r.inherent_magnitude,
+                "inherent_frequency": r.inherent_frequency,
+                "inherent_risk_score": r.inherent_risk_score,
+                "inherent_matrix_cell": r.inherent_matrix_cell,
+                "residual_magnitude": r.residual_magnitude,
+                "residual_frequency": r.residual_frequency,
+                "residual_risk_score": r.residual_risk_score,
+                "residual_matrix_cell": r.residual_matrix_cell,
+                "control_effectiveness": r.control_effectiveness,
+                "manager_signed_off": r.manager_signed_off,
+            }
+            for r in risks
+        ],
+        "indents": [
+            {
+                "id": i.id,
+                "display_id": i.display_id,
+                "title": i.title,
+                "spoc_email": i.spoc_email,
+                "status": i.status,
+                "evidence_file_name": i.evidence_file_name,
+                "evidence_sha256": i.evidence_sha256,
+            }
+            for i in indents
+        ],
+        "checklists": [
+            {
+                "id": c.id,
+                "display_id": c.display_id,
+                "step_title": c.step_title,
+                "test_type": c.test_type,
+                "population_size": c.population_size,
+                "sample_size": c.sample_size,
+                "exceptions_count": c.exceptions_count,
+                "result": c.result,
+                "scope_risk_id": c.scope_risk_id,
+            }
+            for c in checklists
+        ],
+    }
+
+
+@router.post("/{audit_id}/scope-risks", status_code=201)
+async def add_scope_risk(
+    audit_id: int,
+    payload: ScopeRiskIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    m = compute_inherent_magnitude(payload.p1_fin, payload.p2_reg, payload.p3_ops, payload.p4_rep, payload.p5_cust)
+    placement = place_on_mf_matrix(m, payload.frequency)
+    rsk_did = await generate_display_id(session, "RSK", year=utc_now().year)
+    if payload.promote_to_master:
+        cau_id = None
+        if payload.cause_title:
+            c_did = await generate_display_id(session, "CAU", year=utc_now().year)
+            c = MasterCause(display_id=c_did, title=payload.cause_title.strip(), category="PROCESS")
+            session.add(c)
+            await session.flush()
+            cau_id = c.id
+        mr = MasterRisk(display_id=rsk_did, cause_id=cau_id, risk_event=payload.risk_title.strip(), potential_consequence=payload.risk_title.strip(), risk_statement=payload.risk_title.strip())
+        session.add(mr)
+        await session.flush()
+        if payload.control_title:
+            ctr_did = await generate_display_id(session, "CTR", year=utc_now().year)
+            session.add(MasterControl(display_id=ctr_did, risk_id=mr.id, control_title=payload.control_title.strip(), control_description=payload.control_title.strip()))
+    sr = AuditScopeRisk(
+        audit_id=audit_id,
+        risk_display_id=rsk_did,
+        risk_title=payload.risk_title.strip(),
+        inherent_magnitude=m,
+        inherent_frequency=payload.frequency,
+        inherent_risk_score=placement.risk_score,
+        inherent_matrix_cell=placement.matrix_cell,
+        residual_magnitude=m,
+        residual_frequency=payload.frequency,
+        residual_risk_score=placement.risk_score,
+        residual_matrix_cell=placement.matrix_cell,
+    )
+    session.add(sr)
+    await session.commit()
+    return {"id": sr.id, "risk_display_id": rsk_did, "matrix_cell": placement.matrix_cell, "risk_score": placement.risk_score}
+
+
+@router.patch("/{audit_id}/scope-risks/{risk_id}/residual")
+async def update_residual_risk(
+    audit_id: int,
+    risk_id: int,
+    payload: ResidualUpdateIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
+    if not sr:
+        raise HTTPException(status_code=404, detail="Scoped risk not found.")
+    has_fail = bool((await session.execute(select(AuditChecklist).where(AuditChecklist.scope_risk_id == risk_id, AuditChecklist.result == "FAIL"))).scalars().first())
+    has_open_obs = bool((await session.execute(select(Observation).where(Observation.scope_risk_id == risk_id, Observation.status != "VERIFIED_CLOSED"))).scalars().first())
+    placement = place_on_mf_matrix(payload.residual_magnitude, payload.residual_frequency)
+    try:
+        validate_residual_risk_change(
+            inherent_risk_score=sr.inherent_risk_score,
+            new_residual_risk_score=placement.risk_score,
+            has_failed_chk=has_fail,
+            has_open_obs=has_open_obs,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    sr.residual_magnitude = payload.residual_magnitude
+    sr.residual_frequency = payload.residual_frequency
+    sr.residual_risk_score = placement.risk_score
+    sr.residual_matrix_cell = placement.matrix_cell
+    sr.control_effectiveness = payload.control_effectiveness
+    await session.commit()
+    return {"ok": True, "residual_matrix_cell": placement.matrix_cell, "residual_risk_score": placement.risk_score}
+
+
+@router.post("/{audit_id}/scope-risks/{risk_id}/sign-off")
+async def sign_off_scope_risk(
+    audit_id: int,
+    risk_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may sign off P1-P5 risks.")
+    sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
+    if not sr:
+        raise HTTPException(status_code=404, detail="Scoped risk not found.")
+    sr.manager_signed_off = True
+    sr.manager_signed_off_by = principal.email
+    await session.commit()
+    return {"ok": True}
+
+
+@router.post("/{audit_id}/indents", status_code=201)
+async def create_indent(audit_id: int, payload: IndentCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "IND", year=utc_now().year)
+    ind = AuditIndent(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, display_id=did, title=payload.title.strip(), request_description=payload.request_description.strip(), spoc_email=payload.spoc_email.strip().lower())
+    session.add(ind)
+    await session.commit()
+    return {"id": ind.id, "display_id": did}
+
+
+@router.post("/{audit_id}/indents/{ind_id}/evidence")
+async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = File(...), principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
+    if not ind:
+        raise HTTPException(status_code=404, detail="Indent not found.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    ind.evidence_file_name = meta["safe_filename"]
+    ind.evidence_sha256 = meta["sha256"]
+    ind.uploaded_by_email = principal.email
+    ind.uploaded_at_utc = utc_now()
+    ind.status = "SUBMITTED"
+    await session.commit()
+    return {"ok": True, "evidence_sha256": meta["sha256"], "safe_filename": meta["safe_filename"]}
+
+
+@router.post("/{audit_id}/indents/{ind_id}/dispatch-link")
+async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
+    if not ind:
+        raise HTTPException(status_code=404, detail="Indent not found.")
+    raw_token = generate_opaque_token()
+    session.add(
+        MagicLink(
+            token_hash=sha256_hex(raw_token),
+            auditee_email=ind.spoc_email,
+            target_module="IND",
+            target_record_id=ind.display_id,
+            allowed_actions={"upload_evidence": True},
+            expires_at=utc_now() + timedelta(days=7),
+            issued_by_email=principal.email,
+        )
+    )
+    await session.commit()
+    return {"ok": True, "magic_path": f"/magic/{raw_token}"}
+
+
+@router.post("/{audit_id}/checklists", status_code=201)
+async def create_checklist(audit_id: int, payload: ChecklistCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CHK", year=utc_now().year)
+    chk = AuditChecklist(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, indent_id=payload.indent_id, display_id=did, step_title=payload.step_title.strip(), test_type=payload.test_type.upper())
+    session.add(chk)
+    await session.commit()
+    return {"id": chk.id, "display_id": did}
+
+
+@router.patch("/{audit_id}/checklists/{chk_id}")
+async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    chk = (await session.execute(select(AuditChecklist).where(AuditChecklist.id == chk_id, AuditChecklist.audit_id == audit_id))).scalar_one_or_none()
+    if not chk:
+        raise HTTPException(status_code=404, detail="Checklist not found.")
+    chk.population_size = payload.population_size
+    chk.sample_size = payload.sample_size
+    chk.exceptions_count = payload.exceptions_count
+    chk.result = payload.result.upper()
+    chk.notes = payload.notes
+    await session.commit()
+    return {"ok": True, "result": chk.result}

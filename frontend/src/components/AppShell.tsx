@@ -1,0 +1,495 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
+
+interface NavItem {
+  href: string;
+  label: string;
+  matchPrefixes: string[];
+  icon: string;
+}
+
+interface SearchHit {
+  module: string;
+  display_id: string;
+  label: string;
+}
+
+const MODULE_ROUTES: Record<string, string> = {
+  ENT: "/entities",
+  MTH: "/methodology",
+  ERA: "/risk-assessment",
+  PLN: "/planning",
+  AUD: "/audits",
+  OBS: "/findings",
+  STD: "/crosswalk",
+  ING: "/ingestion",
+  CAU: "/universes",
+  RSK: "/universes",
+  CTR: "/universes",
+  LOG: "/admin/logs",
+  USR: "/admin/access",
+};
+
+// Clean 7-item core navigation (no Getting Started clutter)
+const NAV_ITEMS: NavItem[] = [
+  { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10" },
+  { href: "/governance", label: "Board Report", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6" },
+  { href: "/planning", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" },
+  { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4" },
+  { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8" },
+  { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
+  { href: "/admin/users", label: "Admin", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" },
+];
+
+const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[] }[] = [
+  {
+    prefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"],
+    tabs: [
+      { href: "/entities", label: "Entities" },
+      { href: "/methodology", label: "Methodology" },
+      { href: "/risk-assessment", label: "Risk Assessment" },
+      { href: "/planning", label: "Matrix & Plan" },
+    ],
+  },
+  {
+    prefixes: ["/universes", "/crosswalk", "/ingestion"],
+    tabs: [
+      { href: "/universes", label: "Risk Library" },
+      { href: "/crosswalk", label: "Regulations" },
+      { href: "/ingestion", label: "Upload Circulars" },
+    ],
+  },
+  {
+    prefixes: ["/admin"],
+    tabs: [
+      { href: "/admin/users", label: "Users & Domains" },
+      { href: "/admin/custom-fields", label: "Custom Fields" },
+      { href: "/admin/logs", label: "Audit Trail" },
+    ],
+  },
+];
+
+const QUICK_CREATE_LINKS = [
+  { href: "/entities", label: "New Entity", desc: "Branch, IT system, or BC" },
+  { href: "/audits", label: "New Audit", desc: "Launch an engagement" },
+  { href: "/findings", label: "New Finding", desc: "View or export reports" },
+  { href: "/ingestion", label: "Upload Circular", desc: "PDF or DOCX regulation" },
+];
+
+const PAGE_TITLES: Record<string, string> = {
+  "/": "Dashboard",
+  "/governance": "Board Report",
+  "/entities": "Planning · Entities",
+  "/methodology": "Planning · Methodology",
+  "/risk-assessment": "Planning · Risk Assessment",
+  "/planning": "Planning · Matrix & Plan",
+  "/universes": "Libraries · Risk Library",
+  "/crosswalk": "Libraries · Regulations",
+  "/ingestion": "Libraries · Upload Circulars",
+  "/audits": "Audits",
+  "/findings": "Findings & Reports",
+  "/admin/users": "Admin · Users & Domains",
+  "/admin/access": "Admin · Users & Domains",
+  "/admin/custom-fields": "Admin · Custom Fields",
+  "/admin/logs": "Admin · Audit Trail",
+};
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
+  const createWrapRef = useRef<HTMLDivElement>(null);
+
+  const { email, role, expiresAtUtc, financialYear, setSession, setFinancialYear, clearSession } = useAuthStore();
+  const [authChecked, setAuthChecked] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [remaining, setRemaining] = useState<string>("30:00");
+  const [searchQ, setSearchQ] = useState("");
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    const savedCol = window.localStorage.getItem("sentinel_sidebar_collapsed");
+    if (savedCol === "1") setCollapsed(true);
+    const savedFy = window.localStorage.getItem("sentinel_fy");
+    if (savedFy) setFinancialYear(savedFy);
+  }, [setFinancialYear]);
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      window.localStorage.setItem("sentinel_sidebar_collapsed", next ? "1" : "0");
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ email: string; role: string; session_tier: string; expires_at_utc: string }>("/api/v1/auth/me")
+      .then((me) => {
+        if (!active) return;
+        setSession({
+          email: me.email,
+          role: me.role,
+          sessionTier: me.session_tier,
+          expiresAtUtc: me.expires_at_utc,
+        });
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        clearSession();
+        router.replace("/login");
+      });
+    return () => {
+      active = false;
+    };
+  }, [setSession, clearSession, router]);
+
+  useEffect(() => {
+    setMobileOpen(false);
+    setSearchOpen(false);
+    setCreateOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
+      } else if (e.key === "Escape") {
+        setSearchOpen(false);
+        setCreateOpen(false);
+        setMobileOpen(false);
+      }
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) setSearchOpen(false);
+      if (createWrapRef.current && !createWrapRef.current.contains(e.target as Node)) setCreateOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onClickOutside);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onClickOutside);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!expiresAtUtc) return;
+    const timer = setInterval(() => {
+      const ms = new Date(expiresAtUtc).getTime() - Date.now();
+      if (ms <= 0) {
+        clearInterval(timer);
+        setRemaining("00:00");
+        clearSession();
+        router.replace("/login");
+        return;
+      }
+      const mins = Math.floor(ms / 60000);
+      const secs = Math.floor((ms % 60000) / 1000);
+      setRemaining(`${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [expiresAtUtc, clearSession, router]);
+
+  async function onLogout() {
+    try {
+      await apiFetch("/api/v1/auth/logout", { method: "POST" });
+    } finally {
+      clearSession();
+      router.replace("/login");
+    }
+  }
+
+  async function onSearch(e: React.FormEvent) {
+    e.preventDefault();
+    const q = searchQ.trim();
+    if (!q) {
+      setSearchHits([]);
+      return;
+    }
+    setSearching(true);
+    setSearchOpen(true);
+    try {
+      const res = await apiFetch<{ results: SearchHit[] }>(`/api/v1/search?q=${encodeURIComponent(q)}`);
+      setSearchHits(res.results);
+    } catch {
+      setSearchHits([]);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  const isNavActive = (item: NavItem) =>
+    item.href === "/" ? pathname === "/" : item.matchPrefixes.some((p) => pathname.startsWith(p));
+
+  const pageTitle = PAGE_TITLES[pathname] ?? "SENTINEL RBIA";
+  const isTtlWarning = remaining !== "30:00" && remaining < "05:00";
+
+  const sidebarContent = (isCompact: boolean) => (
+    <>
+      <div className="flex h-14 items-center justify-between border-b border-white/10 px-3.5">
+        <div className="flex items-center gap-2.5 overflow-hidden">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-sky-400/40 bg-sky-500/15 text-sky-300">
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            </svg>
+          </div>
+          {!isCompact && (
+            <div className="leading-tight">
+              <div className="text-[12px] font-bold tracking-wider text-white">SENTINEL RBIA</div>
+              <div className="text-[9px] font-semibold tracking-widest text-slate-400">SFB RBIA PLATFORM</div>
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title={isCompact ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={isCompact ? "Expand sidebar" : "Collapse sidebar"}
+          className="hidden rounded border border-white/15 p-1 text-slate-300 transition-colors duration-150 hover:bg-white/10 lg:inline-flex"
+        >
+          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d={isCompact ? "M13 5l7 7-7 7M5 5l7 7-7 7" : "M11 19l-7-7 7-7M19 19l-7-7 7-7"} />
+          </svg>
+        </button>
+      </div>
+
+      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+        {NAV_ITEMS.map((item) => {
+          const active = isNavActive(item);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              title={isCompact ? item.label : undefined}
+              className={`flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition-colors ${
+                active
+                  ? "bg-[#1E324B] text-white shadow-sm ring-1 ring-white/10"
+                  : "text-slate-300 hover:bg-white/5 hover:text-white"
+              } ${isCompact ? "justify-center" : ""}`}
+            >
+              <svg className="h-4 w-4 shrink-0 opacity-85" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+                <path d={item.icon} />
+              </svg>
+              {!isCompact && <span className="truncate">{item.label}</span>}
+            </Link>
+          );
+        })}
+      </nav>
+
+      <div className="m-3 rounded-xl border border-white/10 bg-white/5 p-3">
+        {isCompact ? (
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Sign out"
+            className="flex w-full items-center justify-center rounded-lg py-1 text-slate-300 hover:bg-white/10 hover:text-white"
+          >
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+            </svg>
+          </button>
+        ) : (
+          <>
+            <div className="truncate text-[12px] font-semibold text-white">{email ?? "—"}</div>
+            <div className="mt-0.5 font-mono text-[10px] font-medium text-sky-300">{role ?? "UNAUTH"}</div>
+            <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-2">
+              <span className={`font-mono text-[10px] tabular-nums ${isTtlWarning ? "text-amber-300" : "text-slate-400"}`}>
+                TTL {remaining}
+              </span>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="text-[10px] font-semibold text-slate-200 hover:text-white"
+              >
+                Sign out
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-[#F5F7FA] text-slate-900">
+      <aside className={`${collapsed ? "w-16" : "w-[228px]"} hidden shrink-0 flex-col bg-[#0F1E33] text-slate-200 transition-all lg:flex`}>
+        {sidebarContent(collapsed)}
+      </aside>
+
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="fixed inset-0 bg-slate-900/50" onClick={() => setMobileOpen(false)} />
+          <aside className="relative z-10 flex w-[228px] flex-col bg-[#0F1E33] text-slate-200">
+            {sidebarContent(false)}
+          </aside>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-4 border-b border-[#E5E9F0] bg-white px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open menu"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E9F0] text-slate-700 lg:hidden"
+            >
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+            <h2 className="truncate text-[15px] font-semibold text-[#0F172A]">{pageTitle}</h2>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {/* Global + New Quick-Create Button */}
+            <div ref={createWrapRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setCreateOpen((v) => !v)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B]"
+              >
+                <span>+ New</span>
+              </button>
+              {createOpen && (
+                <div className="absolute right-0 top-9 z-40 w-56 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white py-1 shadow-lg">
+                  {QUICK_CREATE_LINKS.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setCreateOpen(false)}
+                      className="block px-3.5 py-2 hover:bg-slate-50"
+                    >
+                      <div className="text-xs font-semibold text-[#0F172A]">{item.label}</div>
+                      <div className="text-[11px] text-slate-500">{item.desc}</div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div ref={searchWrapRef} className="relative">
+              <form onSubmit={onSearch} className="relative flex items-center">
+                <svg className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  ref={searchInputRef}
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  onFocus={() => searchHits.length > 0 && setSearchOpen(true)}
+                  placeholder="Search IDs"
+                  className="h-8 w-36 rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] pl-8 pr-9 text-[12px] text-slate-800 placeholder:text-slate-400 focus:border-[#0F172A] focus:bg-white focus:outline-none sm:w-44"
+                />
+                <kbd className="pointer-events-none absolute right-2 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[9px] text-slate-400">
+                  ⌘K
+                </kbd>
+              </form>
+
+              {searchOpen && (
+                <div className="absolute right-0 top-9 z-40 w-80 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-lg">
+                  <div className="border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    {searching ? "Searching…" : `${searchHits.length} result(s)`}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+                    {searchHits.length === 0 && !searching ? (
+                      <div className="px-3 py-4 text-center text-xs text-slate-500">No matching ID found.</div>
+                    ) : (
+                      searchHits.map((hit) => (
+                        <Link
+                          key={hit.display_id}
+                          href={MODULE_ROUTES[hit.module] ?? "/"}
+                          onClick={() => setSearchOpen(false)}
+                          className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-[11px] font-semibold text-[#0F172A]">{hit.display_id}</div>
+                            <div className="truncate text-[11px] text-slate-500">{hit.label}</div>
+                          </div>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                            {hit.module}
+                          </span>
+                        </Link>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <select
+              aria-label="Financial Year"
+              value={financialYear}
+              onChange={(e) => setFinancialYear(e.target.value)}
+              className="hidden h-8 rounded-lg border border-[#E5E9F0] bg-white px-2.5 font-mono text-[11px] font-medium text-slate-700 focus:outline-none md:block"
+            >
+              <option value="FY 2026-27">FY 2026-27</option>
+              <option value="FY 2025-26">FY 2025-26</option>
+              <option value="FY 2027-28">FY 2027-28</option>
+            </select>
+
+            <span className="hidden rounded-lg border border-[#E5E9F0] bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#0F172A] sm:inline-block">
+              {role ?? "UNAUTH"}
+            </span>
+
+            <span
+              className={`hidden h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[11px] font-medium tabular-nums sm:inline-flex ${
+                isTtlWarning ? "border-amber-300 bg-amber-50 text-amber-800" : "border-[#E5E9F0] bg-[#F8FAFC] text-slate-700"
+              }`}
+            >
+              {remaining}
+            </span>
+          </div>
+        </header>
+
+        <main className="flex-1 p-5">
+          {(() => {
+            const group = SECTION_TABS.find((g) => g.prefixes.some((p) => pathname.startsWith(p)));
+            if (!group) return null;
+            return (
+              <div className="mb-4 flex flex-wrap gap-1.5 border-b border-[#E5E9F0] pb-2.5">
+                {group.tabs.map((t) => {
+                  const active = pathname === t.href || (t.href === "/admin/users" && pathname === "/admin/access");
+                  return (
+                    <Link
+                      key={t.href}
+                      href={t.href}
+                      className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                        active
+                          ? "bg-[#0F2540] text-white shadow-sm"
+                          : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {t.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            );
+          })()}
+          {authChecked ? (
+            children
+          ) : (
+            <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-[#E5E9F0] bg-white text-xs font-medium text-slate-500">
+              Verifying session…
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

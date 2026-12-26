@@ -1,0 +1,265 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AppShell } from "@/components/AppShell";
+import { IdBadge } from "@/components/IdBadge";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { apiFetch } from "@/lib/api";
+
+interface AuditRow { id: number; display_id: string; audit_title: string; entity_name: string; status: string; }
+interface EntityRow { id: number; display_id: string; entity_name: string; }
+interface ScopeRisk {
+  id: number; risk_display_id: string; risk_title: string;
+  inherent_magnitude: number; inherent_frequency: number; inherent_risk_score: number; inherent_matrix_cell: string;
+  residual_magnitude: number | null; residual_frequency: number | null; residual_risk_score: number | null; residual_matrix_cell: string | null;
+  manager_signed_off: boolean;
+}
+interface WorkspaceData { audit: AuditRow; scope_risks: ScopeRisk[]; }
+
+const MF_CELLS = [
+  { key: "P4", label: "Tail-Risk · 3 · 100%", zone: "PINK" }, { key: "P2", label: "6 · 50–75%", zone: "PINK" }, { key: "P1", label: "9 · 100%", zone: "PINK" },
+  { key: "S1", label: "2 · 10–15%", zone: "WHITE" }, { key: "P5", label: "4 · 25–40%", zone: "PINK" }, { key: "P3", label: "6 · CAATs", zone: "PINK" },
+  { key: "S4", label: "1 · Never excl.", zone: "WHITE" }, { key: "S3", label: "2 · Walkthrough", zone: "WHITE" }, { key: "S2", label: "3 · Spot-Check", zone: "WHITE" },
+];
+
+export default function AuditsWorkspacePage() {
+  const [audits, setAudits] = useState<AuditRow[]>([]);
+  const [entities, setEntities] = useState<EntityRow[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [ws, setWs] = useState<WorkspaceData | null>(null);
+  const [viewMode, setViewMode] = useState<"INHERENT" | "RESIDUAL">("INHERENT");
+  const [showLaunch, setShowLaunch] = useState(false);
+  const [launchTitle, setLaunchTitle] = useState("");
+  const [launchEntityId, setLaunchEntityId] = useState<number>(0);
+  const [launchSpoc, setLaunchSpoc] = useState("");
+  const [riskTitle, setRiskTitle] = useState("");
+  const [p1, setP1] = useState(2); const [p2, setP2] = useState(2); const [p3, setP3] = useState(2); const [p4, setP4] = useState(1); const [p5, setP5] = useState(1);
+  const [freq, setFreq] = useState(2);
+  const [indTitle, setIndTitle] = useState("");
+  const [indDesc, setIndDesc] = useState("");
+  const [indSpoc, setIndSpoc] = useState("");
+  const [chkTitle, setChkTitle] = useState("");
+  const [chkType, setChkType] = useState<"TOD" | "TOE" | "SUBSTANTIVE">("TOE");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.all([apiFetch<AuditRow[]>("/api/v1/audits"), apiFetch<EntityRow[]>("/api/v1/entities")])
+      .then(([a, e]) => {
+        setAudits(a); setEntities(e);
+        if (a.length > 0) setSelectedId(a[0].id);
+        if (e.length > 0) setLaunchEntityId(e[0].id);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load audits."));
+  }, []);
+
+  useEffect(() => {
+    if (!selectedId) { setWs(null); return; }
+    apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`).then(setWs).catch((err) => setError(err.message));
+  }, [selectedId]);
+
+  async function launchAudit(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await apiFetch<{ id: number; display_id: string }>("/api/v1/audits", {
+      method: "POST",
+      body: JSON.stringify({ entity_id: launchEntityId, audit_title: launchTitle, audit_spoc_email: launchSpoc }),
+    });
+    setShowLaunch(false);
+    setMsg(`Launched ${res.display_id}`);
+    const list = await apiFetch<AuditRow[]>("/api/v1/audits");
+    setAudits(list);
+    setSelectedId(res.id);
+  }
+
+  async function addInlineRisk(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedId) return;
+    await apiFetch(`/api/v1/audits/${selectedId}/scope-risks`, {
+      method: "POST",
+      body: JSON.stringify({ risk_title: riskTitle, promote_to_master: true, p1_fin: p1, p2_reg: p2, p3_ops: p3, p4_rep: p4, p5_cust: p5, frequency: freq }),
+    });
+    setRiskTitle("");
+    setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+  }
+
+  async function signOff(riskId: number) {
+    if (!selectedId) return;
+    await apiFetch(`/api/v1/audits/${selectedId}/scope-risks/${riskId}/sign-off`, { method: "POST" });
+    setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+  }
+
+  async function addIndent(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedId) return;
+    try {
+      const res = await apiFetch<{ display_id: string }>(`/api/v1/audits/${selectedId}/indents`, {
+        method: "POST",
+        body: JSON.stringify({ title: indTitle, request_description: indDesc, spoc_email: indSpoc }),
+      });
+      setIndTitle(""); setIndDesc(""); setIndSpoc("");
+      setMsg(`Created Indent ${res.display_id}`);
+      setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create indent.");
+    }
+  }
+
+  async function addChecklist(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedId) return;
+    try {
+      const res = await apiFetch<{ display_id: string }>(`/api/v1/audits/${selectedId}/checklists`, {
+        method: "POST",
+        body: JSON.stringify({ step_title: chkTitle, test_type: chkType }),
+      });
+      setChkTitle("");
+      setMsg(`Created Checklist Step ${res.display_id}`);
+      setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create checklist step.");
+    }
+  }
+
+  const countForCell = (cellKey: string) =>
+    (ws?.scope_risks ?? []).filter((r) => (viewMode === "INHERENT" ? r.inherent_matrix_cell : r.residual_matrix_cell) === cellKey).length;
+
+  return (
+    <AppShell>
+      <PageHeader
+        title="Audit Execution Workspace"
+        code="AUD-YYYY-000000001"
+        subtitle="Per-Audit Risk Prioritisation Matrix (P1–S4) • 5-Parameter MAX Rule • Residual Risk Anti-Override Lock."
+        actions={
+          <>
+            <select
+              value={selectedId ?? ""}
+              onChange={(e) => setSelectedId(Number(e.target.value) || null)}
+              className="h-8 rounded-lg border border-[#E5E9F0] bg-white px-2.5 font-mono text-[11px]"
+            >
+              {audits.length === 0 && <option value="">No audits</option>}
+              {audits.map((a) => <option key={a.id} value={a.id}>{a.display_id} — {a.audit_title}</option>)}
+            </select>
+            <button type="button" onClick={() => setShowLaunch((v) => !v)} className="h-8 rounded-lg bg-[#0F1E33] px-3.5 text-xs font-semibold text-white hover:bg-[#1E324B]">
+              + Launch New Audit
+            </button>
+          </>
+        }
+      />
+
+      {error && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
+      {msg && <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
+
+      {showLaunch && (
+        <form onSubmit={launchAudit} className="mb-4 grid gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-4">
+          <select value={launchEntityId} onChange={(e) => setLaunchEntityId(Number(e.target.value))} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
+            {entities.map((e) => <option key={e.id} value={e.id}>{e.display_id} — {e.entity_name}</option>)}
+          </select>
+          <input required value={launchTitle} onChange={(e) => setLaunchTitle(e.target.value)} placeholder="Audit Title" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
+          <input required type="email" value={launchSpoc} onChange={(e) => setLaunchSpoc(e.target.value)} placeholder="Audit SPOC Email" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
+          <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] text-xs font-semibold text-white">Create AUD</button>
+        </form>
+      )}
+
+      <div className="mb-4 rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[#0F172A]">Per-Audit Risk Prioritisation Matrix ({viewMode === "INHERENT" ? "Inherent" : "Residual"} M × F)</h2>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg border border-[#E5E9F0] bg-slate-50 p-0.5 text-xs">
+              <button type="button" onClick={() => setViewMode("INHERENT")} className={`rounded-md px-3 py-1 font-medium ${viewMode === "INHERENT" ? "bg-white text-[#0F172A] shadow-sm" : "text-slate-600"}`}>Inherent</button>
+              <button type="button" onClick={() => setViewMode("RESIDUAL")} className={`rounded-md px-3 py-1 font-medium ${viewMode === "RESIDUAL" ? "bg-white text-[#0F172A] shadow-sm" : "text-slate-600"}`}>Residual</button>
+            </div>
+            <span className="font-mono text-[10px] text-slate-400">P1–P5 require Manager Sign-Off</span>
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2.5">
+          {MF_CELLS.map((c) => (
+            <div key={c.key} className={`rounded-xl border p-3.5 ${c.zone === "PINK" ? "border-rose-200 bg-rose-50/70" : "border-[#E5E9F0] bg-white"}`}>
+              <div className="flex items-center justify-between font-mono">
+                <span className={`text-xs font-bold ${c.zone === "PINK" ? "text-rose-800" : "text-slate-800"}`}>{c.key}</span>
+                <span className="text-base font-bold tabular-nums text-[#0F172A]">{countForCell(c.key)}</span>
+              </div>
+              <div className="mt-1 font-mono text-[10px] text-slate-500">{c.label}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {selectedId && (
+        <form onSubmit={addInlineRisk} className="mb-4 grid gap-2 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-8">
+          <input required value={riskTitle} onChange={(e) => setRiskTitle(e.target.value)} placeholder="+ Inline RSK Title (promotes to Master)" className="h-9 rounded-lg border border-slate-300 px-3 text-xs sm:col-span-2" />
+          {[ [p1, setP1, "Fin"], [p2, setP2, "Reg"], [p3, setP3, "Ops"], [p4, setP4, "Rep"], [p5, setP5, "Cust"], [freq, setFreq, "Freq"] ].map(([v, s, lbl]) => (
+            <label key={lbl as string} className="flex items-center gap-1 text-[10px] font-semibold uppercase text-slate-500">
+              {lbl as string}
+              <select value={v as number} onChange={(e) => (s as (n: number) => void)(Number(e.target.value))} className="h-9 w-full rounded-lg border border-slate-300 bg-white px-1.5 text-xs text-slate-900">
+                <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
+              </select>
+            </label>
+          ))}
+          <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-3 text-xs font-semibold text-white sm:col-span-8">Add Scoped Risk (MAX Rule)</button>
+        </form>
+      )}
+
+      {selectedId && (
+        <div className="mb-4 grid gap-4 md:grid-cols-2">
+          <form onSubmit={addIndent} className="space-y-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <h3 className="text-xs font-semibold text-[#0F172A]">+ Raise Indent (IND)</h3>
+            <input required value={indTitle} onChange={(e) => setIndTitle(e.target.value)} placeholder="Indent title (e.g., CBS User Access Dump)" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" />
+            <input required value={indDesc} onChange={(e) => setIndDesc(e.target.value)} placeholder="Evidence requested from SPOC" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" />
+            <div className="flex gap-2">
+              <input required type="email" value={indSpoc} onChange={(e) => setIndSpoc(e.target.value)} placeholder="spoc@yourbank.com" className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs" />
+              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">Create IND</button>
+            </div>
+          </form>
+
+          <form onSubmit={addChecklist} className="space-y-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <h3 className="text-xs font-semibold text-[#0F172A]">+ Add Checklist Step (CHK)</h3>
+            <input required value={chkTitle} onChange={(e) => setChkTitle(e.target.value)} placeholder="Test step description" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" />
+            <div className="flex gap-2">
+              <select value={chkType} onChange={(e) => setChkType(e.target.value as "TOD" | "TOE" | "SUBSTANTIVE")} className="h-9 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
+                <option value="TOD">ToD — Test of Design</option>
+                <option value="TOE">ToE — Test of Effectiveness</option>
+                <option value="SUBSTANTIVE">Substantive Risk Test</option>
+              </select>
+              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">Add CHK</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {(ws?.scope_risks ?? []).length === 0 ? (
+        <EmptyState title="No scoped risks in this audit" description="Launch an audit above and add inline CAU → RSK → CTR entries using the MAX rule scorer." />
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
+          <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-5 py-3 text-xs font-semibold text-[#0F172A]">
+            Scoped Risks (Auto-Sorted P1 → S4) — {ws?.scope_risks.length ?? 0}
+          </div>
+          <table className="min-w-full divide-y divide-slate-100 text-xs">
+            <thead className="bg-white text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <tr><th className="px-5 py-2.5">Risk ID</th><th className="px-5 py-2.5">Title</th><th className="px-5 py-2.5">Inherent</th><th className="px-5 py-2.5">Residual</th><th className="px-5 py-2.5">Sign-Off</th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(ws?.scope_risks ?? []).map((r) => (
+                <tr key={r.id} className="hover:bg-slate-50/60">
+                  <td className="px-5 py-2.5"><IdBadge id={r.risk_display_id} /></td>
+                  <td className="px-5 py-2.5 font-medium">{r.risk_title}</td>
+                  <td className="px-5 py-2.5 font-mono tabular-nums">{r.inherent_matrix_cell} ({r.inherent_risk_score})</td>
+                  <td className="px-5 py-2.5 font-mono tabular-nums">{r.residual_matrix_cell} ({r.residual_risk_score})</td>
+                  <td className="px-5 py-2.5">
+                    {r.manager_signed_off ? (
+                      <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">SIGNED</span>
+                    ) : (
+                      <button type="button" onClick={() => signOff(r.id)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50">
+                        Manager Sign-Off
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </AppShell>
+  );
+}
