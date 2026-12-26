@@ -37,7 +37,13 @@ export default function RiskAssessmentPage() {
       .then(([e, m, r]) => {
         setEntities(e); setMths(m); setEras(r);
         if (e.length > 0 && !entityId) setEntityId(e[0].id);
-        if (m.length > 0 && !mthId) setMthId(m[0].id);
+        if (m.length > 0 && !mthId) {
+          const preferred =
+            m.find((x) => x.weights_valid && x.status === "ACB_APPROVED_LOCKED") ??
+            m.find((x) => x.weights_valid) ??
+            m[0];
+          setMthId(preferred.id);
+        }
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load ERA data."));
   }
@@ -102,6 +108,12 @@ export default function RiskAssessmentPage() {
             </div>
           </div>
 
+          {activeMth && !activeMth.weights_valid && (
+            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800">
+              This methodology has incomplete weights. Choose a methodology with 100.00% Inherent / 100.00% Control weights or load the SFB benchmark first.
+            </div>
+          )}
+
           {activeEnt && !activeEnt.last_closed_audit_date && (
             <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
               Day-1 Unaudited Entity detected: Control Risk Params (1) and (7) will automatically default to <strong>Score 3 (High)</strong> on submit.
@@ -144,7 +156,7 @@ export default function RiskAssessmentPage() {
             </table>
           </div>
           <div className="mt-4 flex justify-end">
-            <button type="submit" className="h-9 rounded-lg bg-[#0F2540] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">
+            <button disabled={!activeMth.weights_valid} type="submit" className="h-9 rounded-lg bg-[#0F2540] px-4 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-40">
               Calculate &amp; Save ERA
             </button>
           </div>

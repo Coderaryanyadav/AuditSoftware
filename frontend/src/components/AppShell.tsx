@@ -240,17 +240,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const sidebarContent = (isCompact: boolean) => (
     <>
-      <div className="flex h-16 items-center justify-between border-b border-white/10 px-4">
+      <div className="flex h-16 items-center justify-between border-b border-white/15 px-4">
         <div className="flex items-center gap-3 overflow-hidden">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sky-400/40 bg-sky-500/15 text-sky-300 shadow-inner">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sky-400/50 bg-sky-500/20 text-sky-300 shadow-inner">
             <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
             </svg>
           </div>
           {!isCompact && (
             <div className="leading-tight">
-              <div className="text-[15px] font-bold tracking-wider text-white">PRAMAAN</div>
-              <div className="text-[10px] font-semibold tracking-widest text-sky-300/80">SFB RBIA PLATFORM</div>
+              <div className="text-[17px] font-bold tracking-wider text-white">PRAMAAN</div>
+              <div className="text-[11px] font-semibold tracking-widest text-sky-300">SFB RBIA PLATFORM</div>
             </div>
           )}
         </div>
@@ -267,7 +267,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </button>
       </div>
 
-      <nav className="flex-1 space-y-1.5 overflow-y-auto p-3">
+      <nav className="flex-1 space-y-1.5 overflow-y-auto p-3.5">
         {NAV_ITEMS.map((item) => {
           const active = isNavActive(item);
           return (
@@ -275,13 +275,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               key={item.href}
               href={item.href}
               title={isCompact ? item.label : undefined}
-              className={`relative flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-[14px] font-medium transition-colors ${
+              className={`relative flex items-center gap-3.5 rounded-lg px-4 py-3 text-[15px] font-semibold transition-colors ${
                 active
-                  ? "bg-[#1E324B] text-white shadow-sm ring-1 ring-white/10 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-1 before:rounded-r before:bg-sky-400"
-                  : "text-slate-300 hover:bg-white/5 hover:text-white"
+                  ? "bg-[#1B314D] text-white shadow-sm ring-1 ring-white/15 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-1 before:rounded-r before:bg-sky-400"
+                  : "text-slate-200 hover:bg-white/10 hover:text-white"
               } ${isCompact ? "justify-center px-2" : ""}`}
             >
-              <svg className={`h-[18px] w-[18px] shrink-0 ${active ? "text-sky-300" : "opacity-80"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+              <svg className={`h-5 w-5 shrink-0 ${active ? "text-sky-300" : "text-slate-300"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
                 <path d={item.icon} />
               </svg>
               {!isCompact && <span className="truncate">{item.label}</span>}
@@ -290,30 +290,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         })}
       </nav>
 
-      <div className="m-3 rounded-xl border border-white/10 bg-white/5 p-3.5">
+      <div className="m-3 rounded-xl border border-white/15 bg-white/10 p-3.5">
         {isCompact ? (
           <button
             type="button"
             onClick={onLogout}
             title="Sign out"
-            className="flex w-full items-center justify-center rounded-lg py-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+            className="flex w-full items-center justify-center rounded-lg py-1.5 text-slate-200 hover:bg-white/10 hover:text-white"
           >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
             </svg>
           </button>
         ) : (
           <>
-            <div className="truncate text-[13px] font-semibold text-white">{email ?? "—"}</div>
-            <div className="mt-0.5 font-mono text-[11px] font-medium text-sky-300">{role ?? "UNAUTH"}</div>
-            <div className="mt-2.5 flex items-center justify-between border-t border-white/10 pt-2">
-              <span className={`font-mono text-[11px] tabular-nums ${isTtlWarning ? "text-amber-300" : "text-slate-400"}`}>
+            <div className="truncate text-[14px] font-semibold text-white">{email ?? "—"}</div>
+            <div className="mt-0.5 font-mono text-[12px] font-medium text-sky-300">{role ?? "UNAUTH"}</div>
+            <div className="mt-2.5 flex items-center justify-between border-t border-white/15 pt-2">
+              <span className={`font-mono text-[12px] font-medium tabular-nums ${isTtlWarning ? "text-amber-300" : "text-slate-200"}`}>
                 TTL {remaining}
               </span>
               <button
                 type="button"
                 onClick={onLogout}
-                className="text-[11px] font-semibold text-slate-200 hover:text-white"
+                className="text-[12px] font-semibold text-white hover:text-sky-200"
               >
                 Sign out
               </button>
@@ -325,8 +325,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen overflow-x-hidden bg-[#F4F6F9] text-slate-900">
-      <aside className={`${collapsed ? "w-16" : "w-60"} hidden shrink-0 flex-col bg-[#0F1E33] text-slate-200 transition-all lg:flex print:hidden`}>
+    <div className="flex min-h-screen overflow-x-hidden bg-[#E9EEF4] text-[#0F172A]">
+      <aside className={`${collapsed ? "w-16" : "w-64"} hidden shrink-0 flex-col bg-[#0B1728] text-slate-100 transition-all lg:flex print:hidden`}>
         {sidebarContent(collapsed)}
       </aside>
 

@@ -37,10 +37,19 @@ export default function MethodologyPage() {
 
   async function createMth(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    await apiFetch("/api/v1/methodologies", { method: "POST", body: JSON.stringify({ name }) });
-    setName("");
-    load();
+    setError(null); setMsg(null);
+    try {
+      const res = await apiFetch<{ id: number; display_id: string }>("/api/v1/methodologies", {
+        method: "POST",
+        body: JSON.stringify({ name }),
+      });
+      setName("");
+      setSelectedId(res.id);
+      setMsg(`Created draft methodology ${res.display_id}.`);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create methodology.");
+    }
   }
 
   async function loadBenchmark(id: number) {
@@ -130,6 +139,9 @@ export default function MethodologyPage() {
 
       <form onSubmit={createMth} className="mb-4 flex flex-wrap gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-3.5 shadow-sm">
         <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="New Methodology Name (e.g. FY 2026-27 RBIA)" className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs" />
+        {name.trim() && (
+          <button type="button" onClick={() => setName("")} className="h-9 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+        )}
         <button type="submit" className="h-9 rounded-lg bg-[#0F2540] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">+ Spawn Draft Version</button>
       </form>
 
