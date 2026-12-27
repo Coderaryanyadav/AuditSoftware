@@ -46,3 +46,5 @@ backend/.venv/
 
 # Raw chat transcripts / non-production scratch context
 Context/
+
+xyzbank_data/

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import fcntl
 import hashlib
 import io
 import os
@@ -773,9 +774,63 @@ async def run_api_seed_and_verify(base_url: str, out_dir: Path) -> None:
         search_res = _check(await hia.get("/api/v1/search", params={"q": "HRMS"}), 200, "GET /search?q=HRMS")
         assert len(search_res.get("results", [])) >= 1, "Smart search returned no results for 'HRMS'"
 
-        # Verify fixture PPTX generation (for completeness)
-        sample_pptx = _make_pptx("XYZ Bank Sample Fixture", ["Generated with python-pptx", f"SHA-256 verified"])
+        # Save input fixtures alongside generated exports for one complete test folder
+        (out_dir / "fixture_acb_minutes.pdf").write_bytes(acb_pdf)
+        (out_dir / "fixture_rbi_circular.docx").write_bytes(circular_docx)
+        (out_dir / "fixture_prod_changes_q3.csv").write_bytes(ev_csv)
+        (out_dir / "fixture_obs_raising_wp.pdf").write_bytes(wp_pdf)
+        sample_pptx = _make_pptx("XYZ Bank Sample Fixture", ["Generated with python-pptx", "SHA-256 verified"])
         (out_dir / "fixture_sample.pptx").write_bytes(sample_pptx)
+
+        # Write logins & complete inventory guide (zero passwords — OTP auth only)
+        guide_lines = [
+            "# XYZ Small Finance Bank — Seeded Test Data & Logins",
+            "",
+            f"- **Bank Domain:** `@{DOMAIN}`",
+            f"- **Financial Year:** `{FY_LABEL}`",
+            "- **Frontend URL:** `http://localhost:3000`",
+            "- **Backend API URL:** `http://localhost:8000` (Health: `/readyz`)",
+            "- **Auth Model:** **Passwordless 6-digit Email OTP** (zero password columns exist in PRAMAAN).",
+            "  - Dev OTP delivery uses SMTP / Mailpit when configured (`docker compose --profile dev up -d mailpit` → `http://localhost:8025`).",
+            "",
+            "## Tier 1 Portal Users",
+            "| Email | Name | Role | Department | Audit Function? |",
+            "|---|---|---|---|---|",
+        ]
+        for email, full_name, role, dept, is_audit in USERS:
+            guide_lines.append(f"| `{email}` | {full_name} | `{role}` | {dept} | `{is_audit}` |")
+        guide_lines.extend([
+            "",
+            "## Sample Auditee Contacts (Magic Links)",
+            "- `cto@xyzbank.in` — Head of IT / Core Banking",
+            "- `ciso@xyzbank.in` — Information Security / Action Owner",
+            "- `spoc.it@xyzbank.in` — Audit SPOC (ITGC)",
+            "- `branch.fort@xyzbank.in` — Mumbai Fort Flagship Branch Head",
+            "- `bc.ops@xyzbank.in` — Apex FinServe BC Partner Owner",
+            "- `hr.head@xyzbank.in` — HR Head (Blocker dependency)",
+            "",
+            "## Files in This Folder (`xyzbank_data/`)",
+            "- **Exported Reports:**",
+            f"  - `xyz_audit_report.docx` ({len(docx_bytes)} bytes)",
+            f"  - `xyz_audit_report.pptx` ({len(pptx_bytes)} bytes)",
+            f"  - `xyz_audit_report.pdf` ({len(pdf_bytes)} bytes)",
+            f"  - `xyz_acb_board_pack.pptx` ({len(gov_pptx)} bytes)",
+            f"  - `xyz_acb_board_pack.pdf` ({len(gov_pdf)} bytes)",
+            f"  - `xyz_audit_logs.csv` ({len(csv_bytes)} bytes)",
+            f"  - `xyz_full_bank_export.zip` ({len(zip_bytes)} bytes, sha256 `{hashlib.sha256(zip_bytes).hexdigest()[:12]}`)",
+            "- **Sample Upload / Test Fixtures:**",
+            "  - `fixture_acb_minutes.pdf`",
+            "  - `fixture_rbi_circular.docx`",
+            "  - `fixture_prod_changes_q3.csv`",
+            "  - `fixture_obs_raising_wp.pdf`",
+            "  - `fixture_sample.pptx`",
+            "",
+            "## Seeded Key Record",
+            f"- **Finalized Audit:** `{aud['display_id']}` — Score: `{fin['control_health_score']}` / 100.00, Rating: `{fin['report_rating']}`",
+            "",
+        ])
+        (out_dir / "XYZ_BANK_LOGINS_AND_GUIDE.md").write_text("\n".join(guide_lines), encoding="utf-8")
+
         print(
             f"[OK] All exports verified in {out_dir}: "
             f"DOCX={len(docx_bytes)}B, PPTX={len(pptx_bytes)}B, PDF={len(pdf_bytes)}B, "
@@ -803,7 +858,13 @@ def main() -> None:
         if args.seed:
             await run_api_seed_and_verify(args.api_url, Path(args.export_dir))
 
-    asyncio.run(_run())
+    # Serialize concurrent runs so one reset cannot wipe another run's active session cookies.
+    with open("/tmp/pramaan_seed_xyz_bank.lock", "w", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            asyncio.run(_run())
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 if __name__ == "__main__":
