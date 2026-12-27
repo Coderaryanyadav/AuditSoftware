@@ -12,6 +12,7 @@ from app.core.audit_logger import write_audit_log
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.email_service import send_smtp_email
+from app.core.policy import policy_int, policy_row
 from app.core.security import generate_opaque_token, sha256_hex
 from app.core.time_utils import ist_today, utc_now
 from app.models.foundation import MagicLink
@@ -58,8 +59,11 @@ async def get_36_month_ceiling_alerts(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    """Flag entities approaching or breaching the 36-month RBI Para 51J(3) regulatory ceiling."""
+    """Flag entities approaching or breaching the regulatory ceiling from bank_policy_config."""
     today = ist_today()
+    watch_m = await policy_int(session, "ceiling_watch_months", 30)
+    warn_m = await policy_int(session, "ceiling_warn_months", 33)
+    ceil_m = await policy_int(session, "regulatory_ceiling_months", 36)
     entities = (await session.execute(select(AuditEntity))).scalars().all()
     alerts: list[dict] = []
     for e in entities:
@@ -67,12 +71,12 @@ async def get_36_month_ceiling_alerts(
             alerts.append({"display_id": e.display_id, "entity_name": e.entity_name, "months_elapsed": None, "level": "DAY1_UNAUDITED"})
             continue
         months = round((today - e.last_closed_audit_date).days / 30.4375)
-        if months >= 36:
-            level = "BREACH_36M"
-        elif months >= 33:
-            level = "WARN_33M"
-        elif months >= 30:
-            level = "WATCH_30M"
+        if months >= ceil_m:
+            level = f"BREACH_{ceil_m}M"
+        elif months >= warn_m:
+            level = f"WARN_{warn_m}M"
+        elif months >= watch_m:
+            level = f"WATCH_{watch_m}M"
         else:
             continue
         alerts.append({"display_id": e.display_id, "entity_name": e.entity_name, "months_elapsed": months, "level": level})
@@ -84,17 +88,22 @@ async def get_overdue_escalations(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    """Group open OBS by overdue bucket and flag extension_count >= 2 for ACB watchlist."""
+    """Group open OBS by policy overdue buckets and flag extension_count >= policy threshold."""
     today = ist_today()
+    pol = await policy_row(session)
+    ext_threshold = int(pol.get("extension_abuse_threshold") or 2)
+    raw_buckets = pol.get("overdue_buckets_days") or [30, 60]
+    b1 = int(raw_buckets[0]) if len(raw_buckets) >= 1 else 30
+    b2 = int(raw_buckets[1]) if len(raw_buckets) >= 2 else 60
     obs_rows = (await session.execute(select(Observation).where(Observation.status != "VERIFIED_CLOSED"))).scalars().all()
     overdue: list[dict] = []
     ext_abuse: list[dict] = []
     for o in obs_rows:
-        if o.extension_count >= 2:
+        if o.extension_count >= ext_threshold:
             ext_abuse.append({"display_id": o.display_id, "title": o.title, "extension_count": o.extension_count, "owner": o.observation_owner_email})
         if o.due_date and o.due_date < today:
             days = (today - o.due_date).days
-            bucket = "0-30 Days" if days <= 30 else ("31-60 Days" if days <= 60 else ">60 Days")
+            bucket = f"0-{b1} Days" if days <= b1 else (f"{b1 + 1}-{b2} Days" if days <= b2 else f">{b2} Days")
             overdue.append({"display_id": o.display_id, "title": o.title, "severity": o.severity, "days_overdue": days, "bucket": bucket, "owner": o.observation_owner_email})
     return {"overdue_count": len(overdue), "overdue": overdue, "extension_abuse_count": len(ext_abuse), "extension_abuse": ext_abuse}
 
@@ -115,7 +124,8 @@ async def bulk_dispatch_indents(
         await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id, AuditIndent.status == "OPEN"))
     ).scalars().all()
     dispatched: list[dict] = []
-    expires_at = utc_now() + timedelta(days=7)
+    expiry_days = await policy_int(session, "magic_link_expiry_days", 7)
+    expires_at = utc_now() + timedelta(days=expiry_days)
     pending_emails: list[tuple[str, str, str, str]] = []
     for ind in indents:
         prior_links = (

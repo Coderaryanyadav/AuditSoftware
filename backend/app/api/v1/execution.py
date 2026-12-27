@@ -38,6 +38,8 @@ class LaunchAuditIn(BaseModel):
 
 class ScopeRiskIn(BaseModel):
     risk_title: str
+    risk_event: str | None = None
+    potential_consequence: str | None = None
     cause_title: str | None = None
     cause_category: str = "PROCESS"
     control_title: str | None = None
@@ -259,7 +261,13 @@ async def add_scope_risk(
             session.add(c)
             await session.flush()
             cau_id = c.id
-        mr = MasterRisk(display_id=rsk_did, cause_id=cau_id, risk_event=payload.risk_title.strip(), potential_consequence=payload.risk_title.strip(), risk_statement=payload.risk_title.strip())
+        mr = MasterRisk(
+            display_id=rsk_did,
+            cause_id=cau_id,
+            risk_event=(payload.risk_event or payload.risk_title).strip(),
+            potential_consequence=(payload.potential_consequence or payload.risk_title).strip(),
+            risk_statement=payload.risk_title.strip(),
+        )
         session.add(mr)
         await session.flush()
         if payload.control_title:
@@ -279,6 +287,16 @@ async def add_scope_risk(
         residual_matrix_cell=placement.matrix_cell,
     )
     session.add(sr)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AUD",
+        action_type="CREATE",
+        record_id=rsk_did,
+        audit_id_context=aud.display_id,
+        new_value_json={"risk_title": sr.risk_title, "matrix_cell": placement.matrix_cell, "risk_score": placement.risk_score},
+    )
     await session.commit()
     return {"id": sr.id, "risk_display_id": rsk_did, "matrix_cell": placement.matrix_cell, "risk_score": placement.risk_score}
 

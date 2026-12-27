@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from pydantic import BaseModel, EmailStr
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +12,7 @@ from app.api.deps import Principal, require_audit_function
 from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.ids import generate_display_id
+from app.core.policy import policy_decimal, policy_int
 from app.core.rbia_engine import (
     RBI_PARA_22_PARAMETERS,
     SFB_INDUSTRY_BENCHMARK_WEIGHTS,
@@ -37,26 +38,28 @@ router = APIRouter(tags=["planning"])
 
 
 class EntityCreateIn(BaseModel):
-    entity_name: str
-    entity_type: str
-    business_activity: str
+    entity_name: str = Field(min_length=2, max_length=240)
+    entity_type: str = Field(min_length=2, max_length=40)
+    business_activity: str = Field(min_length=2, max_length=240)
     department_head_email: EmailStr
+    parent_entity_id: int | None = None
     is_fraud_prone: bool = False
     is_aml_cft: bool = False
     is_critical_it: bool = False
     is_new_business_line: bool = False
     is_outsourced: bool = False
     last_closed_audit_date: date | None = None
+    custom_data: dict | None = None
 
 
 class MethodologyCreateIn(BaseModel):
-    name: str
+    name: str = Field(min_length=2, max_length=160)
 
 
 class ParamWeightUpdateIn(BaseModel):
-    param_number: int
-    axis: str
-    weightage_pct: Decimal
+    param_number: int = Field(ge=1, le=99)
+    axis: str = Field(min_length=3, max_length=16)
+    weightage_pct: Decimal = Field(ge=Decimal("0.00"), le=Decimal("100.00"))
 
 
 @router.get("/overview")
@@ -84,10 +87,14 @@ async def hub_overview(
 
 @router.get("/entities")
 async def list_entities(
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    rows = (await session.execute(select(AuditEntity).order_by(AuditEntity.id.desc()))).scalars().all()
+    rows = (
+        await session.execute(select(AuditEntity).order_by(AuditEntity.id.desc()).offset(offset).limit(limit))
+    ).scalars().all()
     return [
         {
             "id": e.id,
@@ -96,6 +103,8 @@ async def list_entities(
             "entity_type": e.entity_type,
             "business_activity": e.business_activity,
             "department_head_email": e.department_head_email,
+            "parent_entity_id": e.parent_entity_id,
+            "custom_data": e.custom_data,
             "is_fraud_prone": e.is_fraud_prone,
             "is_aml_cft": e.is_aml_cft,
             "is_critical_it": e.is_critical_it,
@@ -123,13 +132,25 @@ async def create_entity(
         )
     if payload.last_closed_audit_date and payload.last_closed_audit_date > ist_today():
         raise HTTPException(status_code=422, detail="last_closed_audit_date cannot be in the future.")
+    clean_name = payload.entity_name.strip()
+    dup_ent = (
+        await session.execute(select(AuditEntity.id).where(func.lower(AuditEntity.entity_name) == clean_name.lower()))
+    ).scalar_one_or_none()
+    if dup_ent:
+        raise HTTPException(status_code=409, detail="An auditable entity with this name already exists.")
+    if payload.parent_entity_id is not None:
+        parent = (await session.execute(select(AuditEntity.id).where(AuditEntity.id == payload.parent_entity_id))).scalar_one_or_none()
+        if not parent:
+            raise HTTPException(status_code=422, detail="parent_entity_id does not exist.")
     did = await generate_display_id(session, "ENT", year=utc_now().year)
     ent = AuditEntity(
         display_id=did,
-        entity_name=payload.entity_name.strip(),
+        entity_name=clean_name,
         entity_type=clean_entity_type,
         business_activity=payload.business_activity.strip(),
         department_head_email=payload.department_head_email.strip().lower(),
+        parent_entity_id=payload.parent_entity_id,
+        custom_data=payload.custom_data or {},
         is_fraud_prone=payload.is_fraud_prone,
         is_aml_cft=payload.is_aml_cft,
         is_critical_it=payload.is_critical_it,
@@ -162,7 +183,16 @@ async def create_methodology(
 ):
     """Creates a clean DRAFT methodology with the 9 RBI Para 22 params and BLANK (0.00) weightages."""
     did = await generate_display_id(session, "MTH", year=utc_now().year)
-    mth = RbiaMethodology(display_id=did, name=payload.name.strip(), version=1, status="DRAFT")
+    low_max = await policy_decimal(session, "low_max", Decimal("1.66"))
+    med_max = await policy_decimal(session, "medium_max", Decimal("2.33"))
+    mth = RbiaMethodology(
+        display_id=did,
+        name=payload.name.strip(),
+        version=1,
+        status="DRAFT",
+        cutoff_low_max=low_max,
+        cutoff_medium_max=med_max,
+    )
     session.add(mth)
     await session.flush()
     for p in RBI_PARA_22_PARAMETERS:
@@ -194,19 +224,30 @@ async def create_methodology(
 
 @router.get("/methodologies")
 async def list_methodologies(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    rows = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
+    rows = (
+        await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()).offset(offset).limit(limit))
+    ).scalars().all()
+    if not rows:
+        return []
+    mth_ids = [m.id for m in rows]
+    all_params = (
+        await session.execute(
+            select(MethodologyParameter)
+            .where(MethodologyParameter.methodology_id.in_(mth_ids))
+            .order_by(MethodologyParameter.methodology_id, MethodologyParameter.param_number)
+        )
+    ).scalars().all()
+    params_by_mth: dict[int, list[MethodologyParameter]] = {}
+    for p in all_params:
+        params_by_mth.setdefault(p.methodology_id, []).append(p)
     out = []
     for m in rows:
-        params = (
-            await session.execute(
-                select(MethodologyParameter)
-                .where(MethodologyParameter.methodology_id == m.id)
-                .order_by(MethodologyParameter.param_number)
-            )
-        ).scalars().all()
+        params = params_by_mth.get(m.id, [])
         validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
         out.append(
             {
@@ -394,16 +435,19 @@ async def auto_generate_annual_plan(
         if (era.financial_year, era.entity_id) in existing_fy_entity:
             continue
         existing_fy_entity.add((era.financial_year, era.entity_id))
+        f_high = await policy_int(session, "freq_eh_vh_h_months", 12)
+        f_med = await policy_int(session, "freq_medium_months", 24)
+        f_low = await policy_int(session, "freq_low_months", 36)
         if era.matrix_cell == "C" or era.escalated_to_cell_c:
-            tier, quarter, cycle = "TIER_1", "Q1", 12
+            tier, quarter, cycle = "TIER_1", "Q1", f_high
         elif era.matrix_cell in ("B", "F"):
-            tier, quarter, cycle = "TIER_2", "Q2", 12
+            tier, quarter, cycle = "TIER_2", "Q2", f_high
         elif era.matrix_cell in ("A", "E", "I"):
-            tier, quarter, cycle = "TIER_3", "Q3", 12
+            tier, quarter, cycle = "TIER_3", "Q3", f_high
         elif era.matrix_cell in ("D", "H"):
-            tier, quarter, cycle = "CYCLE_24M", "Q4", 24
+            tier, quarter, cycle = "CYCLE_24M", "Q4", f_med
         else:
-            tier, quarter, cycle = "CYCLE_36M", "Q4", 36
+            tier, quarter, cycle = "CYCLE_36M", "Q4", f_low
 
         did = await generate_display_id(session, "PLN", year=utc_now().year)
         session.add(

@@ -225,7 +225,7 @@ class Observation(Base):
         CheckConstraint("display_id ~ '^OBS-[0-9]{4}-[0-9]{9}$'", name="ck_obs_did"),
         CheckConstraint("severity IN ('H','M','L')", name="ck_obs_severity_hml"),
         CheckConstraint(
-            "status IN ('OPEN','IN_REMEDIATION','PENDING_VERIFICATION','VERIFIED_CLOSED')",
+            "status IN ('OPEN','IN_PROGRESS','IN_REMEDIATION','PENDING_VERIFICATION','VERIFIED_CLOSED')",
             name="ck_obs_status",
         ),
     )

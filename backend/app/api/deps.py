@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.policy import policy_int
-from app.core.security import set_session_cookie, sha256_hex
+from app.core.security import sha256_hex
 from app.core.time_utils import utc_now
 from app.models.foundation import AuthSession, DomainWhitelist, User
 
@@ -63,6 +63,8 @@ async def get_current_principal(
             ttl = await policy_int(session, "session_timeout_minutes", settings.session_timeout_minutes)
         sess.expires_at_utc = now + timedelta(minutes=ttl)
         await session.commit()
+        request.state.refresh_cookie = (raw, ttl * 60)
+        from app.core.security import set_session_cookie
         set_session_cookie(response, raw, ttl * 60)
     return Principal(
         session_id=sess.id,

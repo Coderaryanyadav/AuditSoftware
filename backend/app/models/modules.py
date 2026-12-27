@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     CHAR,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    Numeric,
     String,
     Text,
 )
@@ -159,6 +161,10 @@ class IngestionStagingItem(Base):
             "status IN ('AI_DRAFT','REVIEWED','APPROVED','MARKED_NA','MERGED_EXISTING')",
             name="ck_ing_item_status",
         ),
+        CheckConstraint(
+            "similarity_score IS NULL OR (similarity_score >= 0 AND similarity_score <= 1)",
+            name="ck_ing_sim_score_range",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -167,7 +173,7 @@ class IngestionStagingItem(Base):
     requirement_text: Mapped[str] = mapped_column(Text, nullable=False)
     draft_crcic_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     duplicate_control_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_controls.id"), nullable=True)
-    similarity_score: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    similarity_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="AI_DRAFT")
     committed_ids_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 

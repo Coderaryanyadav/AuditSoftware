@@ -1,8 +1,8 @@
 """Phase 3: 5 Master Universes (CAU, RSK, CTR, IND, CHK), Standards Crosswalk (STD, CSM), and AI Ingestion (ING)."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,36 +28,36 @@ router = APIRouter(tags=["universes"])
 
 
 class CauseIn(BaseModel):
-    title: str
-    description: str | None = None
-    category: str
+    title: str = Field(min_length=2, max_length=240)
+    description: str | None = Field(default=None, max_length=2000)
+    category: str = Field(min_length=2, max_length=32)
 
 
 class RiskIn(BaseModel):
     cause_id: int | None = None
-    risk_event: str
-    potential_consequence: str
+    risk_event: str = Field(min_length=2, max_length=500)
+    potential_consequence: str = Field(min_length=2, max_length=500)
 
 
 class ControlIn(BaseModel):
     risk_id: int | None = None
-    control_title: str
-    control_description: str
+    control_title: str = Field(min_length=2, max_length=240)
+    control_description: str = Field(min_length=2, max_length=2000)
     control_type: str = "PREVENTIVE"
     automation_level: str = "MANUAL"
-    default_control_owner_email: str | None = None
+    default_control_owner_email: EmailStr | None = None
 
 
 class IndentTemplateIn(BaseModel):
     control_id: int | None = None
-    title: str
-    request_description: str
+    title: str = Field(min_length=2, max_length=240)
+    request_description: str = Field(min_length=2, max_length=2000)
 
 
 class ChecklistTemplateIn(BaseModel):
     control_id: int | None = None
-    step_title: str
-    test_procedure: str
+    step_title: str = Field(min_length=2, max_length=240)
+    test_procedure: str = Field(min_length=2, max_length=2000)
     test_type: str = "TOE"
 
 
@@ -76,14 +76,16 @@ class MappingIn(BaseModel):
 
 @router.get("/universes")
 async def get_all_universes(
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    causes = (await session.execute(select(MasterCause).order_by(MasterCause.id.desc()))).scalars().all()
-    risks = (await session.execute(select(MasterRisk).order_by(MasterRisk.id.desc()))).scalars().all()
-    controls = (await session.execute(select(MasterControl).order_by(MasterControl.id.desc()))).scalars().all()
-    ind_tpls = (await session.execute(select(MasterIndentTemplate).order_by(MasterIndentTemplate.id.desc()))).scalars().all()
-    chk_tpls = (await session.execute(select(MasterChecklistTemplate).order_by(MasterChecklistTemplate.id.desc()))).scalars().all()
+    causes = (await session.execute(select(MasterCause).order_by(MasterCause.id.desc()).offset(offset).limit(limit))).scalars().all()
+    risks = (await session.execute(select(MasterRisk).order_by(MasterRisk.id.desc()).offset(offset).limit(limit))).scalars().all()
+    controls = (await session.execute(select(MasterControl).order_by(MasterControl.id.desc()).offset(offset).limit(limit))).scalars().all()
+    ind_tpls = (await session.execute(select(MasterIndentTemplate).order_by(MasterIndentTemplate.id.desc()).offset(offset).limit(limit))).scalars().all()
+    chk_tpls = (await session.execute(select(MasterChecklistTemplate).order_by(MasterChecklistTemplate.id.desc()).offset(offset).limit(limit))).scalars().all()
     return {
         "causes": [{"id": c.id, "display_id": c.display_id, "title": c.title, "category": c.category, "status": c.status} for c in causes],
         "risks": [{"id": r.id, "display_id": r.display_id, "risk_event": r.risk_event, "potential_consequence": r.potential_consequence, "risk_statement": r.risk_statement, "cause_id": r.cause_id} for r in risks],
@@ -95,8 +97,11 @@ async def get_all_universes(
 
 @router.post("/universes/causes", status_code=201)
 async def create_cause(payload: CauseIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    cat = payload.category.strip().upper()
+    if cat not in {"SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE"}:
+        raise HTTPException(status_code=422, detail="Invalid cause category.")
     did = await generate_display_id(session, "CAU", year=utc_now().year)
-    row = MasterCause(display_id=did, title=payload.title.strip(), description=payload.description, category=payload.category.upper())
+    row = MasterCause(display_id=did, title=payload.title.strip(), description=payload.description, category=cat)
     session.add(row)
     await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CAU", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)
     await session.commit()
@@ -105,6 +110,8 @@ async def create_cause(payload: CauseIn, request: Request, principal: Principal 
 
 @router.post("/universes/risks", status_code=201)
 async def create_risk(payload: RiskIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    if payload.cause_id is not None and not (await session.execute(select(MasterCause.id).where(MasterCause.id == payload.cause_id))).scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Master cause not found.")
     did = await generate_display_id(session, "RSK", year=utc_now().year)
     stmt = f"Risk of {payload.potential_consequence.strip()} due to {payload.risk_event.strip()}"
     row = MasterRisk(display_id=did, cause_id=payload.cause_id, risk_event=payload.risk_event.strip(), potential_consequence=payload.potential_consequence.strip(), risk_statement=stmt)
@@ -116,15 +123,23 @@ async def create_risk(payload: RiskIn, request: Request, principal: Principal = 
 
 @router.post("/universes/controls", status_code=201)
 async def create_control(payload: ControlIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    ctype = payload.control_type.strip().upper()
+    auto = payload.automation_level.strip().upper()
+    if ctype not in {"PREVENTIVE", "DETECTIVE", "CORRECTIVE"}:
+        raise HTTPException(status_code=422, detail="control_type must be PREVENTIVE, DETECTIVE, or CORRECTIVE.")
+    if auto not in {"MANUAL", "SEMI_AUTO", "AUTOMATED"}:
+        raise HTTPException(status_code=422, detail="automation_level must be MANUAL, SEMI_AUTO, or AUTOMATED.")
+    if payload.risk_id is not None and not (await session.execute(select(MasterRisk.id).where(MasterRisk.id == payload.risk_id))).scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Master risk not found.")
     did = await generate_display_id(session, "CTR", year=utc_now().year)
     row = MasterControl(
         display_id=did,
         risk_id=payload.risk_id,
         control_title=payload.control_title.strip(),
         control_description=payload.control_description.strip(),
-        control_type=payload.control_type.upper(),
-        automation_level=payload.automation_level.upper(),
-        default_control_owner_email=payload.default_control_owner_email,
+        control_type=ctype,
+        automation_level=auto,
+        default_control_owner_email=str(payload.default_control_owner_email).lower() if payload.default_control_owner_email else None,
     )
     session.add(row)
     await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CTR", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)

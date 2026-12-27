@@ -1,11 +1,9 @@
 import re
 
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time_utils import utc_now
-from app.models.foundation import IdSequence
 
 DISPLAY_ID_REGEX = re.compile(r"^[A-Z]{3}-\d{4}-\d{9}$")
 
@@ -22,31 +20,20 @@ async def generate_display_id(session: AsyncSession, prefix: str, year: int | No
         raise ValueError(f"Unsupported ID prefix '{prefix}'.")
     target_year = year if year is not None else utc_now().year
 
-    seq_row = (
+    # Single atomic upsert-increment avoids prior SELECT FOR UPDATE round-trip and minimizes lock hold time.
+    next_val = (
         await session.execute(
-            select(IdSequence)
-            .where(IdSequence.prefix == clean_prefix, IdSequence.year == target_year)
-            .with_for_update()
+            text(
+                "INSERT INTO id_sequences (prefix, year, last_val) "
+                "VALUES (:prefix, :year, 1) "
+                "ON CONFLICT (prefix, year) "
+                "DO UPDATE SET last_val = id_sequences.last_val + 1 "
+                "RETURNING last_val"
+            ),
+            {"prefix": clean_prefix, "year": target_year},
         )
-    ).scalar_one_or_none()
-
-    if seq_row is None:
-        await session.execute(
-            pg_insert(IdSequence)
-            .values(prefix=clean_prefix, year=target_year, last_val=0)
-            .on_conflict_do_nothing(index_elements=["prefix", "year"])
-        )
-        seq_row = (
-            await session.execute(
-                select(IdSequence)
-                .where(IdSequence.prefix == clean_prefix, IdSequence.year == target_year)
-                .with_for_update()
-            )
-        ).scalar_one()
-
-    seq_row.last_val += 1
-    await session.flush()
-    display_id = f"{clean_prefix}-{target_year:04d}-{seq_row.last_val:09d}"
+    ).scalar_one()
+    display_id = f"{clean_prefix}-{target_year:04d}-{int(next_val):09d}"
     if not DISPLAY_ID_REGEX.match(display_id):
         raise ValueError(f"Invalid Display ID generated: {display_id}")
     return display_id

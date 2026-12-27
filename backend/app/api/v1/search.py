@@ -8,13 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
 from app.core.database import get_db
-from app.models.foundation import AuditLog
+from app.models.foundation import AuditLog, User
 from app.models.modules import (
     AuditChecklist,
     AuditIndent,
     MasterCause,
     MasterControl,
     MasterRisk,
+    ObservationRca,
+    RegulatoryIngestion,
     StandardClause,
 )
 from app.models.rbia import (
@@ -26,6 +28,7 @@ from app.models.rbia import (
     Observation,
     RbiaMethodology,
 )
+from app.models.v21 import BlockerShift, KickoffNomination, KraScorecard
 
 router = APIRouter(tags=["search"])
 
@@ -70,6 +73,12 @@ async def smart_search(
         ("IND", AuditIndent, AuditIndent.title),
         ("CHK", AuditChecklist, AuditChecklist.step_title),
         ("STD", StandardClause, StandardClause.clause_title),
+        ("ING", RegulatoryIngestion, RegulatoryIngestion.framework_name),
+        ("RCA", ObservationRca, ObservationRca.root_cause_summary),
+        ("USR", User, User.email),
+        ("KNF", KickoffNomination, KickoffNomination.spoc_email),
+        ("BLK", BlockerShift, BlockerShift.blocker_reason),
+        ("KRA", KraScorecard, KraScorecard.owner_email),
         ("LOG", AuditLog, AuditLog.actor_email),
     ]
     for mod, model, label_col in targets:

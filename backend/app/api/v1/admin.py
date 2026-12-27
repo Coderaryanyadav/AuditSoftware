@@ -123,6 +123,9 @@ async def create_user(
     if payload.role not in valid_roles:
         raise HTTPException(status_code=422, detail=f"Invalid role '{payload.role}'. Must be one of: {', '.join(sorted(valid_roles))}.")
     clean_email = payload.email.strip().lower()
+    email_domain = clean_email.split("@")[-1]
+    if not (await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == email_domain))).scalar_one_or_none():
+        raise HTTPException(status_code=422, detail=f"Email domain '@{email_domain}' is not whitelisted.")
     existing_user = (await session.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
     if existing_user:
         raise HTTPException(status_code=409, detail="A user with this email already exists.")
@@ -523,7 +526,7 @@ async def save_policy_config(
     await session.execute(text("SELECT pg_advisory_xact_lock(724091)"))
     prev_row = (
         await session.execute(
-            text("SELECT version, sample_size_map, overdue_buckets_days FROM bank_policy_config ORDER BY version DESC LIMIT 1")
+            text("SELECT * FROM bank_policy_config ORDER BY version DESC LIMIT 1")
         )
     ).mappings().first()
     cur_ver = int(prev_row["version"]) if prev_row else 0
@@ -596,6 +599,34 @@ async def save_policy_config(
             "actor": principal.email,
         },
     )
+    old_diff = (
+        {
+            k: str(v) if v is not None else None
+            for k, v in dict(prev_row).items()
+            if k not in {"id", "updated_at_utc"}
+        }
+        if prev_row
+        else None
+    )
+    new_diff = {
+        "version": next_ver,
+        "bank_name": payload.bank_name.strip(),
+        "primary_domain": payload.primary_domain.strip().lower().lstrip("@"),
+        "low_max": str(d_low_max),
+        "medium_max": str(d_med_max),
+        "high_max": str(d_high_max),
+        "freq_eh_vh_h_months": payload.freq_eh_vh_h_months,
+        "freq_medium_months": payload.freq_medium_months,
+        "freq_low_months": payload.freq_low_months,
+        "regulatory_ceiling_months": payload.regulatory_ceiling_months,
+        "ceiling_watch_months": payload.ceiling_watch_months,
+        "ceiling_warn_months": payload.ceiling_warn_months,
+        "otp_ttl_minutes": payload.otp_ttl_minutes,
+        "otp_max_attempts": payload.otp_max_attempts,
+        "session_timeout_minutes": payload.session_timeout_minutes,
+        "magic_link_expiry_days": payload.magic_link_expiry_days,
+        "acb_resolution_note": payload.acb_resolution_note,
+    }
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -603,9 +634,12 @@ async def save_policy_config(
         module_name="ADMIN",
         action_type="UPDATE",
         record_id=f"POLICY-v{next_ver}",
-        new_value_json={"bank_name": payload.bank_name, "version": next_ver, "acb_note": payload.acb_resolution_note},
+        old_value_json=old_diff,
+        new_value_json=new_diff,
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
+    from app.core.policy import invalidate_policy_cache
+    invalidate_policy_cache()
     return {"ok": True, "version": next_ver, "policy_configured": True}

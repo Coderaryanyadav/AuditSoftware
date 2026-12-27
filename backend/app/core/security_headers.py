@@ -88,6 +88,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 content={"detail": "Internal server error.", "request_id": request_id},
             )
 
+        refresh_cookie = getattr(request.state, "refresh_cookie", None)
+        if refresh_cookie is not None and "set-cookie" not in {k.lower() for k in response.headers.keys()}:
+            from app.core.security import set_session_cookie
+            raw_token, max_age = refresh_cookie
+            set_session_cookie(response, raw_token, max_age)
+
         for header, value in SECURITY_HEADERS.items():
             response.headers[header] = value
         if settings.cookie_secure or request.url.scheme == "https":

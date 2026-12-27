@@ -133,13 +133,19 @@ async def list_observations(
 
 
 @router.post("/observations", status_code=201)
-async def create_observation(payload: ObservationCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+async def create_observation(
+    payload: ObservationCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
     try:
         sev = validate_severity_hml(payload.severity)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if not payload.raising_workpaper_url.strip():
-        raise HTTPException(status_code=422, detail="Raising Workpaper URL is mandatory to raise an OBS.")
+    wp_url = payload.raising_workpaper_url.strip()
+    if not wp_url or not (wp_url.startswith("upload://") or wp_url.startswith("https://")):
+        raise HTTPException(status_code=422, detail="Raising Workpaper URL must be a verified upload:// or https:// reference.")
     aud = (await session.execute(select(Audit).where(Audit.id == payload.audit_id).with_for_update())).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
@@ -160,11 +166,22 @@ async def create_observation(payload: ObservationCreateIn, principal: Principal 
         severity=sev,
         is_repeat_finding=payload.is_repeat_finding,
         observation_owner_email=payload.observation_owner_email.strip().lower(),
-        raising_workpaper_url=payload.raising_workpaper_url.strip(),
+        raising_workpaper_url=wp_url,
         status="OPEN",
     )
     session.add(obs)
-    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="OBS", action_type="CREATE", record_id=did, audit_id_context=aud.display_id, new_value_json={"severity": sev})
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="OBS",
+        action_type="CREATE",
+        record_id=did,
+        audit_id_context=aud.display_id,
+        new_value_json={"severity": sev},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {"id": obs.id, "display_id": did, "severity": sev}
 
@@ -326,7 +343,7 @@ async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Princ
 
 @router.patch("/actions/{act_id}")
 async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
-    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id))).scalar_one_or_none()
+    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id).with_for_update())).scalar_one_or_none()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
     new_status = payload.status.strip().upper()

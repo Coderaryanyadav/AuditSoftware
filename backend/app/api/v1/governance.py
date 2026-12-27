@@ -14,6 +14,7 @@ from app.api.deps import Principal, require_audit_function
 from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.ids import generate_display_id
+from app.core.policy import policy_row
 from app.core.time_utils import ist_today, utc_now
 from app.models.foundation import User
 from app.models.modules import ObservationRca
@@ -61,16 +62,32 @@ async def governance_metrics(
     session: AsyncSession = Depends(get_db),
 ):
     key = _valid_tab(tab)
+    fy = financial_year.strip() if financial_year and financial_year.strip() else None
+    pol = await policy_row(session)
+    ext_threshold = int(pol.get("extension_abuse_threshold") or 2)
+    watch_months = int(pol.get("ceiling_watch_months") or 30)
+    raw_buckets = pol.get("overdue_buckets_days") or [30, 60]
+    b1 = int(raw_buckets[0]) if len(raw_buckets) >= 1 else 30
+    b2 = int(raw_buckets[1]) if len(raw_buckets) >= 2 else 60
+    bucket_1 = f"0-{b1} Days"
+    bucket_2 = f"{b1 + 1}-{b2} Days"
+    bucket_3 = f">{b2} Days"
+
     if key == "D1":
-        obs_rows = (await session.execute(select(Observation))).scalars().all()
+        obs_stmt = select(Observation)
+        if fy:
+            fy_plan_ids = select(AnnualAuditPlan.id).where(AnnualAuditPlan.financial_year == fy)
+            fy_audit_ids = select(Audit.id).where(Audit.plan_id.in_(fy_plan_ids))
+            obs_stmt = obs_stmt.where(Observation.audit_id.in_(fy_audit_ids))
+        obs_rows = (await session.execute(obs_stmt)).scalars().all()
         open_obs = [o for o in obs_rows if o.status != "VERIFIED_CLOSED"]
         today = ist_today()
         by_owner: dict[str, dict[str, int]] = {}
         aging = {
             "Not Due": {"H": 0, "M": 0, "L": 0},
-            "0-30 Days": {"H": 0, "M": 0, "L": 0},
-            "31-60 Days": {"H": 0, "M": 0, "L": 0},
-            ">60 Days": {"H": 0, "M": 0, "L": 0},
+            bucket_1: {"H": 0, "M": 0, "L": 0},
+            bucket_2: {"H": 0, "M": 0, "L": 0},
+            bucket_3: {"H": 0, "M": 0, "L": 0},
         }
         for o in open_obs:
             owner_bucket = by_owner.setdefault(o.observation_owner_email, {"H": 0, "M": 0, "L": 0, "total": 0})
@@ -81,11 +98,12 @@ async def governance_metrics(
                 b = "Not Due"
             else:
                 delta = (today - o.due_date).days
-                b = "0-30 Days" if delta <= 30 else ("31-60 Days" if delta <= 60 else ">60 Days")
+                b = bucket_1 if delta <= b1 else (bucket_2 if delta <= b2 else bucket_3)
             if o.severity in ("H", "M", "L"):
                 aging[b][o.severity] += 1
         return {
             "tab": "D1",
+            "financial_year": fy,
             "open_obs_total": len(open_obs),
             "by_department_head": [{"owner": k, **v} for k, v in by_owner.items()],
             "overdue_aging": [{"bucket": k, **v} for k, v in aging.items()],
@@ -96,16 +114,19 @@ async def governance_metrics(
 
     if key == "D2":
         plan_stmt = select(AnnualAuditPlan)
-        if financial_year:
-            plan_stmt = plan_stmt.where(AnnualAuditPlan.financial_year == financial_year.strip())
+        if fy:
+            plan_stmt = plan_stmt.where(AnnualAuditPlan.financial_year == fy)
         plans = (await session.execute(plan_stmt)).scalars().all()
-        audits = (await session.execute(select(Audit))).scalars().all()
+        aud_stmt = select(Audit)
+        if fy:
+            aud_stmt = aud_stmt.where(Audit.plan_id.in_(select(AnnualAuditPlan.id).where(AnnualAuditPlan.financial_year == fy)))
+        audits = (await session.execute(aud_stmt)).scalars().all()
         entities = (await session.execute(select(AuditEntity))).scalars().all()
         today = ist_today()
         ceiling_watch = sum(
             1
             for e in entities
-            if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days / 30.4375) >= 30
+            if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days / 30.4375) >= watch_months
         )
         q_summary = []
         for q in ("Q1", "Q2", "Q3", "Q4"):
@@ -114,7 +135,7 @@ async def governance_metrics(
             q_summary.append({"quarter": q, "planned": planned, "actual": actual})
         return {
             "tab": "D2",
-            "financial_year": financial_year,
+            "financial_year": fy,
             "plan_vs_actual": q_summary,
             "mandatory_100_pct_count": sum(1 for p in plans if p.mandatory_100_pct_testing),
             "surprise_checks": sum(1 for p in plans if p.is_surprise_check),
@@ -124,12 +145,18 @@ async def governance_metrics(
         }
 
     if key == "D3":
-        era_rows = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+        era_stmt = select(EntityRiskAssessment)
+        if fy:
+            era_stmt = era_stmt.where(EntityRiskAssessment.financial_year == fy)
+        era_rows = (await session.execute(era_stmt.order_by(EntityRiskAssessment.id.desc()))).scalars().all()
         latest_by_entity: dict[int, EntityRiskAssessment] = {}
         for era in era_rows:
             if era.entity_id not in latest_by_entity:
                 latest_by_entity[era.entity_id] = era
-        audits = (await session.execute(select(Audit).where(Audit.status == "FINALIZED"))).scalars().all()
+        aud_stmt = select(Audit).where(Audit.status == "FINALIZED")
+        if fy:
+            aud_stmt = aud_stmt.where(Audit.plan_id.in_(select(AnnualAuditPlan.id).where(AnnualAuditPlan.financial_year == fy)))
+        audits = (await session.execute(aud_stmt)).scalars().all()
         cells = {c: 0 for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
         for era in latest_by_entity.values():
             effective_cell = "C" if era.escalated_to_cell_c else era.matrix_cell
@@ -144,6 +171,7 @@ async def governance_metrics(
         )
         return {
             "tab": "D3",
+            "financial_year": fy,
             "matrix_counts": cells,
             "escalated_to_cell_c_count": escalated_count,
             "closed_audits_hml": {
@@ -155,17 +183,26 @@ async def governance_metrics(
         }
 
     if key == "D4":
-        rcas = (await session.execute(select(ObservationRca))).scalars().all()
-        obs_rows = (await session.execute(select(Observation))).scalars().all()
+        obs_stmt = select(Observation)
+        rca_stmt = select(ObservationRca)
+        if fy:
+            fy_audit_ids = select(Audit.id).where(
+                Audit.plan_id.in_(select(AnnualAuditPlan.id).where(AnnualAuditPlan.financial_year == fy))
+            )
+            obs_stmt = obs_stmt.where(Observation.audit_id.in_(fy_audit_ids))
+            rca_stmt = rca_stmt.where(ObservationRca.observation_id.in_(select(Observation.id).where(Observation.audit_id.in_(fy_audit_ids))))
+        rcas = (await session.execute(rca_stmt)).scalars().all()
+        obs_rows = (await session.execute(obs_stmt)).scalars().all()
         cats = {c: 0 for c in ("SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE")}
         for r in rcas:
             if r.category in cats:
                 cats[r.category] += 1
         return {
             "tab": "D4",
+            "financial_year": fy,
             "rca_pareto": [{"category": k, "count": v} for k, v in cats.items()],
             "repeat_findings": sum(1 for o in obs_rows if o.is_repeat_finding),
-            "extension_abuse_2x": sum(1 for o in obs_rows if o.extension_count >= 2),
+            "extension_abuse_2x": sum(1 for o in obs_rows if o.extension_count >= ext_threshold),
             "promoted_causes": sum(1 for r in rcas if r.promoted_cause_display_id is not None),
         }
 
