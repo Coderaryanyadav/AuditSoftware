@@ -98,26 +98,47 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
 
 
 def is_safe_llm_url(url: str) -> bool:
-    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local IPs."""
+    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local / reserved IPs (including DNS)."""
+    import socket
+
     if not url:
         return False
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
     host = parsed.hostname.strip().lower()
-    if host in ("metadata.google.internal", "100.100.100.200", "169.254.170.2") or host.endswith(".internal"):
+    blocked_ips = {"169.254.169.254", "169.254.170.2", "100.100.100.200"}
+    if host in ("metadata.google.internal", *blocked_ips) or host.endswith(".internal"):
         return False
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+
+    def _is_ip_allowed(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        if str(ip_obj) in blocked_ips:
             return False
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:
+            return False
+        return True
+
+    try:
+        return _is_ip_allowed(ipaddress.ip_address(host))
     except ValueError:
         # Handle decimal/hex obfuscated IPv4 literals like 0xa9fea9fe or 2852039166
         try:
             ip_int = int(host, 0)
-            ip = ipaddress.ip_address(ip_int)
-            if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-                return False
+            return _is_ip_allowed(ipaddress.ip_address(ip_int))
         except ValueError:
             pass
+
+    # Resolve DNS to guard against metadata / link-local DNS aliases (best-effort if offline/air-gapped)
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr = info[4][0]
+            try:
+                if not _is_ip_allowed(ipaddress.ip_address(addr)):
+                    return False
+            except ValueError:
+                return False
+    except OSError:
+        # Air-gapped environments may resolve later or fail at request time
+        pass
     return True
