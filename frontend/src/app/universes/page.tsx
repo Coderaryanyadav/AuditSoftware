@@ -72,7 +72,7 @@ interface UniversesData {
   checklist_templates: ChecklistTemplateRow[];
 }
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 10;
 
 type TabKey = "CAU" | "RSK" | "CTR" | "IND" | "CHK";
 
@@ -628,7 +628,7 @@ export default function UniversesPage() {
       )}
       {/* Numbered Pagination Bar */}
       {totalForTab > 0 && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E9F0] bg-white px-4 py-2.5 text-xs shadow-sm">
+        <div className="sticky bottom-3 z-20 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DCE3EC] bg-white/95 px-4 py-2.5 text-xs shadow-md backdrop-blur-sm">
           <div className="font-mono text-[11px] text-slate-600">
             Showing{" "}
             <strong className="text-[#0F172A]">

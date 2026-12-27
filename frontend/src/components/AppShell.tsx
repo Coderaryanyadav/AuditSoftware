@@ -326,7 +326,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen overflow-x-hidden bg-[#E9EEF4] text-[#0F172A]">
-      <aside className={`${collapsed ? "w-16" : "w-64"} hidden shrink-0 flex-col bg-[#0B1728] text-slate-100 transition-all lg:flex print:hidden`}>
+      <aside className={`${collapsed ? "w-16" : "w-64"} sticky top-0 hidden h-screen shrink-0 flex-col overflow-y-auto border-r border-slate-800/60 bg-[#0B1728] text-slate-100 shadow-lg transition-all lg:flex print:hidden`}>
         {sidebarContent(collapsed)}
       </aside>
 
