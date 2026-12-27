@@ -1,0 +1,819 @@
+================================================================================
+  PRAMAAN — COMPLETE BEGINNER-FRIENDLY CODEBASE WALKTHROUGH & ARCHITECTURE GUIDE
+================================================================================
+
+Target Audience : Developers with basic Python & JavaScript knowledge.
+Version         : v1.2.0 (115 / 115 audit issues resolved)
+Alembic Head    : 0014_trgm_and_kra_policy
+Regulatory Spec : RBI (Small Finance Banks - Internal Audit Function) 2026
+Auth Model      : 100% Passwordless (Email OTP + Scoped Magic Links)
+Math Model      : Pure Python Decimal / PostgreSQL NUMERIC (ZERO float)
+Ratings         : Strictly H / M / L (High / Medium / Low - no "Critical")
+Timestamps      : Stored in UTC (TIMESTAMPTZ), displayed in IST (Asia/Kolkata)
+
+TABLE OF CONTENTS
+-----------------
+  1. Big-Picture Architecture Diagram
+  2. Auth & Magic-Link Sequence Diagram (Tier 1 & Tier 2)
+  3. Data Model & Universal 18-Char ID Flow Diagram
+  4. Non-Negotiable Banking Invariants (Read This First!)
+  5. Entrypoint & Dependencies (main.py, deps.py, cli.py)
+  6. Core Engines & Utilities (backend/app/core/*)
+  7. Database Models (backend/app/models/*)
+  8. Database Migrations (0001 through 0014)
+  9. Backend API Routers — Function-by-Function Guide (backend/app/api/v1/*)
+ 10. Frontend Architecture & Route Map (frontend/src/*)
+ 11. Desktop Electron Wrapper (desktop/*)
+ 12. Ops, Backup, Local-Native & Seeding Scripts (ops/*, run_*.command)
+ 13. End-to-End XYZ Bank Demo Checklist (Human Walkthrough)
+ 14. Key "Watch Out For" Audit Notes Reference (P1–P14)
+
+
+================================================================================
+1. BIG-PICTURE ARCHITECTURE DIAGRAM
+================================================================================
+
+  +------------------------------------------------------------------------+
+  |                        END USERS (Bank Staff)                          |
+  |   Tier 1: HIA_CAE, Audit_Manager, Auditor, ACB_Board_ReadOnly, SysAdm  |
+  |   Tier 2: Auditees (Branch Heads, IT Owners, SPOCs via Magic Link)     |
+  +-------------------+---------------------------------+------------------+
+                      |                                 |
+                      v                                 v
+        +--------------------------+      +--------------------------+
+        |   Web Browser (HTTPS)    |      |  Electron Desktop App    |
+        |   http://localhost:3000  |      |  desktop/main.js         |
+        +-------------+------------+      |  desktop/preload.js      |
+                      |                   +-------------+------------+
+                      +----------------+----------------+
+                                       |
+                                       v
+        +------------------------------------------------------------+
+        |  FRONTEND: Next.js 15.5.12 App Router (React 18 + TS)      |
+        |  - 22 routes in frontend/src/app/**/page.tsx               |
+        |  - Standalone server.js (Docker) or `npm run dev` (Native) |
+        |  - CSP + OWASP headers in frontend/next.config.mjs         |
+        |  - apiFetch() helper sends HttpOnly cookie (credentials)   |
+        +------------------------------+-----------------------------+
+                                       | JSON / Multipart HTTP
+                                       | Cookie: rbia_session=...
+                                       v
+        +------------------------------------------------------------+
+        |  BACKEND: FastAPI + SQLAlchemy 2.0 Async (Python 3.12)     |
+        |  - Middleware: SecurityHeadersMiddleware (CSRF, CSP, SIEM) |
+        |  - Auth Guard: deps.get_current_principal()                |
+        |  - 13 routers under /api/v1/* + /healthz + /readyz         |
+        +---+---------------------+---------------------+------------+
+            |                     |                     |
+            v                     v                     v
+  +-------------------+  +------------------+  +------------------------+
+  | PostgreSQL 16     |  | Bank SMTP Relay  |  | Private On-Prem LLM    |
+  | - 35+ app tables  |  | (aiosmtplib)     |  | (httpx + SSRF guard)   |
+  | - WORM audit_logs |  | Sends OTPs &     |  | Optional: AI drafting  |
+  |   (monthly RANGE  |  | Magic Links      |  | & MAP polishing        |
+  |    partitions +   |  +------------------+  +------------------------+
+  |    no UPDATE /    |
+  |    DELETE /       |  +------------------+
+  |    TRUNCATE)      |  | Local /app/uploads (or backend/local_uploads)
+  | - pg_trgm GIN     |  | - Magic-byte + ZIP/OOXML + ClamAV validation
+  |   search indexes  |  | - Atomic write (temp file -> os.replace)
+  +-------------------+  | - SHA-256 hash stored in PostgreSQL
+                         +------------------+
+
+  Request Lifecycle (every single API call):
+  ------------------------------------------
+  Browser
+    -> SecurityHeadersMiddleware (checks Origin/Referer CSRF, assigns X-Request-ID)
+    -> FastAPI Router matches URL (e.g. POST /api/v1/audits/1/checklists)
+    -> Depends(require_audit_function) checks HttpOnly cookie against auth_sessions
+       AND re-reads User.is_active / role / is_audit_function + DomainWhitelist LIVE!
+    -> Business logic runs (Decimal math, FOR UPDATE row locks, Pydantic checks)
+    -> write_audit_log() appends LOG-YYYY-000000001 into WORM audit_logs
+    -> await session.commit() persists BOTH the data change AND the audit log atomically
+    -> Middleware attaches CSP, HSTS (on HTTPS), X-Content-Type-Options, Cache-Control
+    -> Response returns to Browser (including any refreshed session cookie!)
+
+
+================================================================================
+2. AUTH & MAGIC-LINK SEQUENCE DIAGRAM (TIER 1 & TIER 2)
+================================================================================
+
+  TIER 1: PORTAL LOGIN (No Passwords Ever!)
+  -----------------------------------------
+  User          Browser (/login)        FastAPI (auth.py)       PostgreSQL      SMTP
+   |                  |                        |                    |             |
+   |-- Enter email -->|                        |                    |             |
+   |                  |-- POST /auth/request-otp ------------------>|             |
+   |                  |                        |-- Check rate limit |             |
+   |                  |                        |   (NAT-safe: email + higher IP)  |
+   |                  |                        |-- Check DomainWhitelist & User   |
+   |                  |                        |   (uniform 403 avoids enum!)     |
+   |                  |                        |-- Generate 6-digit OTP           |
+   |                  |                        |-- HMAC-SHA256 hash (no plaintext)|
+   |                  |                        |-- Send OTP via SMTP ------------>|
+   |                  |                        |-- Save OtpChallenge + commit --->|
+   |                  |<-- 200 OK -------------|                    |             |
+   |-- Enter 6 digits |                        |                    |             |
+   |                  |-- POST /auth/verify-otp ------------------->|             |
+   |                  |                        |-- Constant-time HMAC compare     |
+   |                  |                        |-- Mark OTP consumed              |
+   |                  |                        |-- Create AuthSession (token_hash)|
+   |                  |                        |-- Write WORM LOGIN log --------->|
+   |                  |<-- 200 + Set-Cookie: rbia_session (HttpOnly, SameSite=Strict)
+
+  TIER 2: EMAIL-BOT-SAFE AUDITEE MAGIC LINK (/magic/<TOKEN>)
+  ----------------------------------------------------------
+  Why "email-bot-safe"? Corporate email scanners (Outlook SafeLinks, Mimecast)
+  automatically click every link in an email using GET! If GET /magic/<token>
+  immediately logged the user in or consumed the link, the scanner would break it.
+  PRAMAAN prevents that:
+
+  Auditee / Bot       /magic/[token]        FastAPI (auth.py)       PostgreSQL
+       |                    |                      |                    |
+       |-- GET /magic/<tok> ->                     |                    |
+       |                    |-- GET /auth/magic/<tok> (READ-ONLY!)      |
+       |                    |<-- {"valid": true, "target_record_id":..} |
+       |   (Email scanner stops here! Token is NOT consumed!)           |
+       |                    |                      |                    |
+       |-- Human clicks "Send 6-Digit OTP" ------->|                    |
+       |                    |-- POST /magic/<tok>/request-otp           |
+       |                    |   Re-checks DomainWhitelist + revokes old |
+       |                    |   OTPs + sends 6-digit OTP to auditee     |
+       |-- Human enters OTP ---------------------->|                    |
+       |                    |-- POST /magic/<tok>/verify-otp            |
+       |                    |   Creates AUDITEE_SCOPED session tied     |
+       |                    |   STRICTLY to one target_record_id        |
+       |                    |   (e.g. IND-2026-000000001 only!)         |
+
+
+================================================================================
+3. DATA MODEL & UNIVERSAL 18-CHAR ID FLOW DIAGRAM
+================================================================================
+
+  Every business record gets a human-readable 18-character CHAR(18) Display ID:
+    FORMAT:  PREFIX-YYYY-NNNNNNNNN    (e.g. OBS-2026-000000001)
+    REGEX :  ^[A-Z]{3}-\d{4}-\d{9}$
+
+  26 Allowed Prefixes (backend/app/core/ids.py):
+    ENT (Entity)          MTH (Methodology)     ERA (Risk Assessment)
+    PLN (Audit Plan)      AUD (Audit)           CAU (Master Cause)
+    RSK (Master Risk)     CTR (Master Control)  STD (Standard Clause)
+    CSM (Crosswalk Map)   ING (Reg Ingestion)   IND (Evidence Indent)
+    CHK (Checklist)       OBS (Observation)     ACT (Action Plan)
+    RCA (Root Cause)      USR (User)            DSH (Dashboard Layout)
+    LOG (WORM Audit Log)  KNF (Kickoff Nom.)    BLK (Blocker Shift)
+    KRA (HR Scorecard)    ESC (Escalation)      AFI (Audit Finding Item)
+    EXT (Extension Req.)  RVN (Review Note)
+
+  End-to-End Business Flow:
+  -------------------------
+  [ENT] Auditable Entity (Branch / IT System / BC Vendor)
+     |
+     v  (scored using a locked [MTH] Methodology — 100% Inherent / 100% Control)
+  [ERA] Entity Risk Assessment (3x3 Matrix Cells A–I; Cell B/F can escalate -> C)
+     |
+     v  (POST /api/v1/planning/auto-generate-plan reads policy cycles: 12/24/36m)
+  [PLN] Annual Audit Plan (Q1–Q4, Tier 1/2/3, 24m/36m)
+     |
+     v  (POST /api/v1/audits)
+  [AUD] Audit Engagement Workspace (SCOPING -> FIELDWORK -> DRAFT_REPORT -> FINALIZED)
+     |-- [KNF] Kickoff Nomination (72h SLA magic link / 48h wrong-tag revert)
+     |-- Scoped Risks (5-param MAX rule -> M x F Matrix P1–P5 Priority / S1–S4 Standard)
+     |-- [IND] Evidence Indents (SHA-256 verified file uploads + Magic Links)
+     |-- [CHK] Testing Checklists (TOD / TOE / SUBSTANTIVE -> PASS / FAIL / NA)
+     |-- Review Notes & Auditor Timesheets
+     v
+  [OBS] Observations (STRICTLY H / M / L — never "Critical"; mandatory raising workpaper)
+     |-- [RCA] Root Cause Analysis (can be promoted into [CAU] Master Cause)
+     |-- [ACT] Child Action Plans (100% closure roll-up required to close parent [OBS])
+     |     |-- [EXT] Due-Date Extension Requests (Maker-Checker: requester != approver)
+     |     +-- [BLK] Blocker-Shift (pauses SLA clock when verified by Manager/HIA)
+     v
+  [AUD] Finalize -> 100-Point Control Health Score (pure Decimal) + H/M/L Rating
+     |-- Exports: DOCX, PPTX, PDF, ACB 5-Slide Pack, CSV Audit Trail, Full-Bank ZIP
+     v
+  [KRA] Quarterly HR Consequence Scorecard (bands read live from bank_policy_config!)
+
+  Every single mutation appends an immutable row to:
+  [LOG] audit_logs (PostgreSQL RANGE-partitioned by month + WORM triggers)
+
+
+================================================================================
+4. NON-NEGOTIABLE BANKING INVARIANTS (READ THIS FIRST!)
+================================================================================
+
+  1. ZERO PASSWORDS
+     There is NO `password` or `password_hash` column anywhere in PostgreSQL.
+     Authentication is strictly Email OTP + scoped Magic Links.
+
+  2. ZERO FLOATS IN SCORING
+     Every weightage, score, cutoff, deduction, and KRA calculation uses
+     Python `Decimal` and PostgreSQL `NUMERIC` (never IEEE-754 float).
+
+  3. STRICTLY H / M / L RATINGS
+     No "Critical", "Extreme", or "Low-Medium" rating tiers exist anywhere.
+
+  4. DATABASE-BACKED POLICY ENGINE (`bank_policy_config`)
+     Cutoffs, audit frequencies, overdue buckets, OTP TTLs, session timeouts,
+     and KRA consequence bands live in versioned PostgreSQL rows (`.env` is
+     only a fallback).
+
+  5. IMMUTABLE WORM `audit_logs`
+     DB triggers block UPDATE, DELETE, AND TRUNCATE on `audit_logs` even if
+     someone runs raw SQL. Monthly RANGE partitions are auto-checked by /readyz.
+
+  6. FUNCTIONAL CHINESE WALL (`is_audit_function`)
+     Sys_Admin (IT admin) has `is_audit_function = False` and CANNOT read
+     risk registers, methodology locks, audit findings, or audit logs, and
+     CANNOT provision Audit_Manager or Auditor accounts.
+
+  7. SAFE FILE UPLOADS (`app.core.upload_guard.validate_upload`)
+     Every upload checks extension allowlist, magic bytes, ZIP/OOXML structure,
+     null-byte filenames, optional ClamAV scan (fail-closed), size cap (25 MB),
+     SHA-256 digest, and atomic temp-file -> `os.replace()` write.
+
+  8. UTC STORAGE / IST DISPLAY
+     PostgreSQL stores `TIMESTAMPTZ` in UTC; UI/API format dates in Asia/Kolkata.
+
+
+================================================================================
+5. ENTRYPOINT & DEPENDENCIES (main.py, deps.py, cli.py)
+================================================================================
+
+--- backend/app/main.py ---
+What it does:
+  Boots the FastAPI application, runs a lifespan hook to pre-create 12 monthly
+  `audit_logs` partitions and cleanly dispose the DB pool on shutdown, attaches
+  SecurityHeadersMiddleware + CORSMiddleware, exposes /healthz and /readyz
+  (checks DB, Alembic head == 0014_trgm_and_kra_policy, current+next month
+  partitions, and upload disk free %), and mounts all 13 /api/v1 routers.
+
+Key snippet (readiness check):
+    96 | async def readiness():
+    97 |     checks: dict[str, object] = {}
+    98 |     try:
+    99 |         async with AsyncSessionLocal() as session:
+   100 |             await session.execute(text("SELECT 1"))
+   101 |             ver = (await session.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))).scalar_one_or_none()
+   102 |             checks["database"] = "ok"
+   103 |             checks["alembic_head"] = ver or "unknown"
+   104 |             if ver != EXPECTED_ALEMBIC_HEAD:
+   105 |                 return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
+   106 |             now = utc_now()
+   107 |             ny, nm = automation._month_add(now.year, now.month, 1)
+   108 |             cur_part = f"audit_logs_{now.year}_{now.month:02d}"
+   109 |             nxt_part = f"audit_logs_{ny}_{nm:02d}"
+   110 |             cur_exists = (await session.execute(text("SELECT to_regclass(:p)"), {"p": cur_part})).scalar_one_or_none()
+   111 |             nxt_exists = (await session.execute(text("SELECT to_regclass(:p)"), {"p": nxt_part})).scalar_one_or_none()
+
+Watch out for:
+  - Always keep `EXPECTED_ALEMBIC_HEAD` in sync when adding a new migration,
+    or `/readyz` will intentionally return HTTP 503!
+  - Swagger/ReDoc docs are disabled by default (`ENABLE_API_DOCS=false`).
+
+--- backend/app/api/deps.py ---
+What it does:
+  Reads the `rbia_session` HttpOnly cookie, hashes it with SHA-256, verifies the
+  `AuthSession` row is not revoked/expired, RE-READS the user's live `is_active`,
+  `role`, and `is_audit_function` from PostgreSQL (plus checks `DomainWhitelist`),
+  refreshes the sliding TTL cookie (also on StreamingResponse via request.state!),
+  and enforces RBAC / Chinese Wall guards.
+
+Key snippet (Principal & live auth check):
+    30 | async def get_current_principal(
+    31 |     request: Request,
+    32 |     response: Response,
+    33 |     session: AsyncSession = Depends(get_db),
+    34 | ) -> Principal:
+    35 |     raw = request.cookies.get(settings.session_cookie_name)
+    36 |     if not raw:
+    37 |         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    38 |     sess = (await session.execute(select(AuthSession).where(AuthSession.token_hash == sha256_hex(raw)))).scalar_one_or_none()
+    39 |     now = utc_now()
+    40 |     if not sess or sess.is_revoked or sess.expires_at_utc < now:
+    41 |         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked.")
+    42 |     if sess.session_tier == "PORTAL" and sess.user_id is not None:
+    43 |         user_row = (
+    44 |             await session.execute(
+    45 |                 select(User.is_active, User.role, User.is_audit_function).where(User.id == sess.user_id)
+
+Watch out for (P3-02, P3-10):
+  - Revoking a user's domain or deactivating their account takes effect on their
+    VERY NEXT request — no waiting for session expiry.
+  - `request.state.refresh_cookie` ensures direct `StreamingResponse` exports
+    still send back the refreshed Set-Cookie header.
+
+--- backend/app/cli.py ---
+What it does:
+  Day-1 zero-demo-data CLI (`python -m app.cli bootstrap-hia`) that whitelists
+  the bank's primary email domain, creates the first `HIA_CAE` user with
+  `ist_today()` tenure date, and writes WORM `audit_logs` entries.
+
+Watch out for (P10-08):
+  - Keep all synthetic/test data out of `cli.py`! Test seeding belongs strictly
+    in `backend/scripts/seed_xyz_bank.py`.
+
+
+================================================================================
+6. CORE ENGINES & UTILITIES (backend/app/core/*)
+================================================================================
+
+--- backend/app/core/audit_logger.py ---
+Summary: Appends immutable LOG-YYYY-000000001 rows inside the caller's DB transaction. Validates IP strings via `_safe_inet()` so malformed headers never crash PostgreSQL INET inserts (P10-09).
+  - def _safe_inet(ip_address)  [L12]
+  - async def write_audit_log(session)  [L21]  -- Append an immutable LOG-YYYY-000000001 record inside the caller's transaction.
+
+--- backend/app/core/config.py ---
+Summary: Pydantic Settings loader reading `.env`. Fails fast on startup if non-local env uses empty/weak `SECRET_KEY`, `COOKIE_SECURE=false`, or placeholder `change_me` DB password (P10-06).
+  - def get_settings()  [L64]
+
+--- backend/app/core/database.py ---
+Summary: Creates the async SQLAlchemy engine (`statement_timeout: 30000ms` so runaway queries can't hang workers — P10-10) and `get_db()` dependency with `rollback()` on exception.
+  - async def get_db()  [L31]
+
+--- backend/app/core/email_service.py ---
+Summary: Real async SMTP sender using `aiosmtplib` with 2-attempt retry, backoff, and operational error logging (P10-11). Never logs plaintext OTPs.
+  - async def send_smtp_email(recipient, subject, body_text)  [L16]  -- Send transactional email (Tier 1 OTP / Tier 2 Magic Link) via configured bank SMTP relay.
+
+--- backend/app/core/execution_engine.py ---
+Summary: Pure integer 5-parameter MAX rule (`compute_inherent_magnitude`) and 3x3 M x F matrix placement (`P1`–`P5` Priority Zone / `S1`–`S4` Standard Zone).
+  - def compute_inherent_magnitude(p1_fin, p2_reg, p3_ops, p4_rep, p5_cust)  [L34]
+  - def place_on_mf_matrix(magnitude, frequency)  [L41]
+  - def check_p1_p5_manager_signoff(scope_risks)  [L58]  -- Return display IDs of Pink-Zone (P1-P5) risks missing Audit_Manager sign-off.
+
+--- backend/app/core/ids.py ---
+Summary: Generates universal `CHAR(18)` Display IDs (`PREFIX-YYYY-000000001`) across all 26 prefixes using a single atomic PostgreSQL `INSERT ... ON CONFLICT DO UPDATE ... RETURNING` (P10-02).
+  - async def generate_display_id(session, prefix, year)  [L17]
+Key snippet:
+    17 | async def generate_display_id(session: AsyncSession, prefix: str, year: int | None = None) -> str:
+    18 |     clean_prefix = prefix.strip().upper()
+    19 |     if clean_prefix not in ALLOWED_PREFIXES:
+    20 |         raise ValueError(f"Unsupported ID prefix '{prefix}'.")
+    21 |     target_year = year if year is not None else utc_now().year
+    22 | 
+    23 |     # Single atomic upsert-increment avoids prior SELECT FOR UPDATE round-trip and minimizes lock hold time.
+    24 |     next_val = (
+    25 |         await session.execute(
+    26 |             text(
+    27 |                 "INSERT INTO id_sequences (prefix, year, last_val) "
+    28 |                 "VALUES (:prefix, :year, 1) "
+    29 |                 "ON CONFLICT (prefix, year) "
+    30 |                 "DO UPDATE SET last_val = id_sequences.last_val + 1 "
+
+--- backend/app/core/llm_client.py ---
+Summary: Calls optional on-prem `LLM_BASE_URL` over httpx after DNS-resolving SSRF checks (`is_safe_llm_url`). Asserts JSON root is a `dict` (P10-07).
+  - async def invoke_llm_json(system_prompt, user_prompt)  [L18]
+
+--- backend/app/core/policy.py ---
+Summary: Reads live values from the latest `bank_policy_config` row with a 15-second TTL cache (`policy_row`, `policy_int`, `policy_decimal`, `invalidate_policy_cache`) (P10-12, P9-13).
+  - def invalidate_policy_cache()  [L48]
+  - async def policy_row(session)  [L53]
+  - async def policy_int(session, column, default)  [L66]
+  - async def policy_decimal(session, column, default)  [L74]
+Key snippet:
+    53 | async def policy_row(session: AsyncSession) -> dict[str, Any]:
+    54 |     now = time.monotonic()
+    55 |     cached = _cache.get("row")
+    56 |     if cached is not None and (now - _cache["ts"]) < _CACHE_TTL_SECONDS:
+    57 |         return cached
+    58 |     res = await session.execute(text("SELECT * FROM bank_policy_config ORDER BY version DESC LIMIT 1"))
+    59 |     mapping = res.mappings().first()
+    60 |     row = dict(mapping) if mapping else {}
+    61 |     _cache["row"] = row
+    62 |     _cache["ts"] = now
+    63 |     return row
+    64 | 
+    65 | 
+    66 | async def policy_int(session: AsyncSession, column: str, default: int) -> int:
+
+--- backend/app/core/rbia_engine.py ---
+Summary: Pure-Decimal RBI Para 22 scoring engine: 9 mandatory parameters, SFB benchmark weights (100% Inherent / 100% Control), Cell A–I matrix, trend calculation, and Cell B/F -> Cell C escalation.
+  - def q2(value)  [L112]
+  - def validate_methodology_weights(params)  [L116]  -- Hard validation: Inherent sum == 100.00 AND Control sum == 100.00.
+  - def score_binary_checklist(answers)  [L144]  -- 0 Yes = 1, 1 Yes = 2, >=2 Yes = 3.
+  - def rating_from_numeric_score(score)  [L154]
+  - def compute_weighted_axis_score(entries)  [L177]
+  - def compute_trend(current_score, prior_score)  [L186]
+  - def evaluate_risk_exposure(inherent_entries, control_entries)  [L214]
+
+--- backend/app/core/remediation_engine.py ---
+Summary: Pure-Decimal 100-point Control Health Score with anti-dilution caps, strict `H/M/L` validation, residual anti-override lock, and 100% child-ACT closure roll-up.
+  - def validate_severity_hml(severity)  [L12]  -- Strictly 3-level ratings: H, M, L. Zero 'Critical' tier allowed.
+  - def validate_residual_risk_change()  [L20]  -- Hard Anti-Override Lock: cannot lower residual below inherent while CHK FAIL or OBS open.
+  - def validate_observation_closure(child_actions)  [L34]  -- 100% Roll-Up Lock: Parent OBS cannot close until every child ACT is VERIFIED_CLOSED with workpaper.
+  - def calculate_parent_due_date(child_actions)  [L50]
+  - def compute_100_point_audit_rating()  [L59]  -- Pure-Decimal 100.00-point Control Health Score with anti-dilution guardrail caps.
+Key snippet:
+    59 | def compute_100_point_audit_rating(
+    60 |     *,
+    61 |     high_obs_count: int = 0,
+    62 |     medium_obs_count: int = 0,
+    63 |     low_obs_count: int = 0,
+    64 |     repeat_obs_count: int = 0,
+    65 |     chk_failure_rate_pct: Decimal = Decimal("0.00"),
+    66 |     deductions: dict[str, Decimal] | None = None,
+    67 | ) -> dict:
+    68 |     """Pure-Decimal 100.00-point Control Health Score with anti-dilution guardrail caps."""
+    69 |     if high_obs_count < 0 or medium_obs_count < 0 or low_obs_count < 0 or repeat_obs_count < 0:
+    70 |         raise ValueError("Observation counts cannot be negative.")
+    71 |     chk_fail = Decimal(str(chk_failure_rate_pct))
+    72 |     if not chk_fail.is_finite() or chk_fail < Decimal("0.00") or chk_fail > Decimal("100.00"):
+
+--- backend/app/core/report_builder.py ---
+Summary: Generates real binary PPTX (`python-pptx`), DOCX (`python-docx`), and PDF (`reportlab`) reports. Registers `DejaVuSans.ttf` if installed for Rupee (`₹`) Unicode rendering with safe fallback (P6-11).
+  - def build_executive_summary_pptx(audit_data)  [L8]
+  - def build_audit_report_docx(audit_data)  [L30]
+  - def _resolve_pdf_fonts()  [L55]  -- Register a system Unicode TTF font (e.g., DejaVuSans) if available for ₹/Unicode rendering.
+  - def _pdf_safe_text(text, is_unicode)  [L79]
+  - def build_audit_report_pdf(audit_data)  [L85]
+
+--- backend/app/core/security.py ---
+Summary: CSPRNG 6-digit OTPs & opaque tokens, HMAC-SHA256 OTP hashing (fails fast if `SECRET_KEY` empty!), DB-backed NAT-safe rate limiting, and HttpOnly SameSite=Strict cookies (P4-01).
+  - def generate_otp_code()  [L15]
+  - def generate_opaque_token(nbytes)  [L19]
+  - def sha256_hex(value)  [L23]
+  - def hash_otp(email, otp_code, purpose, scope_hash)  [L27]
+  - def constant_time_equal(hex_a, hex_b)  [L35]
+  - def check_otp_rate_limit(key)  [L39]
+  - async def check_otp_rate_limit_db(session, email, ip)  [L56]  -- Shared PostgreSQL-backed OTP rate limiter (NAT-safe: strict per-email, separate higher per-IP ceiling).
+  - def set_session_cookie(response, raw_token, max_age_seconds)  [L88]
+  - def clear_session_cookie(response)  [L100]
+
+--- backend/app/core/security_headers.py ---
+Summary: OWASP middleware: CSRF Origin/Referer checks, X-Request-ID, redacts `/magic/<TOKEN>` from SIEM logs, propagates `refresh_cookie` on StreamingResponse, conditional HSTS, safe 500 JSON.
+  - def _safe_log_path(path)  [L28]
+  - def log_security_event(event)  [L42]  -- Emit structured SIEM-ready JSON log (Splunk / QRadar / ELK compatible).
+
+--- backend/app/core/time_utils.py ---
+Summary: Timezone helpers: `utc_now()` (always UTC-aware), `ist_today()` (`Asia/Kolkata` business date), and `format_ist()`.
+  - def utc_now()  [L7]  -- Return timezone-aware UTC datetime for PostgreSQL TIMESTAMPTZ storage.
+  - def ist_today()  [L12]  -- Business date in India (the UTC date lags until 05:30 IST).
+  - def format_ist(dt)  [L17]  -- Render any UTC/aware datetime in IST (Asia/Kolkata) for display.
+
+--- backend/app/core/upload_guard.py ---
+Summary: Upload firewall: extension allowlist, null-byte/path-traversal rejection, magic-byte check, OOXML ZIP bomb/structure check, optional fail-closed ClamAV scan, SHA-256 hash, and DNS-resolving SSRF guard.
+  - def _clamd_scan(host, port, data)  [L29]  -- Stream bytes to clamd (INSTREAM). Anything other than a clean reply rejects the file.
+  - def validate_upload(filename, data)  [L50]  -- Validate uploaded bytes and return safe UUID storage name + server-side SHA-256.
+  - def is_safe_llm_url(url)  [L118]  -- SSRF guardrail: require http(s) scheme and block cloud metadata / link-local / reserved IPs (including DNS).
+
+
+================================================================================
+7. DATABASE MODELS (backend/app/models/*)
+================================================================================
+
+--- backend/app/models/foundation.py ---
+  - IdSequence (table=id_sequences)  [L22]
+  - DomainWhitelist (table=domain_whitelist)  [L30]
+  - User (table=users)  [L40]
+  - OtpChallenge (table=otp_challenges)  [L63]
+  - MagicLink (table=magic_links)  [L79]
+  - AuthSession (table=auth_sessions)  [L94]
+  - AuditLog (table=audit_logs)  [L113]
+
+--- backend/app/models/modules.py ---
+  - MasterCause (table=master_causes)  [L26]
+  - MasterRisk (table=master_risks)  [L45]
+  - MasterControl (table=master_controls)  [L61]
+  - MasterIndentTemplate (table=master_indent_templates)  [L81]
+  - MasterChecklistTemplate (table=master_checklist_templates)  [L95]
+  - StandardClause (table=standards_library)  [L111]
+  - ControlStandardMapping (table=control_standard_mapping)  [L128]
+  - RegulatoryIngestion (table=regulatory_ingestions)  [L141]
+  - IngestionStagingItem (table=ingestion_staging_items)  [L157]
+  - AuditIndent (table=audit_indents)  [L181]
+  - AuditChecklist (table=audit_checklists)  [L202]
+  - ObservationRca (table=observation_rcas)  [L225]
+
+--- backend/app/models/rbia.py ---
+  - CustomFieldDefinition (table=custom_field_definitions)  [L27]
+  - AuditEntity (table=audit_entities)  [L46]
+  - RbiPara22Catalog (table=rbi_para22_catalog)  [L73]
+  - RbiaMethodology (table=rbia_methodologies)  [L85]
+  - MethodologyParameter (table=methodology_parameters)  [L110]
+  - EntityRiskAssessment (table=entity_risk_assessments)  [L128]
+  - AnnualAuditPlan (table=annual_audit_plans)  [L156]
+  - Audit (table=audits)  [L176]
+  - AuditScopeRisk (table=audit_scope_risks)  [L202]
+  - Observation (table=observations)  [L222]
+  - ActionPlan (table=action_plans)  [L252]
+  - DashboardLayout (table=dashboard_layouts)  [L275]
+
+--- backend/app/models/v21.py ---
+  - KickoffNomination (table=kickoff_nominations)  [L23]
+  - BlockerShift (table=blocker_shifts)  [L47]
+  - KraScorecard (table=kra_scorecards)  [L69]
+
+
+================================================================================
+8. ALEMBIC DATABASE MIGRATIONS (0001 -> 0014)
+================================================================================
+
+  0001_clean_production_schema.py                  | Clean Day-1 production schema — seeds ONLY the 19 id_sequences prefixes (zero demo data).
+  0002_rbia_modules_and_rbi_params.py              | RBIA domain tables and clean Day-1 seed of ONLY the 9 RBI Paragraph 22 parameter definitions.
+  0003_universes_execution_rca.py                  | Add Phase 3 (Universes, Crosswalk, Ingestion), Phase 4 (Fieldwork), Phase 5 (RCA) tables.
+  0004_competitive_upgrades.py                     | Add schema for top 5 competitive upgrades: carry-forward, extensions, review notes, timesheets, STD lineage.
+  0005_bank_policy_config.py                       | Add versioned bank_policy_config table to eliminate hardcoded policy numbers.
+  0006_worm_truncate_and_uniques.py                | Add WORM TRUNCATE statement trigger and UNIQUE integrity constraints.
+  0007_fk_and_log_indexes.py                       | Apply the FK and audit-log indexes that previously lived only in ops/.
+  0008_v21_zero_stall_and_kra.py                   | v2.1 Zero-Stall & Consequence Governance tables (KNF, BLK, KRA).
+  0009_policy_checks_and_sequences.py              | Add bank_policy_config CheckConstraints, DEFAULT audit_logs partition, and 26-prefix sequence seeds.
+  0010_orm_check_constraints.py                    | Add missing ORM CheckConstraints on core tables (P1-06).
+  0011_part2_schema_hardening.py                   | Part 2 schema hardening: uniques, module/v2.1 CheckConstraints, and OTP rate-limit indexes.
+  0012_v21_status_and_kra_unique.py                | Add v2.1 status CheckConstraints and KRA quarterly uniqueness (P2-08, P2-09).
+  0013_obs_status_and_similarity_score.py          | Reconcile ck_obs_status and convert similarity_score to NUMERIC(5,4) (P1-06, P2-04).
+  0014_trgm_and_kra_policy.py                      | Add pg_trgm search indexes and KRA band columns in bank_policy_config (P8-08, P9-13).
+
+Note: Run automatically in Docker by the one-shot `migrator` service before `backend` starts (P1-03).
+
+================================================================================
+9. BACKEND API ROUTERS — FUNCTION-BY-FUNCTION GUIDE (backend/app/api/v1/*)
+================================================================================
+
+--- backend/app/api/v1/admin.py (prefix: /api/v1/admin) ---
+What it does: Tier 1 users, DomainWhitelist, custom fields, versioned bank_policy_config (advisory lock + full old/new diff), and streaming Clean-Exit full-bank ZIP export.
+  [router.get('/foundation-summary')] -> foundation_summary()  [L24]
+  [router.get('/users')] -> list_users()  [L84]
+  [router.post('/users', status_code=201)] -> create_user()  [L107]
+  [router.get('/domains')] -> list_domains()  [L160]
+  [router.post('/domains', status_code=201)] -> add_domain()  [L177]
+  [router.get('/custom-fields')] -> list_custom_fields()  [L219]
+  [router.post('/custom-fields', status_code=201)] -> create_custom_field()  [L243]
+  [router.post('/full-bank-export')] -> full_bank_export()  [L299]
+  [router.get('/policy-config')] -> get_policy_config()  [L405]
+  [router.put('/policy-config')] -> save_policy_config()  [L460]
+
+--- backend/app/api/v1/ai.py (prefix: /api/v1/ai) ---
+What it does: Optional private LLM helpers (/ai/draft-crcic, /ai/refine-map) with <untrusted_input> prompt delimiters and strict output key sanitization (P4-09).
+  [router.post('/draft-crcic')] -> draft_crcic_via_llm()  [L25]
+  [router.post('/refine-map')] -> refine_map_via_llm()  [L59]
+
+--- backend/app/api/v1/audit_logs.py (prefix: /api/v1/logs) ---
+What it does: Paginated WORM audit trail viewer (IST date filters, escaped ILIKE) and formula-injection-safe CSV export (P4-10, P4-11).
+  [router.get('')] -> list_audit_logs()  [L62]
+  [router.get('/export.csv')] -> export_audit_logs_csv()  [L98]
+
+--- backend/app/api/v1/auth.py (prefix: /api/v1/auth) ---
+What it does: Passwordless Tier 1 OTP login + email-bot-safe Tier 2 Magic Link OTP, scoped evidence uploads (FOR UPDATE + atomic os.replace), ownership accept/deny, and rate-limited AI refine-map.
+  [router.post('/request-otp')] -> request_otp()  [L47]
+  [router.post('/verify-otp')] -> verify_otp()  [L106]
+  [router.get('/me')] -> me()  [L193]
+  [router.post('/logout')] -> logout()  [L204]
+  [router.get('/magic/{token}')] -> magic_neutral_landing()  [L236]
+  [router.post('/magic/{token}/request-otp')] -> magic_request_otp()  [L250]
+  [router.post('/magic/{token}/verify-otp')] -> magic_verify_otp()  [L300]
+  [router.post('/magic/{token}/evidence')] -> magic_upload_evidence()  [L390]
+  [router.post('/magic/{token}/ownership')] -> magic_decide_ownership()  [L456]
+  [router.post('/magic/{token}/refine-map')] -> magic_refine_map()  [L503]
+
+--- backend/app/api/v1/automation.py (prefix: /api/v1/automation) ---
+What it does: Monthly WORM partition rollover, policy-driven regulatory ceiling alerts, overdue/extension-abuse escalations, and bulk magic-link dispatch (commits before SMTP!).
+  [router.post('/ensure-partitions')] -> ensure_audit_log_partitions()  [L33]
+  [router.get('/ceiling-alerts')] -> get_36_month_ceiling_alerts()  [L58]
+  [router.get('/overdue-escalations')] -> get_overdue_escalations()  [L87]
+  [router.post('/audits/{audit_id}/bulk-dispatch-indents')] -> bulk_dispatch_indents()  [L112]
+
+--- backend/app/api/v1/execution.py (prefix: /api/v1/audits) ---
+What it does: Audit Engagement Workspace: launch audits (composite rating from ERA), scoped risks (P1–S4), residual anti-override, manager sign-off, indents (IND), and checklists (CHK).
+  [router.get('')] -> list_audits()  [L84]
+  [router.post('', status_code=201)] -> launch_audit()  [L109]
+  [router.get('/{audit_id}/workspace')] -> audit_workspace()  [L160]
+  [router.post('/{audit_id}/scope-risks', status_code=201)] -> add_scope_risk()  [L236]
+  [router.patch('/{audit_id}/scope-risks/{risk_id}/residual')] -> update_residual_risk()  [L305]
+  [router.post('/{audit_id}/scope-risks/{risk_id}/sign-off')] -> sign_off_scope_risk()  [L363]
+  [router.post('/{audit_id}/indents', status_code=201)] -> create_indent()  [L396]
+  [router.post('/{audit_id}/indents/{ind_id}/evidence')] -> upload_indent_evidence()  [L415]
+  [router.post('/{audit_id}/indents/{ind_id}/dispatch-link')] -> dispatch_indent_magic_link()  [L464]
+  [router.post('/{audit_id}/checklists', status_code=201)] -> create_checklist()  [L519]
+  [router.patch('/{audit_id}/checklists/{chk_id}')] -> update_checklist()  [L545]
+
+--- backend/app/api/v1/governance.py (prefix: /api/v1/governance) ---
+What it does: 5-tab ACB Board Portal (D1–D5 scoped by financial_year + bank_policy_config), personal & official-locked react-grid-layout widgets, and rate-limited PPTX/PDF Board packs.
+  [router.get('/metrics/{tab}')] -> governance_metrics()  [L58]
+  [router.get('/layout/{tab}')] -> get_layout()  [L248]
+  [router.put('/layout/{tab}')] -> save_personal_layout()  [L276]
+  [router.delete('/layout/{tab}')] -> reset_layout()  [L310]
+  [router.post('/layout/{tab}/lock-official')] -> lock_official_layout()  [L328]
+  [router.get('/export/pptx')] -> export_acb_pack_pptx()  [L408]
+  [router.get('/export/pdf')] -> export_acb_pack_pdf()  [L450]
+
+--- backend/app/api/v1/planning.py (prefix: /api/v1) ---
+What it does: Hub overview KPIs, auditable entities (ENT), RBIA methodology (MTH) lifecycle (benchmark, PDF minutes SHA-256, lock, clone), ERA scoring (SPLIT axis 50/50), Matrix A–I, and auto-plan.
+  [router.get('/overview')] -> hub_overview()  [L66]
+  [router.get('/entities')] -> list_entities()  [L89]
+  [router.post('/entities', status_code=201)] -> create_entity()  [L120]
+  [router.post('/methodologies', status_code=201)] -> create_methodology()  [L178]
+  [router.get('/methodologies')] -> list_methodologies()  [L226]
+  [router.post('/methodologies/{methodology_id}/load-sfb-benchmark')] -> load_sfb_benchmark()  [L279]
+  [router.patch('/methodologies/{methodology_id}/weights')] -> update_methodology_weights()  [L314]
+  [router.get('/planning/matrix')] -> get_risk_exposure_matrix()  [L368]
+  [router.post('/planning/auto-generate-plan', status_code=201)] -> auto_generate_annual_plan()  [L420]
+  [router.post('/methodologies/{methodology_id}/lock')] -> lock_methodology()  [L504]
+  [router.post('/methodologies/{methodology_id}/upload-minutes')] -> upload_methodology_minutes()  [L546]
+  [router.post('/methodologies/{methodology_id}/clone', status_code=201)] -> clone_methodology()  [L608]
+  [router.get('/eras')] -> list_eras()  [L661]
+  [router.post('/eras', status_code=201)] -> create_era()  [L702]
+
+--- backend/app/api/v1/remediation.py (prefix: /api/v1) ---
+What it does: Observations (H/M/L), status transitions (canonical enum + IN_PROGRESS alias), raising/closure workpaper uploads, child ACTs, RCA + promote-to-CAU, finalize (100-pt score), and DOCX/PPTX/PDF reports.
+  [router.get('/observations')] -> list_observations()  [L81]
+  [router.post('/observations', status_code=201)] -> create_observation()  [L146]
+  [router.patch('/observations/{obs_id}/status')] -> update_observation_status()  [L200]
+  [router.post('/observations/{obs_id}/raising-workpaper')] -> upload_raising_workpaper()  [L224]
+  [router.post('/observations/{obs_id}/ownership')] -> decide_observation_ownership()  [L277]
+  [router.post('/observations/{obs_id}/actions', status_code=201)] -> add_action_plan()  [L315]
+  [router.patch('/actions/{act_id}')] -> update_action_plan()  [L353]
+  [router.post('/actions/{act_id}/closure-workpaper')] -> upload_closure_workpaper()  [L385]
+  [router.post('/observations/{obs_id}/rcas', status_code=201)] -> add_rca()  [L430]
+  [router.post('/rcas/{rca_id}/promote-cau')] -> promote_rca_to_cau()  [L445]
+  [router.post('/audits/{audit_id}/finalize')] -> finalize_audit()  [L471]
+  [router.get('/audits/{audit_id}/report/{fmt}')] -> download_audit_report()  [L540]
+
+--- backend/app/api/v1/search.py (prefix: /api/v1) ---
+What it does: Universal smart search across 20 modules (ENT, MTH, ERA, PLN, AUD, OBS, ACT, CAU, RSK, CTR, IND, CHK, STD, ING, RCA, USR, KNF, BLK, KRA, LOG) accelerated by pg_trgm GIN indexes (P8-08).
+  [router.get('/search')] -> smart_search()  [L53]
+
+--- backend/app/api/v1/universes.py (prefix: /api/v1) ---
+What it does: 5 Master Universes (CAU/RSK/CTR/IND/CHK), Standards Crosswalk (STD/CSM), circular upload with real PDF/DOCX clause staging (P9-07), and Maker-Checker staging commit.
+  [router.get('/universes')] -> get_all_universes()  [L78]
+  [router.post('/universes/causes', status_code=201)] -> create_cause()  [L99]
+  [router.post('/universes/risks', status_code=201)] -> create_risk()  [L112]
+  [router.post('/universes/controls', status_code=201)] -> create_control()  [L125]
+  [router.post('/universes/indents', status_code=201)] -> create_indent_template()  [L151]
+  [router.post('/universes/checklists', status_code=201)] -> create_checklist_template()  [L163]
+  [router.get('/crosswalk')] -> list_crosswalk()  [L178]
+  [router.post('/crosswalk/clauses', status_code=201)] -> create_standard_clause()  [L237]
+  [router.post('/crosswalk/mappings', status_code=201)] -> create_mapping()  [L253]
+  [router.get('/ingestions')] -> list_ingestions()  [L287]
+  [router.post('/ingestions/upload', status_code=201)] -> upload_circular()  [L322]
+  [router.post('/ingestions/staging/{item_id}/commit')] -> commit_staging_item()  [L423]
+
+--- backend/app/api/v1/upgrades.py (prefix: /api/v1) ---
+What it does: Competitive upgrades: prior-cycle carried-forward observations, Maker-Checker due-date extensions (EXT), inline review notes (RVN), auditor timesheets, and circular lineage.
+  [router.get('/audits/{audit_id}/carried-forward')] -> list_carried_forward_observations()  [L23]
+  [router.post('/actions/{act_id}/request-extension', status_code=201)] -> request_extension()  [L72]
+  [router.get('/extensions/pending')] -> list_pending_extensions()  [L137]
+  [router.post('/extensions/{ext_id}/decide')] -> decide_extension()  [L172]
+  [router.get('/audits/{audit_id}/review-notes')] -> list_review_notes()  [L258]
+  [router.post('/audits/{audit_id}/review-notes', status_code=201)] -> create_review_note()  [L276]
+  [router.patch('/review-notes/{note_id}/resolve')] -> resolve_review_note()  [L306]
+  [router.get('/audits/{audit_id}/timesheets')] -> list_timesheets()  [L348]
+  [router.post('/audits/{audit_id}/timesheets', status_code=201)] -> add_timesheet()  [L369]
+  [router.get('/crosswalk/{clause_id}/lineage')] -> get_clause_lineage()  [L410]
+
+--- backend/app/api/v1/v21_workflows.py (prefix: /api/v1/v21) ---
+What it does: v2.1 Zero-Stall & Consequence Governance: 72h Kickoff Nominations (KNF), 48h wrong-tag revert, Blocker-Shifts (BLK), policy-driven HR KRA scorecards (KRA), and skip_locked sweep.
+  [router.post('/kickoff')] -> create_kickoff_nomination()  [L81]
+  [router.get('/kickoff')] -> list_kickoff_nominations()  [L132]
+  [router.post('/kickoff/{knf_db_id}/respond')] -> respond_kickoff_nomination()  [L160]
+  [router.post('/kickoff/{knf_db_id}/wrong-tag')] -> flag_wrong_tag()  [L194]
+  [router.post('/blockers')] -> create_blocker_shift()  [L228]
+  [router.get('/blockers')] -> list_blocker_shifts()  [L262]
+  [router.post('/blockers/{blk_db_id}/verify')] -> verify_blocker_shift()  [L285]
+  [router.post('/kra/compute')] -> compute_kra_scorecard()  [L323]
+  [router.get('/kra')] -> list_kra_scorecards()  [L409]
+  [router.post('/zero-stall/run')] -> run_zero_stall_sweep()  [L440]
+
+
+================================================================================
+10. FRONTEND ARCHITECTURE & ROUTE MAP (frontend/src/*)
+================================================================================
+
+Stack: Next.js 15.5.12 App Router, React 18, TypeScript strict, Tailwind CSS, Zustand.
+API client: frontend/src/lib/api.ts (apiFetch sends credentials:'include' and formats FastAPI errors).
+Shell: frontend/src/components/AppShell.tsx (sidebar, Cmd+K search, N shortcut, FY switcher, IST clock).
+
+App Router Pages:
+  /admin/access                  -> frontend/src/app/admin/access/page.tsx
+  /admin/custom-fields           -> frontend/src/app/admin/custom-fields/page.tsx
+  /admin/logs                    -> frontend/src/app/admin/logs/page.tsx
+  /admin/policies                -> frontend/src/app/admin/policies/page.tsx
+  /admin/users                   -> frontend/src/app/admin/users/page.tsx
+  /audits                        -> frontend/src/app/audits/page.tsx
+  /crosswalk                     -> frontend/src/app/crosswalk/page.tsx
+  /entities                      -> frontend/src/app/entities/page.tsx
+  /findings                      -> frontend/src/app/findings/page.tsx
+  /governance                    -> frontend/src/app/governance/page.tsx
+  /ingestion                     -> frontend/src/app/ingestion/page.tsx
+  /login                         -> frontend/src/app/login/page.tsx
+  /magic/[token]                 -> frontend/src/app/magic/[token]/page.tsx
+  /methodology                   -> frontend/src/app/methodology/page.tsx
+  /                              -> frontend/src/app/page.tsx
+  /planning/matrix               -> frontend/src/app/planning/matrix/page.tsx
+  /planning                      -> frontend/src/app/planning/page.tsx
+  /risk-assessment               -> frontend/src/app/risk-assessment/page.tsx
+  /universes                     -> frontend/src/app/universes/page.tsx
+
+Key Snippet (frontend/src/lib/api.ts):
+     1 | const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+     2 | 
+     3 | type ErrorDetail = string | { msg?: string; loc?: unknown[] }[] | undefined;
+     4 | 
+     5 | function formatErrorDetail(detail: ErrorDetail, fallback: string): string {
+     6 |   if (typeof detail === "string" && detail.trim()) return detail;
+     7 |   if (Array.isArray(detail)) {
+     8 |     const parts = detail
+     9 |       .map((d) => (d && typeof d === "object" && typeof d.msg === "string" ? d.msg : ""))
+    10 |       .filter(Boolean);
+    11 |     if (parts.length) return parts.join("; ");
+    12 |   }
+    13 |   return fallback;
+    14 | }
+    15 | 
+    16 | export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+    17 |   const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
+    18 |   const res = await fetch(`${API_BASE}${path}`, {
+
+================================================================================
+11. DESKTOP ELECTRON WRAPPER (desktop/*)
+================================================================================
+
+  desktop/main.js              Creates the BrowserWindow, validates config.json URLs
+                               safely (try/catch around http/https health check),
+                               and restricts navigation to allowedOrigin.
+  desktop/preload.js           Secure contextIsolation bridge exposing
+                               `window.pramaanDesktop` with allowlisted IPC keys.
+  desktop/electron-builder.yml macOS .dmg packaging (arm64 + x64) for PRAMAAN.
+
+
+================================================================================
+12. OPS, BACKUP, LOCAL-NATIVE & SEEDING SCRIPTS
+================================================================================
+
+  Root One-Click Launchers:
+    run_docker_xyz.command     Starts Docker stack + waits for /readyz + seeds XYZ Bank
+                               into ./xyzbank_data/.
+    run_local_xyz.command      100% Native Local mode (NO Docker needed!): starts local
+                               Homebrew PostgreSQL 16 + FastAPI (.venv) + Next.js dev
+                               + seeds XYZ Bank into ./xyzbank_data/.
+
+  ops/ Scripts:
+    init_db_roles.sql          Creates least-privilege dual DB roles (rbia_migrator vs
+                               rbia_runtime with SELECT, INSERT only on audit_logs).
+    backup_postgres.sh         Encrypted PostgreSQL backup (age/gpg + PGSSLMODE=require).
+    restore_postgres.sh        Encrypted PostgreSQL restore.
+    archive_audit_logs.sh      WORM partition archival helper.
+    local_db.sh                Native Homebrew postgresql@16 manager (setup/start/stop/migrate).
+    run_local.sh               Native backend/frontend runner (no Docker Desktop).
+    seed_xyz_bank.sh           Docker wrapper for backend/scripts/seed_xyz_bank.py.
+
+  backend/scripts/seed_xyz_bank.py:
+    Standalone, idempotent, API-first seeder (protected by fcntl.flock against
+    concurrent resets). Mints short-lived cookies directly into auth_sessions
+    (zero passwords), calls 45+ real API endpoints, uploads real PDF/DOCX/CSV
+    fixtures, and verifies DOCX, PPTX, PDF, Board Pack, CSV, and ZIP exports.
+
+
+================================================================================
+13. END-TO-END XYZ BANK DEMO CHECKLIST (HUMAN WALKTHROUGH)
+================================================================================
+
+  1. Start PRAMAAN (Docker):   ./run_docker_xyz.command
+     (or Native Local):        ./run_local_xyz.command
+  2. Open http://localhost:3000/login
+     - Logins list is generated in ./xyzbank_data/XYZ_BANK_LOGINS_AND_GUIDE.md
+     - Tier 1 Portal users (passwordless 6-digit Email OTP):
+       * hia@xyzbank.in        (HIA_CAE — full oversight & locks)
+       * manager@xyzbank.in    (Audit_Manager — sign-offs & closures)
+       * auditor@xyzbank.in    (Auditor — fieldwork & testing)
+       * acb.board@xyzbank.in  (ACB_Board_ReadOnly — GET-only Board view)
+       * sysadmin@xyzbank.in   (Sys_Admin — infra only; Chinese Wall blocked!)
+  3. Dashboard (/)            Verify live KPI counts (no sequence drift).
+  4. Admin -> Policies        Inspect XYZ Small Finance Bank Ltd., FY 2026-27,
+                              INR cutoffs, frequencies, and KRA consequence bands.
+  5. Admin -> Users           Verify @xyzbank.in domain, 5 users, and Full Bank ZIP.
+  6. Methodology              Confirm SFB weights (100% / 100%) + locked ACB PDF.
+  7. Entities & Risk Matrix   View IT System, 36m Watchlist Branch, and Day-1 BC Vendor.
+  8. Audits Workspace         Inspect AUD-2026-000000001 (FINALIZED, 60.00 / M):
+                              P1 risk signed off, IND CSV uploaded, CHK PASS/FAIL,
+                              review note resolved, and timesheet logged.
+  9. Findings (/findings)     Check High OBS, raising PDF, child ACT, and RCA->CAU.
+ 10. Governance (/governance) Review D1–D5 tabs, locked D1 layout, and PPTX/PDF packs.
+ 11. Admin -> Logs            Verify WORM audit trail, old/new JSON diff & CSV export.
+ 12. Inspect ./xyzbank_data/  Open the generated DOCX, PPTX, PDF, CSV, and ZIP files!
+
+
+================================================================================
+14. KEY "WATCH OUT FOR" AUDIT NOTES REFERENCE (115 / 115 FIXED)
+================================================================================
+
+  P1-03 / P1-04 : Migrations run in dedicated `migrator` service; runtime DB role
+                  has SELECT/INSERT only on WORM `audit_logs` (ops/init_db_roles.sql).
+  P3-01 / P3-02 : Sys_Admin cannot provision audit-function roles; deps.py re-reads
+                  user active/role/Chinese Wall flags & DomainWhitelist every request.
+  P3-09         : Policy config saves record FULL old_value_json & new_value_json diff.
+  P3-10         : Refreshed session cookies propagate onto StreamingResponse exports.
+  P4-01         : OTP rate limiting separates per-email and corporate-NAT per-IP limits.
+  P5-01 / P5-02 : FINALIZED audits reject all edits; bulk dispatch commits before SMTP.
+  P6-11         : ReportLab PDFs detect DejaVuSans.ttf Unicode font + 15/5m export cap.
+  P7-01 / P7-02 : ACB minutes PDF saved atomically to disk with SHA-256 hash verified.
+  P7-08         : Canonical OBS status enum reconciled (`IN_PROGRESS` -> `IN_REMEDIATION`).
+  P8-08         : PostgreSQL pg_trgm + 6 GIN indexes accelerate universal ILIKE search.
+  P9-07         : DOCX/PDF circular upload extracts & stages clauses into staging items.
+  P9-13         : KRA consequence bands live in bank_policy_config (kra_*_min columns).
+  P10-01/P10-02 : Zero-Stall sweep uses FOR UPDATE SKIP LOCKED; IDs use atomic upsert.
+  P14-01..P14-11: Frontend logs CSV uses credentialed fetch, policy UI validates finite
+                  bounds, users page handles errors, and audits page locks finalized UI.
+
+  Full 115-issue matrix: ISSUE_FIX_STATUS.md
+================================================================================
+
