@@ -23,6 +23,13 @@ interface DomainRow {
   is_external_vendor_override: boolean;
 }
 
+interface SecurityPolicySummary {
+  otp_ttl_minutes: number;
+  otp_max_attempts: number;
+  session_timeout_minutes: number;
+  magic_link_expiry_days: number;
+}
+
 export default function UsersAdminPage() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [domains, setDomains] = useState<DomainRow[]>([]);
@@ -33,6 +40,7 @@ export default function UsersAdminPage() {
   const [uDept, setUDept] = useState("Internal Audit");
   const [uAuditFn, setUAuditFn] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [policySummary, setPolicySummary] = useState<SecurityPolicySummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -46,6 +54,9 @@ export default function UsersAdminPage() {
         setDomains(d);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load users."));
+    apiFetch<SecurityPolicySummary>("/api/v1/admin/policy-config")
+      .then(setPolicySummary)
+      .catch(() => setPolicySummary(null));
   }
 
   useEffect(() => { load(); }, []);
@@ -53,12 +64,19 @@ export default function UsersAdminPage() {
   async function addDomain(e: React.FormEvent) {
     e.preventDefault();
     if (!newDomain.trim()) return;
-    await apiFetch("/api/v1/admin/domains", {
-      method: "POST",
-      body: JSON.stringify({ domain: newDomain.trim(), is_external_vendor_override: false }),
-    });
-    setNewDomain("");
-    load();
+    setError(null);
+    setMsg(null);
+    try {
+      await apiFetch("/api/v1/admin/domains", {
+        method: "POST",
+        body: JSON.stringify({ domain: newDomain.trim(), is_external_vendor_override: false }),
+      });
+      setMsg(`Whitelisted @${newDomain.trim().toLowerCase()}`);
+      setNewDomain("");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to whitelist domain.");
+    }
   }
 
   async function addUser(e: React.FormEvent) {
@@ -147,7 +165,11 @@ export default function UsersAdminPage() {
               </span>
             ))}
           </div>
-          <div className="mt-3 font-mono text-[10px] text-slate-500">OTP Expiry: 5m · Max Attempts: 3 · Timeout: 30m · Magic Link: 7d</div>
+          <div className="mt-3 font-mono text-[10px] text-slate-500">
+            {policySummary
+              ? `OTP Expiry: ${policySummary.otp_ttl_minutes}m · Max Attempts: ${policySummary.otp_max_attempts} · Timeout: ${policySummary.session_timeout_minutes}m · Magic Link: ${policySummary.magic_link_expiry_days}d`
+              : "OTP / Session / Magic-Link TTLs loaded from Bank Policy Engine."}
+          </div>
         </div>
 
         <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">

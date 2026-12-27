@@ -80,20 +80,64 @@ const STEPS = [
 
 export default function BankPoliciesPage() {
   const [cfg, setCfg] = useState<PolicyConfig>(RBI_DEFAULTS);
+  const [loading, setLoading] = useState(true);
   const [step, setStep] = useState(0);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    setLoading(true);
     apiFetch<PolicyConfig>("/api/v1/admin/policy-config")
       .then((data) => setCfg({ ...RBI_DEFAULTS, ...data }))
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load policy config."));
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load policy config."))
+      .finally(() => setLoading(false));
   }, []);
+
+  function parseIntSafe(raw: string, fallback: number): number {
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+
+  function validatePolicy(c: PolicyConfig): string | null {
+    const low = Number(c.low_max);
+    const med = Number(c.medium_max);
+    const high = Number(c.high_max);
+    if (![low, med, high].every(Number.isFinite)) {
+      return "Scoring cutoffs (low_max, medium_max, high_max) must be valid finite numbers.";
+    }
+    if (!(low >= 1.0 && low < med && med < high && high <= 3.0)) {
+      return "Scoring cutoffs must satisfy 1.00 ≤ Low Max < Medium Max < High Max ≤ 3.00.";
+    }
+    if (c.freq_eh_vh_h_months < 1 || c.freq_medium_months < 1 || c.freq_low_months < 1) {
+      return "Audit frequency cycles must be at least 1 month.";
+    }
+    if (c.freq_eh_vh_h_months > 36 || c.freq_medium_months > 36 || c.freq_low_months > 36) {
+      return "Audit frequency cycles cannot exceed the 36-month regulatory ceiling.";
+    }
+    const decimals = [
+      c.deduct_high_obs,
+      c.deduct_med_obs,
+      c.deduct_low_obs,
+      c.deduct_repeat_obs,
+      c.rbi_fmr_threshold_inr,
+      c.high_obs_anti_dilution_cap,
+    ];
+    if (decimals.some((v) => !Number.isFinite(Number(v)) || Number(v) < 0)) {
+      return "All deduction and threshold values must be valid non-negative numbers.";
+    }
+    return null;
+  }
 
   async function save(e?: React.FormEvent) {
     e?.preventDefault();
-    setError(null); setMsg(null); setSaving(true);
+    setError(null); setMsg(null);
+    const validationErr = validatePolicy(cfg);
+    if (validationErr) {
+      setError(validationErr);
+      return;
+    }
+    setSaving(true);
     try {
       const res = await apiFetch<{ version: number }>("/api/v1/admin/policy-config", {
         method: "PUT",
@@ -143,23 +187,28 @@ export default function BankPoliciesPage() {
         ))}
       </div>
 
+      {loading ? (
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-8 text-center text-xs text-slate-500 shadow-sm">
+          Loading active bank policy configuration…
+        </div>
+      ) : (
       <form onSubmit={save} className="space-y-4 rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-sm">
         {step === 0 && (
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="text-xs font-medium text-slate-700">Bank Name<input value={cfg.bank_name} onChange={(e) => setCfg({ ...cfg, bank_name: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" /></label>
             <label className="text-xs font-medium text-slate-700">Primary Domain<input value={cfg.primary_domain} onChange={(e) => setCfg({ ...cfg, primary_domain: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
-            <label className="text-xs font-medium text-slate-700">OTP Expiry (mins)<input type="number" min={1} max={15} value={cfg.otp_ttl_minutes} onChange={(e) => setCfg({ ...cfg, otp_ttl_minutes: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
-            <label className="text-xs font-medium text-slate-700">Session Timeout (mins)<input type="number" min={5} max={120} value={cfg.session_timeout_minutes} onChange={(e) => setCfg({ ...cfg, session_timeout_minutes: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
-            <label className="text-xs font-medium text-slate-700">Magic Link Expiry (days)<input type="number" min={1} max={30} value={cfg.magic_link_expiry_days} onChange={(e) => setCfg({ ...cfg, magic_link_expiry_days: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
-            <label className="text-xs font-medium text-slate-700">OTP Max Attempts<input type="number" min={1} max={5} value={cfg.otp_max_attempts} onChange={(e) => setCfg({ ...cfg, otp_max_attempts: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">OTP Expiry (mins)<input type="number" min={1} max={15} value={cfg.otp_ttl_minutes} onChange={(e) => setCfg({ ...cfg, otp_ttl_minutes: parseIntSafe(e.target.value, cfg.otp_ttl_minutes) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">Session Timeout (mins)<input type="number" min={5} max={120} value={cfg.session_timeout_minutes} onChange={(e) => setCfg({ ...cfg, session_timeout_minutes: parseIntSafe(e.target.value, cfg.session_timeout_minutes) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">Magic Link Expiry (days)<input type="number" min={1} max={30} value={cfg.magic_link_expiry_days} onChange={(e) => setCfg({ ...cfg, magic_link_expiry_days: parseIntSafe(e.target.value, cfg.magic_link_expiry_days) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">OTP Max Attempts<input type="number" min={1} max={5} value={cfg.otp_max_attempts} onChange={(e) => setCfg({ ...cfg, otp_max_attempts: parseIntSafe(e.target.value, cfg.otp_max_attempts) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
           </div>
         )}
 
         {step === 1 && (
           <div className="grid gap-3 sm:grid-cols-3">
-            <label className="text-xs font-medium text-slate-700">H / VH / EH Cycle (Months)<input type="number" value={cfg.freq_eh_vh_h_months} onChange={(e) => setCfg({ ...cfg, freq_eh_vh_h_months: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
-            <label className="text-xs font-medium text-slate-700">Medium Cycle (Months)<input type="number" value={cfg.freq_medium_months} onChange={(e) => setCfg({ ...cfg, freq_medium_months: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
-            <label className="text-xs font-medium text-slate-700">Low Cycle (Months)<input type="number" value={cfg.freq_low_months} onChange={(e) => setCfg({ ...cfg, freq_low_months: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">H / VH / EH Cycle (Months)<input type="number" min={1} max={36} value={cfg.freq_eh_vh_h_months} onChange={(e) => setCfg({ ...cfg, freq_eh_vh_h_months: parseIntSafe(e.target.value, cfg.freq_eh_vh_h_months) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">Medium Cycle (Months)<input type="number" min={1} max={36} value={cfg.freq_medium_months} onChange={(e) => setCfg({ ...cfg, freq_medium_months: parseIntSafe(e.target.value, cfg.freq_medium_months) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">Low Cycle (Months)<input type="number" min={1} max={36} value={cfg.freq_low_months} onChange={(e) => setCfg({ ...cfg, freq_low_months: parseIntSafe(e.target.value, cfg.freq_low_months) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
             <label className="text-xs font-medium text-slate-700">Low Cutoff Max (Decimal)<input value={cfg.low_max} onChange={(e) => setCfg({ ...cfg, low_max: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
             <label className="text-xs font-medium text-slate-700">Medium Cutoff Max (Decimal)<input value={cfg.medium_max} onChange={(e) => setCfg({ ...cfg, medium_max: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
             <label className="text-xs font-medium text-slate-700">High Cutoff Max (Decimal)<input value={cfg.high_max} onChange={(e) => setCfg({ ...cfg, high_max: e.target.value })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
@@ -179,8 +228,8 @@ export default function BankPoliciesPage() {
 
         {step === 3 && (
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs font-medium text-slate-700">Extension Abuse Watchlist Threshold (×)<input type="number" min={1} value={cfg.extension_abuse_threshold} onChange={(e) => setCfg({ ...cfg, extension_abuse_threshold: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
-            <label className="text-xs font-medium text-slate-700">Min Staff Tenure (Years, Para 51J)<input type="number" min={1} value={cfg.staff_tenure_min_years} onChange={(e) => setCfg({ ...cfg, staff_tenure_min_years: Number(e.target.value) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">Extension Abuse Watchlist Threshold (×)<input type="number" min={1} value={cfg.extension_abuse_threshold} onChange={(e) => setCfg({ ...cfg, extension_abuse_threshold: parseIntSafe(e.target.value, cfg.extension_abuse_threshold) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
+            <label className="text-xs font-medium text-slate-700">Min Staff Tenure (Years, Para 51J)<input type="number" min={1} value={cfg.staff_tenure_min_years} onChange={(e) => setCfg({ ...cfg, staff_tenure_min_years: parseIntSafe(e.target.value, cfg.staff_tenure_min_years) })} className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 font-mono text-xs" /></label>
             <label className="text-xs font-medium text-slate-700 sm:col-span-2">ACB Resolution Note<input value={cfg.acb_resolution_note ?? ""} onChange={(e) => setCfg({ ...cfg, acb_resolution_note: e.target.value })} placeholder="Optional ACB resolution reference for policy change" className="mt-1 h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" /></label>
           </div>
         )}
@@ -202,6 +251,7 @@ export default function BankPoliciesPage() {
           </div>
         </div>
       </form>
+      )}
     </AppShell>
   );
 }

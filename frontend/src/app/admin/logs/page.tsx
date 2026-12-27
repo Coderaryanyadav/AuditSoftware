@@ -29,14 +29,50 @@ export default function AuditLogsPage() {
   const [actor, setActor] = useState("");
   const [actionType, setActionType] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
-  function loadLogs() {
+  function buildFilterQs() {
     const qs = new URLSearchParams();
     if (actor.trim()) qs.set("actor_email", actor.trim());
     if (actionType.trim()) qs.set("action_type", actionType.trim());
+    return qs;
+  }
+
+  function loadLogs() {
+    setError(null);
+    const qs = buildFilterQs();
     apiFetch<LogRow[]>(`/api/v1/logs?${qs.toString()}`)
       .then(setRows)
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load audit logs."));
+  }
+
+  async function handleExportCsv() {
+    setError(null);
+    setExporting(true);
+    try {
+      const qs = buildFilterQs();
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await fetch(`${API_BASE}/api/v1/logs/export.csv${suffix}`, {
+        credentials: "include",
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({} as { detail?: string }));
+        throw new Error(body.detail || `CSV export failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "pramaan_audit_logs.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to export audit logs CSV.");
+    } finally {
+      setExporting(false);
+    }
   }
 
   useEffect(() => {
@@ -51,9 +87,14 @@ export default function AuditLogsPage() {
         code="LOG-YYYY-000000001"
         subtitle="Partitioned by Year/Month for 10+ year WORM archival • DB-level triggers block UPDATE & DELETE even for Sys_Admin."
         actions={
-          <a href={`${API_BASE}/api/v1/logs/export.csv`} className="rounded-lg bg-[#0F1E33] px-3.5 py-1.5 font-semibold text-white hover:bg-[#1E324B]">
-            ↓ CSV
-          </a>
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={handleExportCsv}
+            className="rounded-lg bg-[#0F1E33] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-50"
+          >
+            {exporting ? "Exporting…" : "↓ CSV"}
+          </button>
         }
       />
 
@@ -113,6 +154,12 @@ export default function AuditLogsPage() {
                 <div><strong>UTC:</strong> {selected.timestamp_utc}</div>
                 <div><strong>IP:</strong> {selected.ip_address ?? "—"}</div>
                 <div><strong>Role:</strong> {selected.actor_role}</div>
+              </div>
+              <div>
+                <div className="mb-1 text-[10px] font-bold uppercase text-slate-500">Old Value JSON</div>
+                <pre className="max-h-40 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[10px] text-slate-800">
+                  {selected.old_value_json ? JSON.stringify(selected.old_value_json, null, 2) : "— (none)"}
+                </pre>
               </div>
               <div>
                 <div className="mb-1 text-[10px] font-bold uppercase text-slate-500">New Value JSON</div>

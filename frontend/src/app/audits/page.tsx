@@ -16,7 +16,17 @@ interface ScopeRisk {
   manager_signed_off: boolean;
 }
 interface IndentRow { id: number; display_id: string; title: string; spoc_email: string; status: string; evidence_file_name: string | null; }
-interface ChecklistRow { id: number; display_id: string; step_title: string; test_type: string; result: string; }
+interface ChecklistRow {
+  id: number;
+  display_id: string;
+  step_title: string;
+  test_type: string;
+  result: string;
+  population_size?: number;
+  sample_size?: number;
+  exceptions_count?: number;
+}
+interface ChecklistDraft { population_size: number; sample_size: number; exceptions_count: number; result: "PENDING" | "PASS" | "FAIL" | "NA"; }
 interface WorkspaceData { audit: AuditRow; scope_risks: ScopeRisk[]; indents?: IndentRow[]; checklists?: ChecklistRow[]; }
 interface CarriedObs { id: number; display_id: string; title: string; severity: string; origin_audit_display_id: string; }
 interface ReviewNote { id: number; target_module: string; target_id: string; author_email: string; note_text: string; status: string; }
@@ -52,8 +62,12 @@ export default function AuditsWorkspacePage() {
   const [noteText, setNoteText] = useState("");
   const [tsDate, setTsDate] = useState("");
   const [tsDays, setTsDays] = useState("1.00");
+  const [chkDrafts, setChkDrafts] = useState<Record<number, ChecklistDraft>>({});
+  const [secondaryError, setSecondaryError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const isFinalized = ws?.audit.status === "FINALIZED";
 
   useEffect(() => {
     Promise.all([apiFetch<AuditRow[]>("/api/v1/audits"), apiFetch<EntityRow[]>("/api/v1/entities")])
@@ -68,11 +82,43 @@ export default function AuditsWorkspacePage() {
   }, []);
 
   useEffect(() => {
+    setError(null);
+    setMsg(null);
+    setSecondaryError(null);
+    setChkDrafts({});
     if (!selectedId) { setWs(null); setCarried([]); setNotes([]); setTimesheets([]); return; }
-    apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`).then(setWs).catch((err) => setError(err.message));
-    apiFetch<CarriedObs[]>(`/api/v1/audits/${selectedId}/carried-forward`).then(setCarried).catch(() => setCarried([]));
-    apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`).then(setNotes).catch(() => setNotes([]));
-    apiFetch<TimesheetRow[]>(`/api/v1/audits/${selectedId}/timesheets`).then(setTimesheets).catch(() => setTimesheets([]));
+    apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`)
+      .then((data) => {
+        setWs(data);
+        const drafts: Record<number, ChecklistDraft> = {};
+        for (const c of data.checklists ?? []) {
+          drafts[c.id] = {
+            population_size: c.population_size ?? 0,
+            sample_size: c.sample_size ?? 0,
+            exceptions_count: c.exceptions_count ?? 0,
+            result: (["PENDING", "PASS", "FAIL", "NA"].includes(c.result) ? c.result : "PENDING") as ChecklistDraft["result"],
+          };
+        }
+        setChkDrafts(drafts);
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load audit workspace."));
+
+    const errs: string[] = [];
+    Promise.all([
+      apiFetch<CarriedObs[]>(`/api/v1/audits/${selectedId}/carried-forward`)
+        .then(setCarried)
+        .catch(() => { setCarried([]); errs.push("carried-forward"); }),
+      apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`)
+        .then(setNotes)
+        .catch(() => { setNotes([]); errs.push("review-notes"); }),
+      apiFetch<TimesheetRow[]>(`/api/v1/audits/${selectedId}/timesheets`)
+        .then(setTimesheets)
+        .catch(() => { setTimesheets([]); errs.push("timesheets"); }),
+    ]).then(() => {
+      if (errs.length > 0) {
+        setSecondaryError(`Could not load secondary panel(s): ${errs.join(", ")}.`);
+      }
+    });
   }, [selectedId]);
 
   async function addReviewNote(e: React.FormEvent) {
@@ -170,7 +216,8 @@ export default function AuditsWorkspacePage() {
 
   async function addIndent(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedId) return;
+    if (!selectedId || isFinalized) return;
+    setError(null); setMsg(null);
     try {
       const res = await apiFetch<{ display_id: string }>(`/api/v1/audits/${selectedId}/indents`, {
         method: "POST",
@@ -186,17 +233,40 @@ export default function AuditsWorkspacePage() {
 
   async function addChecklist(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedId) return;
+    if (!selectedId || isFinalized) return;
+    setError(null); setMsg(null);
     try {
-      const res = await apiFetch<{ display_id: string }>(`/api/v1/audits/${selectedId}/checklists`, {
+      const res = await apiFetch<{ id: number; display_id: string }>(`/api/v1/audits/${selectedId}/checklists`, {
         method: "POST",
         body: JSON.stringify({ step_title: chkTitle, test_type: chkType }),
       });
       setChkTitle("");
       setMsg(`Created Checklist Step ${res.display_id}`);
-      setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+      const updated = await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`);
+      setWs(updated);
+      setChkDrafts((prev) => ({
+        ...prev,
+        [res.id]: { population_size: 0, sample_size: 0, exceptions_count: 0, result: "PENDING" },
+      }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create checklist step.");
+    }
+  }
+
+  async function saveChecklist(chkId: number) {
+    if (!selectedId || isFinalized) return;
+    const draft = chkDrafts[chkId];
+    if (!draft) return;
+    setError(null); setMsg(null);
+    try {
+      await apiFetch(`/api/v1/audits/${selectedId}/checklists/${chkId}`, {
+        method: "PATCH",
+        body: JSON.stringify(draft),
+      });
+      setMsg("Checklist result saved.");
+      setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save checklist result.");
     }
   }
 
@@ -225,6 +295,7 @@ export default function AuditsWorkspacePage() {
             {selectedId && (
               <button
                 type="button"
+                disabled={isFinalized}
                 onClick={async () => {
                   setError(null); setMsg(null);
                   try {
@@ -235,17 +306,23 @@ export default function AuditsWorkspacePage() {
                     setError(err instanceof Error ? err.message : "Finalize audit failed.");
                   }
                 }}
-                className="h-8 rounded-lg bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                className="h-8 rounded-lg bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Finalize Audit
+                {isFinalized ? "Finalized (Locked)" : "Finalize Audit"}
               </button>
             )}
           </>
         }
       />
 
-      {error && <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
-      {msg && <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
+      {error && <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
+      {secondaryError && <div role="alert" className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">{secondaryError}</div>}
+      {msg && <div role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
+      {isFinalized && (
+        <div className="mb-3 rounded-lg border border-slate-300 bg-slate-100 px-4 py-2 text-xs font-medium text-slate-700">
+          This audit is <strong>FINALIZED</strong>. Scoped risks, indents, checklists, and sign-offs are locked read-only.
+        </div>
+      )}
 
       {carried.length > 0 && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
@@ -305,16 +382,16 @@ export default function AuditsWorkspacePage() {
 
       {selectedId && (
         <form onSubmit={addInlineRisk} className="mb-4 grid gap-2 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-8">
-          <input required value={riskTitle} onChange={(e) => setRiskTitle(e.target.value)} placeholder="+ Inline RSK Title (promotes to Master)" className="h-9 rounded-lg border border-slate-300 px-3 text-xs sm:col-span-2" />
+          <input disabled={isFinalized} required value={riskTitle} onChange={(e) => setRiskTitle(e.target.value)} placeholder="+ Inline RSK Title (promotes to Master)" className="h-9 rounded-lg border border-slate-300 px-3 text-xs disabled:bg-slate-50 sm:col-span-2" />
           {[ [p1, setP1, "Fin"], [p2, setP2, "Reg"], [p3, setP3, "Ops"], [p4, setP4, "Rep"], [p5, setP5, "Cust"], [freq, setFreq, "Freq"] ].map(([v, s, lbl]) => (
             <label key={lbl as string} className="flex items-center gap-1 text-[10px] font-semibold uppercase text-slate-500">
               {lbl as string}
-              <select value={v as number} onChange={(e) => (s as (n: number) => void)(Number(e.target.value))} className="h-9 w-full rounded-lg border border-slate-300 bg-white px-1.5 text-xs text-slate-900">
+              <select disabled={isFinalized} value={v as number} onChange={(e) => (s as (n: number) => void)(Number(e.target.value))} className="h-9 w-full rounded-lg border border-slate-300 bg-white px-1.5 text-xs text-slate-900 disabled:bg-slate-50">
                 <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
               </select>
             </label>
           ))}
-          <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-3 text-xs font-semibold text-white sm:col-span-8">Add Scoped Risk (MAX Rule)</button>
+          <button disabled={isFinalized} type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-3 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 sm:col-span-8">Add Scoped Risk (MAX Rule)</button>
         </form>
       )}
 
@@ -322,24 +399,24 @@ export default function AuditsWorkspacePage() {
         <div className="mb-4 grid gap-4 md:grid-cols-2">
           <form onSubmit={addIndent} className="space-y-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
             <h3 className="text-xs font-semibold text-[#0F172A]">+ Raise Indent (IND)</h3>
-            <input required value={indTitle} onChange={(e) => setIndTitle(e.target.value)} placeholder="Indent title (e.g., CBS User Access Dump)" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" />
-            <input required value={indDesc} onChange={(e) => setIndDesc(e.target.value)} placeholder="Evidence requested from SPOC" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" />
+            <input disabled={isFinalized} required value={indTitle} onChange={(e) => setIndTitle(e.target.value)} placeholder="Indent title (e.g., CBS User Access Dump)" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs disabled:bg-slate-50" />
+            <input disabled={isFinalized} required value={indDesc} onChange={(e) => setIndDesc(e.target.value)} placeholder="Evidence requested from SPOC" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs disabled:bg-slate-50" />
             <div className="flex gap-2">
-              <input required type="email" value={indSpoc} onChange={(e) => setIndSpoc(e.target.value)} placeholder="spoc@yourbank.com" className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs" />
-              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">Create IND</button>
+              <input disabled={isFinalized} required type="email" value={indSpoc} onChange={(e) => setIndSpoc(e.target.value)} placeholder="spoc@yourbank.com" className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs disabled:bg-slate-50" />
+              <button disabled={isFinalized} type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:cursor-not-allowed disabled:opacity-50">Create IND</button>
             </div>
           </form>
 
           <form onSubmit={addChecklist} className="space-y-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
             <h3 className="text-xs font-semibold text-[#0F172A]">+ Add Checklist Step (CHK)</h3>
-            <input required value={chkTitle} onChange={(e) => setChkTitle(e.target.value)} placeholder="Test step description" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs" />
+            <input disabled={isFinalized} required value={chkTitle} onChange={(e) => setChkTitle(e.target.value)} placeholder="Test step description" className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs disabled:bg-slate-50" />
             <div className="flex gap-2">
-              <select value={chkType} onChange={(e) => setChkType(e.target.value as "TOD" | "TOE" | "SUBSTANTIVE")} className="h-9 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
+              <select disabled={isFinalized} value={chkType} onChange={(e) => setChkType(e.target.value as "TOD" | "TOE" | "SUBSTANTIVE")} className="h-9 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs disabled:bg-slate-50">
                 <option value="TOD">ToD — Test of Design</option>
                 <option value="TOE">ToE — Test of Effectiveness</option>
                 <option value="SUBSTANTIVE">Substantive Risk Test</option>
               </select>
-              <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">Add CHK</button>
+              <button disabled={isFinalized} type="submit" className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:cursor-not-allowed disabled:opacity-50">Add CHK</button>
             </div>
           </form>
         </div>
@@ -367,7 +444,7 @@ export default function AuditsWorkspacePage() {
                     {r.manager_signed_off ? (
                       <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">SIGNED</span>
                     ) : r.inherent_matrix_cell.startsWith("P") ? (
-                      <button type="button" onClick={() => signOff(r.id)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50">
+                      <button disabled={isFinalized} type="button" onClick={() => signOff(r.id)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
                         Manager Sign-Off
                       </button>
                     ) : (
@@ -405,15 +482,48 @@ export default function AuditsWorkspacePage() {
             {(ws?.checklists?.length ?? 0) === 0 ? (
               <p className="text-xs text-slate-500">No checklist steps added yet.</p>
             ) : (
-              <div className="space-y-1.5 text-xs">
-                {ws?.checklists?.map((chk) => (
-                  <div key={chk.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
-                    <div className="min-w-0">
-                      <span className="font-mono font-semibold text-[#0F172A]">{chk.display_id}</span> [{chk.test_type}] · {chk.step_title}
+              <div className="space-y-2 text-xs">
+                {ws?.checklists?.map((chk) => {
+                  const d = chkDrafts[chk.id] ?? {
+                    population_size: chk.population_size ?? 0,
+                    sample_size: chk.sample_size ?? 0,
+                    exceptions_count: chk.exceptions_count ?? 0,
+                    result: (["PENDING", "PASS", "FAIL", "NA"].includes(chk.result) ? chk.result : "PENDING") as ChecklistDraft["result"],
+                  };
+                  return (
+                    <div key={chk.id} className="space-y-1.5 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-semibold text-[#0F172A]">{chk.display_id}</span> [{chk.test_type}] · {chk.step_title}
+                        </div>
+                        <span className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${chk.result === "PASS" ? "bg-emerald-100 text-emerald-800" : chk.result === "FAIL" ? "bg-rose-100 text-rose-800" : "bg-slate-200 text-slate-700"}`}>{chk.result}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                        <label className="flex items-center gap-1 text-slate-600">
+                          Pop
+                          <input disabled={isFinalized} type="number" min={0} value={d.population_size} onChange={(e) => setChkDrafts((p) => ({ ...p, [chk.id]: { ...d, population_size: Math.max(0, Number.parseInt(e.target.value, 10) || 0) } }))} className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5" />
+                        </label>
+                        <label className="flex items-center gap-1 text-slate-600">
+                          Samp
+                          <input disabled={isFinalized} type="number" min={0} value={d.sample_size} onChange={(e) => setChkDrafts((p) => ({ ...p, [chk.id]: { ...d, sample_size: Math.max(0, Number.parseInt(e.target.value, 10) || 0) } }))} className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5" />
+                        </label>
+                        <label className="flex items-center gap-1 text-slate-600">
+                          Exc
+                          <input disabled={isFinalized} type="number" min={0} value={d.exceptions_count} onChange={(e) => setChkDrafts((p) => ({ ...p, [chk.id]: { ...d, exceptions_count: Math.max(0, Number.parseInt(e.target.value, 10) || 0) } }))} className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5" />
+                        </label>
+                        <select disabled={isFinalized} aria-label={`Checklist result for ${chk.display_id}`} value={d.result} onChange={(e) => setChkDrafts((p) => ({ ...p, [chk.id]: { ...d, result: e.target.value as ChecklistDraft["result"] } }))} className="h-7 rounded border border-slate-300 bg-white px-1.5">
+                          <option value="PENDING">PENDING</option>
+                          <option value="PASS">PASS</option>
+                          <option value="FAIL">FAIL</option>
+                          <option value="NA">NA</option>
+                        </select>
+                        <button disabled={isFinalized} type="button" onClick={() => saveChecklist(chk.id)} className="h-7 rounded bg-[#0F1E33] px-2.5 font-sans text-[10px] font-semibold text-white hover:bg-[#1E324B] disabled:cursor-not-allowed disabled:opacity-50">
+                          Save
+                        </button>
+                      </div>
                     </div>
-                    <span className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${chk.result === "PASS" ? "bg-emerald-100 text-emerald-800" : chk.result === "FAIL" ? "bg-rose-100 text-rose-800" : "bg-slate-200 text-slate-700"}`}>{chk.result}</span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
