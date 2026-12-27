@@ -13,7 +13,8 @@ RUN npm run build
 
 FROM node:20-alpine AS runner
 WORKDIR /app
-ENV NODE_ENV=production
+ENV NODE_ENV=production \
+    NODE_OPTIONS=--max-old-space-size=512
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/next.config.mjs ./next.config.mjs
@@ -22,4 +23,4 @@ COPY --from=builder /app/.next ./.next
 RUN mkdir -p /app/.next/cache && chown -R appuser:appgroup /app/.next/cache
 USER appuser
 EXPOSE 3000
-CMD ["npm", "run", "start"]
+CMD ["./node_modules/.bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]

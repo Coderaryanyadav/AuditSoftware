@@ -2,14 +2,20 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: sfb_rbia_postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-sfb_rbia}
       POSTGRES_USER: ${POSTGRES_USER:-rbia_app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_prod}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - rbia_pgdata:/var/lib/postgresql/data
+    networks:
+      - db_net
     mem_limit: 1024m
     cpus: 1.0
     healthcheck:
@@ -22,9 +28,14 @@ services:
     image: axllent/mailpit:latest
     container_name: sfb_rbia_mailpit
     profiles: ["dev"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:1025:1025"
       - "127.0.0.1:8025:8025"
+    networks:
+      - app_net
     mem_limit: 256m
     cpus: 0.5
 
@@ -33,6 +44,9 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: sfb_rbia_backend
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - .env
     environment:
@@ -42,9 +56,17 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - rbia_uploads:/app/uploads
+    networks:
+      - app_net
+      - db_net
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     mem_limit: 768m
     cpus: 1.0
     command: >
@@ -57,14 +79,27 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     container_name: sfb_rbia_frontend
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     environment:
       NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
       - "3000:3000"
+    networks:
+      - app_net
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     mem_limit: 768m
     cpus: 1.0
+
+networks:
+  app_net:
+    driver: bridge
+  db_net:
+    driver: bridge
+    internal: true
 
 volumes:
   rbia_pgdata:

@@ -99,8 +99,10 @@ export default function UsersAdminPage() {
       const a = document.createElement("a");
       a.href = url;
       a.download = "pramaan_full_bank_export.zip";
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       setMsg("Full bank export ZIP downloaded and logged in WORM audit trail.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Full bank export failed.");

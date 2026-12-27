@@ -249,7 +249,16 @@ export default function FindingsPage() {
               </div>
 
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                <div>Owner: <span className="font-mono text-slate-700">{o.observation_owner_email}</span> · Child ACTs: <span className="font-mono font-semibold text-slate-700">{o.actions.length}</span></div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>Owner: <span className="font-mono text-slate-700">{o.observation_owner_email}</span></span>
+                  <span>· Child ACTs: <span className="font-mono font-semibold text-slate-700">{o.actions.length}</span></span>
+                  <span>· Due: <span className="font-mono text-slate-700">{o.due_date ?? "—"}</span></span>
+                  {o.extension_count >= 2 && (
+                    <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                      EXT {o.extension_count}× Watchlist
+                    </span>
+                  )}
+                </div>
                 <button type="button" onClick={() => setActObsId(actObsId === o.id ? null : o.id)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50">+ Add ACT</button>
               </div>
               {actObsId === o.id && (
