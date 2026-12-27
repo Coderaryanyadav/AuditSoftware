@@ -74,10 +74,10 @@ async def smart_search(
         ("CHK", AuditChecklist, AuditChecklist.step_title),
         ("STD", StandardClause, StandardClause.clause_title),
         ("ING", RegulatoryIngestion, RegulatoryIngestion.framework_name),
-        ("RCA", ObservationRca, ObservationRca.root_cause_summary),
+        ("RCA", ObservationRca, ObservationRca.why_summary),
         ("USR", User, User.email),
-        ("KNF", KickoffNomination, KickoffNomination.spoc_email),
-        ("BLK", BlockerShift, BlockerShift.blocker_reason),
+        ("KNF", KickoffNomination, KickoffNomination.dept_head_email),
+        ("BLK", BlockerShift, BlockerShift.reason),
         ("KRA", KraScorecard, KraScorecard.owner_email),
         ("LOG", AuditLog, AuditLog.actor_email),
     ]

@@ -310,7 +310,7 @@ async def resolve_review_note(
 ):
     cur = (
         await session.execute(
-            text("SELECT id, status, display_id, raised_by_email FROM workpaper_review_notes WHERE id = :id FOR UPDATE"),
+            text("SELECT id, status, target_id, author_email FROM workpaper_review_notes WHERE id = :id FOR UPDATE"),
             {"id": note_id},
         )
     ).mappings().first()
@@ -318,7 +318,7 @@ async def resolve_review_note(
         raise HTTPException(status_code=404, detail="Review note not found.")
     if cur["status"] == "RESOLVED":
         raise HTTPException(status_code=409, detail="Review note is already RESOLVED.")
-    if principal.role not in ("Audit_Manager", "HIA_CAE") and principal.email.lower() != (cur["raised_by_email"] or "").lower():
+    if principal.role not in ("Audit_Manager", "HIA_CAE") and principal.email.lower() != (cur["author_email"] or "").lower():
         raise HTTPException(status_code=403, detail="Only the note author, Audit_Manager, or HIA_CAE may resolve this review note.")
     await session.execute(
         text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id"),
@@ -330,8 +330,8 @@ async def resolve_review_note(
         actor_role=principal.role,
         module_name="RVN",
         action_type="APPROVE",
-        record_id=cur["display_id"],
-        new_value_json={"status": "RESOLVED"},
+        record_id=cur["target_id"],
+        new_value_json={"note_id": cur["id"], "status": "RESOLVED"},
     )
     await session.commit()
     return {"ok": True, "status": "RESOLVED"}

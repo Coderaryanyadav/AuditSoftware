@@ -127,8 +127,8 @@ async def create_control(payload: ControlIn, request: Request, principal: Princi
     auto = payload.automation_level.strip().upper()
     if ctype not in {"PREVENTIVE", "DETECTIVE", "CORRECTIVE"}:
         raise HTTPException(status_code=422, detail="control_type must be PREVENTIVE, DETECTIVE, or CORRECTIVE.")
-    if auto not in {"MANUAL", "SEMI_AUTO", "AUTOMATED"}:
-        raise HTTPException(status_code=422, detail="automation_level must be MANUAL, SEMI_AUTO, or AUTOMATED.")
+    if auto not in {"MANUAL", "SEMI_AUTOMATED", "AUTOMATED"}:
+        raise HTTPException(status_code=422, detail="automation_level must be MANUAL, SEMI_AUTOMATED, or AUTOMATED.")
     if payload.risk_id is not None and not (await session.execute(select(MasterRisk.id).where(MasterRisk.id == payload.risk_id))).scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Master risk not found.")
     did = await generate_display_id(session, "CTR", year=utc_now().year)
