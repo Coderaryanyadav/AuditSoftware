@@ -279,6 +279,11 @@ async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Princ
     obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot add action plan to a VERIFIED_CLOSED observation.")
+    aud = (await session.execute(select(Audit).where(Audit.id == obs.audit_id))).scalar_one_or_none()
+    if aud and aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot add action plan on a FINALIZED audit.")
     did = await generate_display_id(session, "ACT", year=utc_now().year)
     act = ActionPlan(
         display_id=did,
@@ -293,6 +298,16 @@ async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Princ
     await session.flush()
     all_acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
     obs.due_date = calculate_parent_due_date([{"status": a.status, "target_date": a.target_date} for a in all_acts])
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="CREATE",
+        record_id=did,
+        audit_id_context=aud.display_id if aud else None,
+        new_value_json={"observation_display_id": obs.display_id, "target_date": payload.target_date.isoformat()},
+    )
     await session.commit()
     return {"id": act.id, "display_id": did, "parent_due_date": obs.due_date.isoformat() if obs.due_date else None}
 
