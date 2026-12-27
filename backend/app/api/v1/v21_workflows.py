@@ -81,6 +81,18 @@ async def create_kickoff_nomination(
     aud = (await session.execute(select(Audit).where(Audit.id == payload.audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot create kickoff nomination for a FINALIZED audit.")
+    dup_knf = (
+        await session.execute(
+            select(KickoffNomination.id).where(
+                KickoffNomination.audit_id == aud.id,
+                KickoffNomination.status == "PENDING_NOMINATION",
+            )
+        )
+    ).scalar_one_or_none()
+    if dup_knf:
+        raise HTTPException(status_code=409, detail="A PENDING kickoff nomination already exists for this audit.")
     now = utc_now()
     sla_due = now + timedelta(hours=72)
     knf_id = await generate_display_id(session, "KNF")

@@ -367,8 +367,15 @@ async def add_timesheet(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    if payload.man_days <= Decimal("0") or payload.man_days > Decimal("2"):
-        raise HTTPException(status_code=422, detail="man_days must be between 0.01 and 2.00.")
+    if not payload.man_days.is_finite() or payload.man_days <= Decimal("0") or payload.man_days > Decimal("2"):
+        raise HTTPException(status_code=422, detail="man_days must be a finite decimal between 0.01 and 2.00.")
+    aud = (
+        await session.execute(text("SELECT id, display_id, status FROM audits WHERE id = :aid"), {"aid": audit_id})
+    ).mappings().first()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud["status"] == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot log timesheets against a FINALIZED audit.")
     await session.execute(
         text("INSERT INTO audit_timesheets (audit_id, auditor_email, work_date, man_days, notes) VALUES (:aid, :email, :wd, :md, :notes)"),
         {"aid": audit_id, "email": principal.email, "wd": payload.work_date, "md": payload.man_days, "notes": payload.notes},
@@ -379,6 +386,16 @@ async def add_timesheet(
             {"aid": audit_id},
         )
     ).scalar_one()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AUD",
+        action_type="UPDATE",
+        record_id=aud["display_id"],
+        audit_id_context=aud["display_id"],
+        new_value_json={"timesheet_man_days": str(payload.man_days), "actual_man_days": str(total)},
+    )
     await session.commit()
     return {"ok": True, "actual_man_days": str(total)}
 

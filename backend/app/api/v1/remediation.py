@@ -248,9 +248,11 @@ async def decide_observation_ownership(
     principal: Principal = Depends(get_current_principal),
     session: AsyncSession = Depends(get_db),
 ):
-    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id).with_for_update())).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Observation is already VERIFIED_CLOSED.")
     if principal.session_tier != "AUDITEE_SCOPED" or principal.scoped_target_record_id != obs.display_id:
         raise HTTPException(status_code=403, detail="Forbidden: only the scoped Auditee may accept or deny observation ownership.")
     dec = payload.decision.strip().upper()
@@ -258,7 +260,7 @@ async def decide_observation_ownership(
         raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
     if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
         raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
-    if obs.ownership_status in ("ACCEPTED", "DENIED"):
+    if obs.ownership_status != "PENDING":
         raise HTTPException(status_code=409, detail=f"Ownership already decided as {obs.ownership_status}.")
     obs.ownership_status = dec
     await write_audit_log(
@@ -462,10 +464,11 @@ async def finalize_audit(audit_id: int, request: Request, principal: Principal =
         partial = [c.display_id for c in chk_rows if c.result != "NA" and (c.population_size == 0 or c.sample_size < c.population_size)]
         if partial:
             raise HTTPException(status_code=422, detail=f"100% testing is mandatory. Incomplete: {', '.join(partial)}")
-    fail_rate = Decimal("0.00")
-    if chk_rows:
-        fails = sum(1 for c in chk_rows if c.result == "FAIL")
-        fail_rate = (Decimal(fails) / Decimal(len(chk_rows))) * Decimal("100.00")
+    applicable = [c for c in chk_rows if c.result != "NA"]
+    if not applicable:
+        raise HTTPException(status_code=422, detail="Cannot finalize an audit with zero applicable (non-NA) checklists.")
+    fails = sum(1 for c in applicable if c.result == "FAIL")
+    fail_rate = (Decimal(fails) / Decimal(len(applicable))) * Decimal("100.00")
 
     rating = compute_100_point_audit_rating(
         high_obs_count=sum(1 for o in obs_rows if o.severity == "H"),
