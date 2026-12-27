@@ -374,6 +374,36 @@ async def lock_official_layout(
     return {"ok": True}
 
 
+def _format_metric_value(val: object) -> str:
+    if isinstance(val, dict):
+        return ", ".join(f"{k}: {v}" for k, v in val.items())
+    if isinstance(val, list):
+        if not val:
+            return "None"
+        return "; ".join(_format_metric_value(item) for item in val[:8])
+    return str(val)
+
+
+async def _enforce_export_rate_limit(session: AsyncSession, actor_email: str) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import func
+
+    from app.models.foundation import AuditLog
+
+    recent = (
+        await session.execute(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.actor_email == actor_email,
+                AuditLog.action_type == "EXPORT",
+                AuditLog.timestamp_utc >= utc_now() - timedelta(minutes=5),
+            )
+        )
+    ).scalar_one()
+    if recent >= 15:
+        raise HTTPException(status_code=429, detail="Export rate limit exceeded (max 15 exports per 5 minutes).")
+
+
 @router.get("/export/pptx")
 async def export_acb_pack_pptx(
     request: Request,
@@ -382,6 +412,7 @@ async def export_acb_pack_pptx(
 ):
     from pptx import Presentation
 
+    await _enforce_export_rate_limit(session, principal.email)
     prs = Presentation()
     for tab in ("D1", "D2", "D3", "D4", "D5"):
         data = await governance_metrics(tab, None, principal, session)
@@ -393,7 +424,7 @@ async def export_acb_pack_pptx(
             if k == "tab":
                 continue
             p = tf.add_paragraph()
-            p.text = f"{k}: {v}"
+            p.text = f"{k.replace('_', ' ').title()}: {_format_metric_value(v)}"
     buf = BytesIO()
     prs.save(buf)
     buf.seek(0)
@@ -423,6 +454,8 @@ async def export_acb_pack_pdf(
 ):
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.pdfgen import canvas
+
+    await _enforce_export_rate_limit(session, principal.email)
 
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=landscape(A4))

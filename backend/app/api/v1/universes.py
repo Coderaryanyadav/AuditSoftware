@@ -184,8 +184,27 @@ async def list_crosswalk(
     if framework:
         stmt = stmt.where(StandardClause.framework_name == framework)
     clauses = (await session.execute(stmt)).scalars().all()
-    mappings = (await session.execute(select(ControlStandardMapping))).scalars().all()
-    controls = {c.id: c for c in (await session.execute(select(MasterControl))).scalars().all()}
+    clause_ids = [c.id for c in clauses]
+    mappings = (
+        (
+            await session.execute(
+                select(ControlStandardMapping).where(ControlStandardMapping.standard_clause_id.in_(clause_ids))
+            )
+        ).scalars().all()
+        if clause_ids
+        else []
+    )
+    control_ids = list({m.control_id for m in mappings})
+    controls = (
+        {
+            c.id: c
+            for c in (
+                await session.execute(select(MasterControl).where(MasterControl.id.in_(control_ids)))
+            ).scalars().all()
+        }
+        if control_ids
+        else {}
+    )
     map_by_clause: dict[int, list[dict]] = {}
     for m in mappings:
         ctr = controls.get(m.control_id)
@@ -193,7 +212,9 @@ async def list_crosswalk(
             map_by_clause.setdefault(m.standard_clause_id, []).append(
                 {"mapping_id": m.display_id, "control_display_id": ctr.display_id, "control_title": ctr.control_title}
             )
-    frameworks = sorted({c.framework_name for c in (await session.execute(select(StandardClause))).scalars().all()})
+    frameworks = sorted(
+        (await session.execute(select(StandardClause.framework_name).distinct())).scalars().all()
+    )
     return {
         "frameworks": frameworks,
         "clauses": [
@@ -337,6 +358,48 @@ async def upload_circular(
         uploaded_by_email=principal.email,
     )
     session.add(ing)
+    await session.flush()
+
+    # Extract text clauses from DOCX/PDF (bounded) and stage them into ingestion_staging_items.
+    import io
+    import re
+
+    extracted_lines: list[str] = []
+    try:
+        if meta["extension"] == ".docx":
+            from docx import Document
+
+            doc = Document(io.BytesIO(raw))
+            extracted_lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        elif meta["extension"] == ".pdf":
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw))
+            for page in reader.pages[:25]:
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    extracted_lines.extend(line.strip() for line in txt.splitlines() if line.strip())
+    except Exception:
+        extracted_lines = []
+
+    staged_count = 0
+    for idx, line in enumerate(extracted_lines[:30], start=1):
+        if len(line) < 12:
+            continue
+        m = re.match(r"^(?:Clause|Para|Paragraph|Section)\s+([0-9A-Za-z.()\-]+)[:\s]+(.+)$", line, flags=re.IGNORECASE)
+        clause_no = m.group(1)[:60] if m else f"C-{idx}"
+        req_text = (m.group(2) if m else line)[:2000]
+        session.add(
+            IngestionStagingItem(
+                ingestion_id=ing.id,
+                clause_number=clause_no,
+                requirement_text=req_text,
+                draft_crcic_json={"clause_title": f"{framework_name.strip()} {clause_no}", "source": "EXTRACTED"},
+                status="AI_DRAFT",
+            )
+        )
+        staged_count += 1
+
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -344,10 +407,16 @@ async def upload_circular(
         module_name="ING",
         action_type="CREATE",
         record_id=did,
-        new_value_json={"filename": ing.source_filename, "sha256": meta["sha256"]},
+        new_value_json={"filename": ing.source_filename, "sha256": meta["sha256"], "staged_clauses": staged_count},
     )
     await session.commit()
-    return {"id": ing.id, "display_id": did, "sha256": meta["sha256"], "safe_filename": meta["safe_filename"]}
+    return {
+        "id": ing.id,
+        "display_id": did,
+        "sha256": meta["sha256"],
+        "safe_filename": meta["safe_filename"],
+        "staged_clauses": staged_count,
+    }
 
 
 @router.post("/ingestions/staging/{item_id}/commit")

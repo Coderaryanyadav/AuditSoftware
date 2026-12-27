@@ -36,6 +36,9 @@ _DECIMAL_COLUMNS = frozenset({
     "deduct_repeat_obs",
     "deduct_chk_fail_per_pct",
     "high_obs_anti_dilution_cap",
+    "kra_green_min",
+    "kra_amber_min",
+    "kra_orange_min",
 })
 
 _CACHE_TTL_SECONDS = 15.0

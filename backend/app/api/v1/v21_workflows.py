@@ -58,12 +58,18 @@ class KraComputeIn(BaseModel):
     cosmetic_closure_deduction: Decimal = Decimal("0.00")
 
 
-def _kra_band(score: Decimal) -> tuple[str, str, Decimal]:
-    if score >= Decimal("90.00"):
+def _kra_band(
+    score: Decimal,
+    *,
+    green_min: Decimal = Decimal("90.00"),
+    amber_min: Decimal = Decimal("75.00"),
+    orange_min: Decimal = Decimal("60.00"),
+) -> tuple[str, str, Decimal]:
+    if score >= green_min:
         return "GREEN_ON_TRACK", "NONE", Decimal("0.00")
-    if score >= Decimal("75.00"):
+    if score >= amber_min:
         return "AMBER_WATCH", "MEETS_MAX", Decimal("5.00")
-    if score >= Decimal("60.00"):
+    if score >= orange_min:
         return "ORANGE_CONSEQUENCE", "PARTIAL_CAP", Decimal("15.00")
     return "RED_ESCALATION", "NEEDS_IMPROVEMENT", Decimal("25.00")
 
@@ -351,7 +357,12 @@ async def compute_kra_scorecard(
         + payload.cosmetic_closure_deduction
     )
     final_score = max(Decimal("0.00"), (base - total_deduct).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-    band, cap, bonus_pct = _kra_band(final_score)
+    from app.core.policy import policy_decimal
+
+    green_min = await policy_decimal(session, "kra_green_min", Decimal("90.00"))
+    amber_min = await policy_decimal(session, "kra_amber_min", Decimal("75.00"))
+    orange_min = await policy_decimal(session, "kra_orange_min", Decimal("60.00"))
+    band, cap, bonus_pct = _kra_band(final_score, green_min=green_min, amber_min=amber_min, orange_min=orange_min)
     kra_id = await generate_display_id(session, "KRA")
     row = KraScorecard(
         display_id=kra_id,

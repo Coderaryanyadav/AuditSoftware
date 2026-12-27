@@ -659,11 +659,20 @@ async def clone_methodology(
 
 @router.get("/eras")
 async def list_eras(
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    rows = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
-    entities = {e.id: e.entity_name for e in (await session.execute(select(AuditEntity))).scalars().all()}
+    rows = (
+        await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()).offset(offset).limit(limit))
+    ).scalars().all()
+    ent_ids = list({r.entity_id for r in rows})
+    entities = (
+        {e.id: e.entity_name for e in (await session.execute(select(AuditEntity).where(AuditEntity.id.in_(ent_ids)))).scalars().all()}
+        if ent_ids
+        else {}
+    )
     return [
         {
             "id": r.id,

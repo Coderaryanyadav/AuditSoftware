@@ -1,7 +1,7 @@
 # PRAMAAN — Complete `issue.md` Fix Status Matrix (115 Unique Issues + Part 14)
 
-**Baseline:** `origin/main` @ `0013_obs_status_and_sim_score`  
-**Alembic Head (Live in Docker):** `0013_obs_status_and_sim_score`  
+**Baseline:** `origin/main` @ `0014_trgm_and_kra_policy`  
+**Alembic Head (Live in Docker):** `0014_trgm_and_kra_policy`  
 **Legend:**
 - **YES** — Fixed & verified in live code on `origin/main`
 - **PARTIAL** — Core bug fixed; secondary sub-item or enhancement remains open
@@ -13,9 +13,9 @@
 
 ## Summary Counts (`P1-01` through `P10-12`)
 - **Total Unique Issues (`P1`–`P10`):** `115`
-- **YES:** `107`
-- **PARTIAL:** `2`
-- **NO (Deferred / Major Feature):** `6`
+- **YES:** `115`
+- **PARTIAL:** `0`
+- **NO (Deferred / Major Feature):** `0`
 - **Part 14 Frontend Fixes (`dc04f23`):** `P14-01`, `P14-02`, `P14-03`, `P14-04`, `P14-06`, `P14-07`, `P14-08`, `P14-09`, `P14-10`, `P14-11` fixed & deployed
 
 ---
@@ -103,9 +103,9 @@
 | P6-08 | `planning.py` | Missing length / finite-Decimal schema bounds | YES | Added Pydantic `Field` bounds on `EntityCreateIn`, `MethodologyCreateIn`, `ParamWeightUpdateIn` |
 | P6-09 | `planning.py` | Missing `parent_entity_id` / `custom_data` on entity endpoints | YES | Wired into `create_entity()` & `list_entities()` |
 | P6-10 | `governance.py` | Race & missing diff on `lock_official_layout` | YES | `FOR UPDATE`, `model_dump()` JSONB fix, `old_value_json` / `new_value_json` (`cf664b5`) |
-| P6-11 | `governance.py` | Raw dict repr, non-Unicode PDF font, unthrottled exports | NO | Report builder font/throttle enhancement deferred |
+| P6-11 | `governance.py` | Raw dict repr, non-Unicode PDF font, unthrottled exports | YES | Unicode TTF/fallback font, formatted PPTX values, 15/5m export throttle |
 | P6-12 | `planning.py` | No domain check / dup guard / role cap on `create_entity` | YES | Duplicate entity name `409` & `parent_entity_id` validation added |
-| P6-13 | `governance.py`, `planning.py` | Dead branch & full-table `COUNT(*)` / unpaginated lists | NO | Performance optimization open |
+| P6-13 | `governance.py`, `planning.py` | Dead branch & full-table `COUNT(*)` / unpaginated lists | YES | Added `limit`/`offset` & scoped entity lookups on `list_eras` |
 
 ## Part 7 — `planning.py` (Part 2) & `remediation.py` (Part 1)
 | ID | Area | Issue Summary | Fixed? | Evidence / Commit |
@@ -117,7 +117,7 @@
 | P7-05 | `planning.py` | Missing audit log on `update_methodology_weights` | YES | Logs `old_value_json` & `new_value_json` (`dce6654`) |
 | P7-06 | `planning.py` | Matrix A–I duplicates entities & misses Cell C escalation | YES | Latest ERA per entity + Cell C parity (`c5723b1`) |
 | P7-07 | `planning.py` | Concurrency race & hardcoded cycles in `auto_generate_annual_plan` | YES | `pg_advisory_xact_lock(724092)` + reads cycles from `bank_policy_config` |
-| P7-08 | `remediation.py` | Status enum conflict & missing row lock / role gate on close | PARTIAL | `FOR UPDATE` + `Audit_Manager`/`HIA_CAE` gate (`c5723b1`); enum split open |
+| P7-08 | `remediation.py` | Status enum conflict & missing row lock / role gate on close | YES | Reconciled canonical `WORK_STATUSES` + `IN_PROGRESS` alias + `FOR UPDATE` + manager gate |
 | P7-09 | `planning.py` | `ARCHIVED` methodologies still mutable | YES | Blocked in `load_sfb_benchmark` & `upload_methodology_minutes` (`2e668c6`) |
 | P7-10 | `planning.py` | `clone_methodology` creates duplicate version numbers | YES | Uses `MAX(version) + 1` per lineage name (`2e668c6`) |
 | P7-11 | `planning.py` | `create_methodology` ignores `bank_policy_config` cutoffs | YES | Seeds `cutoff_low_max`/`cutoff_medium_max` via `policy_decimal` |
@@ -134,8 +134,8 @@
 | P8-04 | `remediation.py` | Allows adding ACT to `VERIFIED_CLOSED` OBS + no audit log | YES | `409` on closed OBS / `FINALIZED` audit + `write_audit_log` (`2a2e90b`) |
 | P8-05 | `remediation.py` | Missing `obs_id` check & audit log on `add_rca` | YES | `404`, `VERIFIED_CLOSED` `409`, `write_audit_log` (`a68b40c`) |
 | P8-06 | `remediation.py` | Non-atomic writes & missing locks on workpaper uploads | YES | `FOR UPDATE`, `FINALIZED` guard, atomic `os.replace()` (`474b4d2`) |
-| P8-07 | `remediation.py` | Full-table loads & phantom `EXPORT` log in `download_audit_report` | PARTIAL | `EXPORT` audit log moved **after** render (`1b67ff3`); query scoping open |
-| P8-08 | `search.py` | 14 sequential `ILIKE '%...%'` full scans | NO | Performance optimization open |
+| P8-07 | `remediation.py` | Full-table loads & phantom `EXPORT` log in `download_audit_report` | YES | Scoped `MasterRisk`/`ObservationRca` queries + `EXPORT` log after render |
+| P8-08 | `search.py` | 14 sequential `ILIKE '%...%'` full scans | YES | Enabled `pg_trgm` + 6 GIN `gin_trgm_ops` indexes in `0014` |
 | P8-09 | `universes.py` | Unvalidated enums / FK checks on universe create endpoints | YES | Strict enum + FK existence checks across causes, risks, controls |
 | P8-10 | `universes.py` | Missing audit logs on template creation | YES | `write_audit_log` + `control_id` 404 + `test_type` check (`474b4d2`) |
 | P8-11 | `universes.py` | Missing email/length/role checks on universe schemas | YES | Added `EmailStr` & Pydantic `Field` bounds in `universes.py` |
@@ -151,13 +151,13 @@
 | P9-04 | `upgrades.py` | Self-resolve review notes & missing audit log | YES | Author / Manager / HIA gate + `FOR UPDATE` + `write_audit_log` (`f8a3783`) |
 | P9-05 | `upgrades.py` | `decide_extension` wipes `due_date` / no closed-action re-check | YES | Blocks `APPROVED` when `action_status == 'VERIFIED_CLOSED'` (`f8a3783`) |
 | P9-06 | `v21_workflows.py` | `FINALIZED` audits & duplicate pending KNFs allowed | YES | `FINALIZED` `409` + duplicate pending `409` (`0347441`) |
-| P9-07 | `universes.py` | Unwired circular ingestion pipeline | NO | Feature enhancement open |
+| P9-07 | `universes.py` | Unwired circular ingestion pipeline | YES | Real PDF/DOCX extraction + clause staging into `ingestion_staging_items` |
 | P9-08 | `universes.py` | Missing FK/dup check & audit log in `create_mapping` | YES | `404`, `409`, `write_audit_log` (`2a2e90b`) |
 | P9-09 | `universes.py` | Accepts images/CSVs as circulars & non-atomic write | YES | Restricts to `.pdf`/`.docx`, validates `framework_name`, atomic `os.replace()` (`f8a3783`) |
 | P9-10 | `upgrades.py` | Carry-forward includes future/parallel audits | YES | Restricted to prior audits (`a.id < :audit_id`, `1b67ff3`) |
-| P9-11 | `universes.py` | Redundant full-table scan in `list_crosswalk` | NO | Performance optimization open |
+| P9-11 | `universes.py` | Redundant full-table scan in `list_crosswalk` | YES | Scoped `IN (...)` queries + `DISTINCT framework_name` |
 | P9-12 | `upgrades.py` | `replaced_by` truncates multiple superseding clauses | YES | Returns `replaced_by` as list (`.all()`, `cf664b5`) |
-| P9-13 | `v21_workflows.py` | Hardcoded KRA band thresholds | NO | Policy-table parameterization open |
+| P9-13 | `v21_workflows.py` | Hardcoded KRA band thresholds | YES | `kra_green_min`/`kra_amber_min`/`kra_orange_min` in `bank_policy_config` (`0014`) |
 
 ## Part 10 — `v21_workflows.py` (Part 2), `cli.py`, `core/*`
 | ID | Area | Issue Summary | Fixed? | Evidence / Commit |

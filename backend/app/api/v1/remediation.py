@@ -33,7 +33,17 @@ from app.models.rbia import ActionPlan, AnnualAuditPlan, Audit, AuditEntity, Aud
 
 router = APIRouter(tags=["remediation"])
 
-WORK_STATUSES = frozenset({"OPEN", "IN_PROGRESS", "IN_REMEDIATION", "PENDING_VERIFICATION", "VERIFIED_CLOSED"})
+WORK_STATUSES = frozenset({"OPEN", "IN_REMEDIATION", "PENDING_VERIFICATION", "VERIFIED_CLOSED"})
+
+
+def _normalize_status(raw: str) -> str:
+    """Normalize legacy IN_PROGRESS alias onto the canonical RBIA status enum."""
+    cleaned = raw.strip().upper()
+    if cleaned == "IN_PROGRESS":
+        return "IN_REMEDIATION"
+    if cleaned not in WORK_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(WORK_STATUSES)}.")
+    return cleaned
 
 
 class ObservationCreateIn(BaseModel):
@@ -191,9 +201,7 @@ async def update_observation_status(obs_id: int, status_value: str, principal: P
     obs = (await session.execute(select(Observation).where(Observation.id == obs_id).with_for_update())).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
-    target = status_value.strip().upper()
-    if target not in WORK_STATUSES:
-        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(WORK_STATUSES)}.")
+    target = _normalize_status(status_value)
     if obs.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Observation is already VERIFIED_CLOSED.")
     if target == "VERIFIED_CLOSED":
@@ -535,12 +543,19 @@ async def download_audit_report(audit_id: int, fmt: str, request: Request, princ
         raise HTTPException(status_code=404, detail="Audit not found.")
     ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
     obs_rows = (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all()
+    obs_ids = [o.id for o in obs_rows]
     scope_risks = {sr.id: sr for sr in (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id))).scalars().all()}
-    master_risks = {mr.display_id: mr for mr in (await session.execute(select(MasterRisk))).scalars().all()}
+    risk_dids = [sr.risk_display_id for sr in scope_risks.values() if sr.risk_display_id]
+    master_risks = (
+        {mr.display_id: mr for mr in (await session.execute(select(MasterRisk).where(MasterRisk.display_id.in_(risk_dids)))).scalars().all()}
+        if risk_dids
+        else {}
+    )
     rcas_by_obs: dict[int, list[str]] = {}
-    for r in (await session.execute(select(ObservationRca))).scalars().all():
-        tag = f" [{r.promoted_cause_display_id}]" if r.promoted_cause_display_id else ""
-        rcas_by_obs.setdefault(r.observation_id, []).append(f"{r.category}: {r.why_summary}{tag}")
+    if obs_ids:
+        for r in (await session.execute(select(ObservationRca).where(ObservationRca.observation_id.in_(obs_ids)))).scalars().all():
+            tag = f" [{r.promoted_cause_display_id}]" if r.promoted_cause_display_id else ""
+            rcas_by_obs.setdefault(r.observation_id, []).append(f"{r.category}: {r.why_summary}{tag}")
     obs_payload = []
     for o in obs_rows:
         sr = scope_risks.get(o.scope_risk_id) if o.scope_risk_id else None
