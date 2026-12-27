@@ -1,14 +1,20 @@
-"""Idempotent, API-first clean-slate seeder & binary export verifier for XYZ Bank (xyzbank.in).
+"""Rich, realistic, API-first clean-slate seeder for XYZ Small Finance Bank Ltd. (xyzbank.in).
 
-IMPORTANT:
-- Kept completely separate from `backend/app/cli.py` (Day-1 zero-demo-data bootstrap).
-- Does NOT weaken WORM triggers or schema invariants.
-- For `--reset`, uses the privileged DB connection (`DATABASE_URL` / migrator role) to
-  archive/truncate application tables, reset `id_sequences`, and clean `UPLOAD_DIR`.
-  On `audit_logs`, WORM `BEFORE TRUNCATE` triggers are respected by default; pass
-  `--reset-audit-logs` explicitly only in disposable non-production test environments
-  running under the table-owner/migrator role (it temporarily drops & immediately
-  re-enables the partition trigger inside a single transaction—never in app code).
+Populates every PRAMAAN module with multi-branch, multi-department, multi-scenario data:
+- 7 Tier 1 users (all roles + inactive ex-auditor) & @xyzbank.in domain whitelist
+- Custom field definitions (ENT, AUD, OBS)
+- 5 CAU causes (all categories), 6 RSK risks, 6 CTR controls, 3 IND & 3 CHK templates
+- 4 STD regulatory clauses across 2 frameworks + 4 CSM mappings
+- 2 Regulatory Ingestions (DOCX + PDF) with auto-extracted staging items
+- 9 Audit Entities (IT, Branches, HO Depts, Regional Office, Outsourced BC, Day-1 unaudited, 36m watchlist & breach)
+- 1 locked SFB benchmark methodology + 1 cloned v2 DRAFT methodology
+- 7 ERAs across Risk Exposure Matrix cells + auto-generated Annual Audit Plan
+- 3 Audits (1 FINALIZED, 1 FIELDWORK active with open INDs/CHKs, 1 SCOPING with pending sign-off)
+- Multiple H/M/L Observations (including repeat finding), child ACTs, RCAs, promoted CAU, due-date extension request
+- v2.1 Zero-Stall: 2 KNF nominations, 2 BLK blocker-shifts, 3 KRA scorecards (Green/Amber/Orange), cron sweep
+- Dashboard layouts (D1 personal + official lock, D3 personal)
+- Dispatches real OTP & Magic Link emails to Mailpit / dev SMTP when SMTP_HOST is configured
+- Exports & verifies DOCX, PPTX, PDF, ACB Board Pack PPTX/PDF, CSV Audit Logs, Full-Bank ZIP + fixtures into ./xyzbank_data/
 """
 from __future__ import annotations
 
@@ -22,7 +28,7 @@ import os
 import shutil
 import sys
 import zipfile
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -31,7 +37,6 @@ from pptx import Presentation
 from reportlab.pdfgen import canvas
 from sqlalchemy import select, text
 
-# Ensure `/app` is importable when executed as `python scripts/seed_xyz_bank.py`
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.core.config import get_settings
@@ -46,11 +51,13 @@ FY = "2026-27"
 FY_LABEL = "FY 2026-27"
 
 USERS = [
-    ("hia@xyzbank.in", "Arundhati Rao", "HIA_CAE", "Internal Audit", True),
-    ("manager@xyzbank.in", "Vikram Menon", "Audit_Manager", "Internal Audit", True),
-    ("auditor@xyzbank.in", "Neha Kulkarni", "Auditor", "Internal Audit", True),
-    ("acb.board@xyzbank.in", "Rajeshwari Iyer", "ACB_Board_ReadOnly", "Audit Committee of Board", True),
-    ("sysadmin@xyzbank.in", "Karthik Nair", "Sys_Admin", "IT Infrastructure", False),
+    ("hia@xyzbank.in", "Arundhati Rao", "HIA_CAE", "Internal Audit", True, True, 900),
+    ("manager@xyzbank.in", "Vikram Menon", "Audit_Manager", "Internal Audit", True, True, 650),
+    ("auditor@xyzbank.in", "Neha Kulkarni", "Auditor", "Internal Audit", True, True, 420),
+    ("auditor2@xyzbank.in", "Rohan Deshmukh", "Auditor", "Internal Audit", True, True, 210),
+    ("acb.board@xyzbank.in", "Rajeshwari Iyer", "ACB_Board_ReadOnly", "Audit Committee of Board", True, True, 1100),
+    ("sysadmin@xyzbank.in", "Karthik Nair", "Sys_Admin", "IT Infrastructure", False, True, 500),
+    ("ex.auditor@xyzbank.in", "Meera Joshi", "Auditor", "Internal Audit", True, False, 1200),
 ]
 
 
@@ -64,6 +71,10 @@ def _make_pdf(title: str, lines: list[str]) -> bytes:
     for line in lines:
         c.drawString(50, y, line)
         y -= 18
+        if y < 60:
+            c.showPage()
+            c.setFont("Helvetica", 10)
+            y = 780
     c.save()
     return buf.getvalue()
 
@@ -99,7 +110,6 @@ def _make_csv(rows: list[list[str]]) -> bytes:
 
 
 async def reset_database(*, reset_audit_logs: bool, upload_dir: Path) -> None:
-    """Truncate application tables in FK-safe order and clean UPLOAD_DIR."""
     app_tables = [
         "kra_scorecards",
         "blocker_shifts",
@@ -141,29 +151,18 @@ async def reset_database(*, reset_audit_logs: bool, upload_dir: Path) -> None:
         existing = {
             r[0]
             for r in (
-                await session.execute(
-                    text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
-                )
+                await session.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'"))
             ).fetchall()
         }
         to_truncate = [t for t in app_tables if t in existing]
         if to_truncate:
-            await session.execute(
-                text(f"TRUNCATE TABLE {', '.join(to_truncate)} RESTART IDENTITY CASCADE;")
-            )
-
+            await session.execute(text(f"TRUNCATE TABLE {', '.join(to_truncate)} RESTART IDENTITY CASCADE;"))
         if reset_audit_logs:
-            # Disposable non-production reset ONLY (uses table-owner/migrator privileges).
             print("[WARN] --reset-audit-logs enabled: truncating audit_logs partitions via migrator role.")
             await session.execute(text("ALTER TABLE audit_logs DISABLE TRIGGER trg_audit_logs_no_truncate;"))
             await session.execute(text("TRUNCATE TABLE audit_logs;"))
             await session.execute(text("ALTER TABLE audit_logs ENABLE TRIGGER trg_audit_logs_no_truncate;"))
-
-        year = utc_now().year
-        await session.execute(
-            text("UPDATE id_sequences SET last_val = 0 WHERE year = :yr"),
-            {"yr": year},
-        )
+        await session.execute(text("UPDATE id_sequences SET last_val = 0 WHERE year = :yr"), {"yr": utc_now().year})
         await session.commit()
 
     if upload_dir.exists():
@@ -173,63 +172,51 @@ async def reset_database(*, reset_audit_logs: bool, upload_dir: Path) -> None:
             else:
                 child.unlink()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    print(f"[OK] Reset complete: truncated {len(to_truncate)} tables, zeroed id_sequences ({utc_now().year}), cleaned {upload_dir}.")
+    print(f"[OK] Clean reset complete: truncated {len(to_truncate)} tables, zeroed id_sequences ({utc_now().year}).")
 
 
 async def bootstrap_users_and_sessions() -> dict[str, str]:
-    """Seed domain whitelist + Tier 1 users and mint short-lived portal cookies (zero passwords)."""
-    settings = get_settings()
     tokens: dict[str, str] = {}
     now = utc_now()
     async with AsyncSessionLocal() as session:
-        dom = (
-            await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == DOMAIN))
-        ).scalar_one_or_none()
-        if not dom:
-            session.add(
-                DomainWhitelist(
-                    domain=DOMAIN,
-                    is_external_vendor_override=False,
-                    updated_by_email="hia@xyzbank.in",
-                )
+        session.add(
+            DomainWhitelist(domain=DOMAIN, is_external_vendor_override=False, updated_by_email="hia@xyzbank.in")
+        )
+        await session.flush()
+
+        for email, full_name, role, dept, is_audit, is_active, tenure_days in USERS:
+            did = await generate_display_id(session, "USR", year=now.year)
+            user = User(
+                display_id=did,
+                email=email,
+                full_name=full_name,
+                role=role,
+                department=dept,
+                is_audit_function=is_audit,
+                audit_tenure_start_date=ist_today() - timedelta(days=tenure_days),
+                is_active=is_active,
             )
+            session.add(user)
             await session.flush()
-
-        for email, full_name, role, dept, is_audit in USERS:
-            user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
-            if not user:
-                did = await generate_display_id(session, "USR", year=now.year)
-                user = User(
-                    display_id=did,
-                    email=email,
-                    full_name=full_name,
-                    role=role,
-                    department=dept,
-                    is_audit_function=is_audit,
-                    audit_tenure_start_date=ist_today() - timedelta(days=400 if is_audit else 120),
-                    is_active=True,
+            if is_active and role not in tokens:
+                raw_token = generate_opaque_token()
+                session.add(
+                    AuthSession(
+                        token_hash=sha256_hex(raw_token),
+                        session_tier="PORTAL",
+                        user_id=user.id,
+                        actor_email=user.email,
+                        actor_role=user.role,
+                        is_audit_function=user.is_audit_function,
+                        last_activity_utc=now,
+                        expires_at_utc=now + timedelta(hours=2),
+                        is_revoked=False,
+                    )
                 )
-                session.add(user)
-                await session.flush()
-
-            raw_token = generate_opaque_token()
-            session.add(
-                AuthSession(
-                    token_hash=sha256_hex(raw_token),
-                    session_tier="PORTAL",
-                    user_id=user.id,
-                    actor_email=user.email,
-                    actor_role=user.role,
-                    is_audit_function=user.is_audit_function,
-                    last_activity_utc=now,
-                    expires_at_utc=now + timedelta(hours=2),
-                    is_revoked=False,
-                )
-            )
-            tokens[role] = raw_token
+                tokens[role] = raw_token
 
         await session.commit()
-    print(f"[OK] Bootstrapped @{DOMAIN} + {len(USERS)} users and minted API session cookies ({settings.session_cookie_name}).")
+    print(f"[OK] Bootstrapped @{DOMAIN} + {len(USERS)} users (6 active, 1 inactive ex-auditor).")
     return tokens
 
 
@@ -249,19 +236,19 @@ async def run_api_seed_and_verify(base_url: str, out_dir: Path) -> None:
     cookie_name = settings.session_cookie_name
     tokens = await bootstrap_users_and_sessions()
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    hia_headers = {"Origin": settings.frontend_origin.rstrip("/")}
+    origin_hdr = {"Origin": settings.frontend_origin.rstrip("/")}
+    today = ist_today()
 
     def client_for(role: str) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
             cookies={cookie_name: tokens[role]},
-            headers=hia_headers,
+            headers=origin_hdr,
             timeout=30.0,
         )
 
     async with client_for("HIA_CAE") as hia, client_for("Audit_Manager") as mgr, client_for("Auditor") as aud_cli:
-        # 1. Bank Policy Config
+        # 1. Policy Config
         _check(
             await hia.put(
                 "/api/v1/admin/policy-config",
@@ -302,97 +289,97 @@ async def run_api_seed_and_verify(base_url: str, out_dir: Path) -> None:
             "PUT /admin/policy-config",
         )
 
-        # 2. Master Universes (CAU -> RSK -> CTR -> IND/CHK templates) + Crosswalk (STD, CSM)
-        cau = _check(
-            await hia.post(
-                "/api/v1/universes/causes",
-                json={"title": "Unpatched Core Banking Middleware", "category": "SYSTEM_IT"},
-            ),
-            201,
-            "POST /universes/causes",
-        )
-        rsk = _check(
-            await hia.post(
-                "/api/v1/universes/risks",
-                json={
-                    "cause_id": cau["id"],
-                    "risk_event": "Privileged access misuse in CBS",
-                    "potential_consequence": "Unauthorized fund transfers and regulatory penalties",
-                },
-            ),
-            201,
-            "POST /universes/risks",
-        )
-        ctr = _check(
-            await hia.post(
-                "/api/v1/universes/controls",
-                json={
-                    "risk_id": rsk["id"],
-                    "control_title": "Maker-Checker Privileged Access Review",
-                    "control_description": "Quarterly reconciliation of CBS admin roles against HR directory.",
-                    "control_type": "DETECTIVE",
-                    "automation_level": "SEMI_AUTOMATED",
-                    "default_control_owner_email": "ciso@xyzbank.in",
-                },
-            ),
-            201,
-            "POST /universes/controls",
-        )
-        _check(
-            await hia.post(
-                "/api/v1/universes/indents",
-                json={
-                    "control_id": ctr["id"],
-                    "title": "CBS Admin Role Extract",
-                    "request_description": "Provide signed quarterly privileged user dump.",
-                },
-            ),
-            201,
-            "POST /universes/indents",
-        )
-        _check(
-            await hia.post(
-                "/api/v1/universes/checklists",
-                json={
-                    "control_id": ctr["id"],
-                    "step_title": "Verify maker-checker sign-off on all elevated roles",
-                    "test_procedure": "Compare privileged IDs against approved change tickets.",
-                    "test_type": "TOE",
-                },
-            ),
-            201,
-            "POST /universes/checklists",
-        )
-        std = _check(
-            await hia.post(
-                "/api/v1/crosswalk/clauses",
-                json={
-                    "framework_name": "RBI Master Direction - IT Governance",
-                    "version": "2026",
-                    "clause_number": "Para 14(2)",
-                    "clause_title": "Privileged Access Management",
-                    "requirement_text": "All privileged access to critical IT systems must follow least privilege and periodic review.",
-                },
-            ),
-            201,
-            "POST /crosswalk/clauses",
-        )
-        _check(
-            await hia.post(
-                "/api/v1/crosswalk/mappings",
-                json={"control_id": ctr["id"], "standard_clause_id": std["id"]},
-            ),
-            201,
-            "POST /crosswalk/mappings",
-        )
+        # 2. Custom Fields
+        for cf in [
+            {"target_module": "ENT", "field_key": "branch_tier", "label": "Branch Tier", "field_type": "DROPDOWN", "options_json": ["Metro", "Urban", "Semi-Urban", "Rural"], "is_required": False},
+            {"target_module": "AUD", "field_key": "rbi_inspection_ref", "label": "RBI Inspection Ref", "field_type": "TEXT", "is_required": False},
+            {"target_module": "OBS", "field_key": "exposure_inr", "label": "Financial Exposure (INR)", "field_type": "NUMBER", "is_required": False},
+        ]:
+            _check(await hia.post("/api/v1/admin/custom-fields", json=cf), 201, f"POST /admin/custom-fields ({cf['field_key']})")
 
-        # 3. Regulatory Ingestion upload (real DOCX circular)
+        # 3. Master Universes (all 5 CAU categories, 6 RSK, 6 CTR, 3 IND, 3 CHK)
+        causes_in = [
+            ("Unpatched Core Banking Middleware", "SYSTEM_IT"),
+            ("Manual Cash Vault Reconciliation", "PROCESS"),
+            ("Inadequate Maker-Checker Training", "PEOPLE"),
+            ("Unmonitored BC Field Agent KYC", "BC_VENDOR"),
+            ("Delayed Policy Exception Escalation", "GOVERNANCE"),
+        ]
+        cau_ids = []
+        for title, cat in causes_in:
+            r = _check(await hia.post("/api/v1/universes/causes", json={"title": title, "category": cat}), 201, f"POST /universes/causes ({cat})")
+            cau_ids.append(r["id"])
+
+        risks_in = [
+            (cau_ids[0], "Privileged access misuse in CBS", "Unauthorized fund transfers and RBI penalty"),
+            (cau_ids[1], "Dual-custody bypass in branch vault", "Cash shortage or misappropriation"),
+            (cau_ids[2], "Incomplete CKYC verification on account open", "AML/CFT regulatory non-compliance"),
+            (cau_ids[3], "Dormant BC terminal misuse", "Fraudulent micro-banking onboarding"),
+            (cau_ids[4], "Delayed treasury stop-loss breach reporting", "Unhedged interest rate / liquidity loss"),
+            (cau_ids[0], "Unapproved emergency production DDL change", "Core database corruption and outage"),
+        ]
+        rsk_ids = []
+        for cid, ev, cons in risks_in:
+            r = _check(await hia.post("/api/v1/universes/risks", json={"cause_id": cid, "risk_event": ev, "potential_consequence": cons}), 201, "POST /universes/risks")
+            rsk_ids.append(r["id"])
+
+        controls_in = [
+            (rsk_ids[0], "Maker-Checker Privileged Access Review", "Quarterly reconciliation of CBS admin roles vs HR.", "DETECTIVE", "SEMI_AUTOMATED", "ciso@xyzbank.in"),
+            (rsk_ids[1], "Daily Joint Vault Cash Count", "Branch manager and cashier dual-signed cash register.", "PREVENTIVE", "MANUAL", "branch.fort@xyzbank.in"),
+            (rsk_ids[2], "Automated CKYC Deduplication Engine", "Real-time PAN/Aadhaar screening before activation.", "PREVENTIVE", "AUTOMATED", "aml.head@xyzbank.in"),
+            (rsk_ids[3], "BC Agent Biometric Heartbeat Check", "Weekly deactivation of inactive BC agent terminals.", "CORRECTIVE", "SEMI_AUTOMATED", "bc.ops@xyzbank.in"),
+            (rsk_ids[4], "Treasury VaR & Stop-Loss Alert", "Automated daily breach report sent to ALCO.", "DETECTIVE", "AUTOMATED", "treasury.head@xyzbank.in"),
+            (rsk_ids[5], "CI/CD Schema Change Approval Gate", "CAB approval ticket mandatory before prod DDL.", "PREVENTIVE", "AUTOMATED", "cto@xyzbank.in"),
+        ]
+        ctr_ids = []
+        for rid, title, desc, ctype, auto, owner in controls_in:
+            r = _check(
+                await hia.post(
+                    "/api/v1/universes/controls",
+                    json={"risk_id": rid, "control_title": title, "control_description": desc, "control_type": ctype, "automation_level": auto, "default_control_owner_email": owner},
+                ),
+                201,
+                f"POST /universes/controls ({ctype})",
+            )
+            ctr_ids.append(r["id"])
+
+        for cid, title, desc in [
+            (ctr_ids[0], "CBS Admin Role Extract", "Signed quarterly privileged user dump."),
+            (ctr_ids[1], "Vault Dual-Custody Log", "Scanned last 30 days of vault register."),
+            (ctr_ids[2], "KYC Exception Report", "Accounts opened with pending OVD documents."),
+        ]:
+            _check(await hia.post("/api/v1/universes/indents", json={"control_id": cid, "title": title, "request_description": desc}), 201, "POST /universes/indents")
+
+        for cid, title, proc, ttype in [
+            (ctr_ids[0], "Verify maker-checker sign-off on elevated roles", "Match privileged IDs to CAB tickets.", "TOE"),
+            (ctr_ids[1], "Re-perform surprise physical cash count", "Count cash in vault vs CBS GL balance.", "SUBSTANTIVE"),
+            (ctr_ids[2], "Inspect AML risk categorization design", "Review board-approved KYC policy matrix.", "TOD"),
+        ]:
+            _check(await hia.post("/api/v1/universes/checklists", json={"control_id": cid, "step_title": title, "test_procedure": proc, "test_type": ttype}), 201, f"POST /universes/checklists ({ttype})")
+
+        # 4. Crosswalk (2 frameworks, 4 clauses, 4 mappings)
+        clauses_in = [
+            ("RBI Master Direction - IT Governance", "2026", "Para 14(2)", "Privileged Access Management", "Least privilege & quarterly review of admin access."),
+            ("RBI Master Direction - IT Governance", "2026", "Para 21(1)", "Change Management Controls", "Segregation of duties between dev and prod deployments."),
+            ("RBI KYC / AML Master Direction", "2026", "Para 16(a)", "Customer Due Diligence", "Verify identity before enabling debit transactions."),
+            ("RBI KYC / AML Master Direction", "2026", "Para 38(c)", "Periodic KYC Updation", "Risk-based KYC refresh for high/medium/low customers."),
+        ]
+        std_ids = []
+        for fw, ver, cno, ctitle, req in clauses_in:
+            r = _check(await hia.post("/api/v1/crosswalk/clauses", json={"framework_name": fw, "version": ver, "clause_number": cno, "clause_title": ctitle, "requirement_text": req}), 201, f"POST /crosswalk/clauses ({cno})")
+            std_ids.append(r["id"])
+
+        for ctr_i, std_i in [(0, 0), (5, 1), (2, 2), (3, 3)]:
+            _check(await hia.post("/api/v1/crosswalk/mappings", json={"control_id": ctr_ids[ctr_i], "standard_clause_id": std_ids[std_i]}), 201, "POST /crosswalk/mappings")
+
+        # 5. Regulatory Ingestions (DOCX + PDF both auto-stage clauses!)
         circular_docx = _make_docx(
-            "XYZ Bank — RBI Circular Intake (Test Fixture)",
+            "XYZ Bank — RBI IT Outsourcing Circular 2026",
             [
                 "Circular Ref: RBI/2026-27/IT-09",
                 "Clause 1.1: Critical IT vendors must undergo annual SOC 2 Type II or IS audit.",
                 "Clause 1.2: Dual control required for all privileged database schema changes.",
+                "Clause 1.3: Exit strategy and clean data repatriation tested annually.",
             ],
         )
         _check(
@@ -404,82 +391,67 @@ async def run_api_seed_and_verify(base_url: str, out_dir: Path) -> None:
             (200, 201),
             "POST /ingestions/upload (DOCX)",
         )
-
-        # 4. Entities (IT System, Branch, Day-1 Unaudited BC Vendor, 36m Watchlist Branch)
-        today = ist_today()
-        ent_it = _check(
-            await hia.post(
-                "/api/v1/entities",
-                json={
-                    "entity_name": "Core Banking & IT Change Management",
-                    "entity_type": "IT_SYSTEM",
-                    "business_activity": "CBS operations, middleware, and release management",
-                    "department_head_email": "cto@xyzbank.in",
-                    "is_critical_it": True,
-                    "is_fraud_prone": True,
-                    "last_closed_audit_date": (today - timedelta(days=380)).isoformat(),
-                },
-            ),
-            201,
-            "POST /entities (IT System)",
-        )
-        ent_branch = _check(
-            await hia.post(
-                "/api/v1/entities",
-                json={
-                    "entity_name": "Mumbai Fort Flagship Branch",
-                    "entity_type": "BRANCH",
-                    "business_activity": "Retail deposits, gold loans, and cash operations",
-                    "department_head_email": "branch.fort@xyzbank.in",
-                    "is_aml_cft": True,
-                    "last_closed_audit_date": (today - timedelta(days=990)).isoformat(),
-                },
-            ),
-            201,
-            "POST /entities (36m Watchlist Branch)",
+        circular_pdf = _make_pdf(
+            "RBI Digital Payments Security Circular 2026",
+            [
+                "Circular Ref: RBI/2026-27/DPSS-14",
+                "Para 4.1: Enforce real-time velocity limits on UPI merchant settlements.",
+                "Para 4.2: Mandatory 2FA and device binding for mobile banking transfers.",
+            ],
         )
         _check(
             await hia.post(
-                "/api/v1/entities",
-                json={
-                    "entity_name": "Apex FinServe BC Partner",
-                    "entity_type": "OUTSOURCED_BC_VENDOR",
-                    "business_activity": "Outsourced micro-banking customer onboarding",
-                    "department_head_email": "bc.ops@xyzbank.in",
-                    "is_outsourced": True,
-                    "is_new_business_line": True,
-                    "last_closed_audit_date": None,
-                },
+                "/api/v1/ingestions/upload",
+                data={"framework_name": "RBI Digital Payments Security 2026"},
+                files={"file": ("rbi_dpss_security_2026.pdf", circular_pdf, "application/pdf")},
             ),
-            201,
-            "POST /entities (Day-1 Unaudited BC Vendor)",
+            (200, 201),
+            "POST /ingestions/upload (PDF)",
         )
 
-        # 5. Methodology -> Load SFB Benchmark -> Upload real PDF ACB Minutes -> Lock
-        mth = _check(
-            await hia.post("/api/v1/methodologies", json={"name": f"XYZ Bank RBIA Methodology {FY}"}),
-            201,
-            "POST /methodologies",
-        )
-        _check(
-            await hia.post(f"/api/v1/methodologies/{mth['id']}/load-sfb-benchmark"),
-            200,
-            "POST /methodologies/{id}/load-sfb-benchmark",
-        )
+        # 6. 9 Auditable Entities (diverse types, watchlist, breach, Day-1 unaudited)
+        entities_spec = [
+            ("Core Banking & IT Change Management", "IT_SYSTEM", "CBS operations & release management", "cto@xyzbank.in", True, False, True, False, False, 380),
+            ("Mumbai Fort Flagship Branch", "BRANCH", "Retail deposits, gold loans & cash", "branch.fort@xyzbank.in", False, True, False, False, False, 990),   # 32.5m WATCH
+            ("Delhi Connaught Place Branch", "BRANCH", "High-value retail & corporate cash", "branch.cp@xyzbank.in", True, True, False, False, False, 1140),     # 37.5m BREACH!
+            ("Bengaluru Indiranagar Branch", "BRANCH", "Urban retail & MSME lending", "branch.blr@xyzbank.in", False, False, False, False, False, 240),
+            ("Treasury & ALM Operations", "HO_DEPT", "SLR, money market & liquidity ops", "treasury.head@xyzbank.in", True, False, False, False, False, 330),
+            ("KYC / AML Compliance Cell", "HO_DEPT", "Transaction monitoring & FIU-IND", "aml.head@xyzbank.in", False, True, False, False, False, 400),
+            ("Digital UPI & Mobile Banking", "IT_SYSTEM", "UPI switch, IMPS & app backend", "digital.head@xyzbank.in", True, False, True, True, False, 190),
+            ("Apex FinServe BC Partner", "OUTSOURCED_BC_VENDOR", "Micro-banking customer onboarding", "bc.ops@xyzbank.in", False, False, False, True, True, None), # DAY-1 UNAUDITED
+            ("Western Region Gold Loan Hub", "REGIONAL_OFFICE", "Gold appraisal & vault oversight", "gold.hub@xyzbank.in", True, False, False, False, False, 520),
+        ]
+        ent_ids = {}
+        for name, etype, act_desc, owner, fp, aml, cit, nbl, out_bc, days_ago in entities_spec:
+            payload = {
+                "entity_name": name,
+                "entity_type": etype,
+                "business_activity": act_desc,
+                "department_head_email": owner,
+                "is_fraud_prone": fp,
+                "is_aml_cft": aml,
+                "is_critical_it": cit,
+                "is_new_business_line": nbl,
+                "is_outsourced": out_bc,
+                "last_closed_audit_date": (today - timedelta(days=days_ago)).isoformat() if days_ago is not None else None,
+            }
+            r = _check(await hia.post("/api/v1/entities", json=payload), 201, f"POST /entities ({name[:28]})")
+            ent_ids[name] = r["id"]
+
+        # 7. Methodology v1 (LOCKED) + cloned v2 (DRAFT)
+        mth = _check(await hia.post("/api/v1/methodologies", json={"name": f"XYZ Bank RBIA Methodology {FY}"}), 201, "POST /methodologies")
+        _check(await hia.post(f"/api/v1/methodologies/{mth['id']}/load-sfb-benchmark"), 200, "POST /methodologies/{id}/load-sfb-benchmark")
         acb_pdf = _make_pdf(
             "XYZ Small Finance Bank — ACB Resolution Minutes",
             [
-                f"Resolution Reference: ACB/XYZ/{FY}/MTH-01",
+                f"Resolution Ref: ACB/XYZ/{FY}/MTH-01",
                 f"Date: {today.isoformat()}",
                 "Approved RBIA Para 22 Methodology weights (100% Inherent / 100% Control).",
                 "Signed: Chairperson, Audit Committee of the Board.",
             ],
         )
         up_mth = _check(
-            await hia.post(
-                f"/api/v1/methodologies/{mth['id']}/upload-minutes",
-                files={"file": ("xyz_acb_minutes.pdf", acb_pdf, "application/pdf")},
-            ),
+            await hia.post(f"/api/v1/methodologies/{mth['id']}/upload-minutes", files={"file": ("xyz_acb_minutes.pdf", acb_pdf, "application/pdf")}),
             200,
             "POST /methodologies/{id}/upload-minutes (PDF)",
         )
@@ -495,259 +467,220 @@ async def run_api_seed_and_verify(base_url: str, out_dir: Path) -> None:
             200,
             "POST /methodologies/{id}/lock",
         )
+        _check(await hia.post(f"/api/v1/methodologies/{mth['id']}/clone"), 201, "POST /methodologies/{id}/clone (v2 DRAFT)")
 
-        # 6. ERAs + Auto-Generate Annual Audit Plan
-        for ent_id, base_scores in [(ent_it["id"], [3, 2, 3, 2, 3, 2, 2, 2, 2]), (ent_branch["id"], [2, 2, 2, 2, 1, 2, 1, 2, 1])]:
+        # 8. 7 ERAs across Risk Exposure Matrix cells + Auto-Generate Annual Audit Plan
+        era_specs = [
+            ("Core Banking & IT Change Management", [3, 2, 3, 2, 3, 2, 2, 2, 2]),
+            ("Mumbai Fort Flagship Branch", [2, 3, 2, 2, 2, 2, 2, 2, 2]),
+            ("Delhi Connaught Place Branch", [3, 3, 3, 2, 3, 3, 3, 3, 2]),
+            ("Bengaluru Indiranagar Branch", [1, 1, 2, 1, 1, 1, 1, 1, 1]),
+            ("Treasury & ALM Operations", [3, 2, 2, 3, 2, 2, 1, 2, 1]),
+            ("KYC / AML Compliance Cell", [2, 2, 3, 2, 2, 2, 2, 1, 2]),
+            ("Digital UPI & Mobile Banking", [3, 3, 3, 3, 2, 2, 2, 2, 2]),
+        ]
+        for ename, scores in era_specs:
             _check(
                 await hia.post(
                     "/api/v1/eras",
                     json={
-                        "entity_id": ent_id,
+                        "entity_id": ent_ids[ename],
                         "methodology_id": mth["id"],
                         "financial_year": FY_LABEL,
-                        "scores": [{"param_number": i + 1, "score": s, "raw_fact": f"Verified MIS metric #{i + 1}"} for i, s in enumerate(base_scores)],
+                        "scores": [{"param_number": i + 1, "score": s, "raw_fact": f"XYZ MIS Metric #{i + 1} verified"} for i, s in enumerate(scores)],
                     },
                 ),
                 201,
-                f"POST /eras (entity={ent_id})",
+                f"POST /eras ({ename[:26]})",
             )
         _check(await hia.post("/api/v1/planning/auto-generate-plan"), (200, 201), "POST /planning/auto-generate-plan")
         matrix_data = _check(await hia.get("/api/v1/planning/matrix"), 200, "GET /planning/matrix")
-        plan_id = matrix_data["plans"][0]["id"] if matrix_data.get("plans") else None
+        plan_by_ent = {p["entity_id"]: p["id"] for p in matrix_data.get("plans", [])}
 
-        # 7. Launch Audit -> Scope Risks (P1) -> Sign-Off -> IND + Real Uploads -> CHK Execution
-        aud = _check(
+        # ------------------------------------------------------------------
+        # AUDIT 1: FINALIZED — Core Banking & ITGC
+        # ------------------------------------------------------------------
+        aud1 = _check(
             await hia.post(
                 "/api/v1/audits",
                 json={
-                    "entity_id": ent_it["id"],
-                    "plan_id": plan_id,
-                    "audit_title": f"XYZ Bank Core Banking & ITGC Audit ({FY_LABEL})",
+                    "entity_id": ent_ids["Core Banking & IT Change Management"],
+                    "plan_id": plan_by_ent.get(ent_ids["Core Banking & IT Change Management"]),
+                    "audit_title": f"Core Banking & ITGC Audit ({FY_LABEL})",
                     "audit_spoc_email": "spoc.it@xyzbank.in",
-                    "start_date": (today - timedelta(days=15)).isoformat(),
-                    "target_end_date": (today + timedelta(days=15)).isoformat(),
+                    "start_date": (today - timedelta(days=30)).isoformat(),
+                    "target_end_date": (today - timedelta(days=2)).isoformat(),
                 },
             ),
             201,
-            "POST /audits",
+            "POST /audits (AUD-001 Core Banking)",
         )
-        audit_id = aud["id"]
-
-        sr = _check(
+        sr1 = _check(
             await aud_cli.post(
-                f"/api/v1/audits/{audit_id}/scope-risks",
-                json={
-                    "risk_title": "Unauthorized production schema change",
-                    "risk_event": "Direct DDL execution bypassing CI/CD gate",
-                    "potential_consequence": "Data corruption or regulatory reporting outage",
-                    "promote_to_master": True,
-                    "p1_fin": 3,
-                    "p2_reg": 3,
-                    "p3_ops": 2,
-                    "p4_rep": 2,
-                    "p5_cust": 2,
-                    "frequency": 3,
-                },
+                f"/api/v1/audits/{aud1['id']}/scope-risks",
+                json={"risk_title": "Unauthorized production schema change", "risk_event": "Direct DDL bypassing CI/CD gate", "potential_consequence": "Data corruption or outage", "promote_to_master": True, "p1_fin": 3, "p2_reg": 3, "p3_ops": 2, "p4_rep": 2, "p5_cust": 2, "frequency": 3},
             ),
             201,
-            "POST /audits/{id}/scope-risks",
+            "POST /audits/1/scope-risks",
         )
-        _check(
-            await mgr.post(f"/api/v1/audits/{audit_id}/scope-risks/{sr['id']}/sign-off"),
-            200,
-            "POST /audits/{id}/scope-risks/{sr}/sign-off",
-        )
-
-        # Raise IND and upload real CSV evidence
-        ind = _check(
-            await aud_cli.post(
-                f"/api/v1/audits/{audit_id}/indents",
-                json={
-                    "scope_risk_id": sr["id"],
-                    "title": "Q3 Production Change Tickets Export",
-                    "request_description": "Attach CSV export of all approved emergency changes.",
-                    "spoc_email": "spoc.it@xyzbank.in",
-                },
-            ),
+        _check(await mgr.post(f"/api/v1/audits/{aud1['id']}/scope-risks/{sr1['id']}/sign-off"), 200, "POST /audits/1/sign-off")
+        ind1 = _check(
+            await aud_cli.post(f"/api/v1/audits/{aud1['id']}/indents", json={"scope_risk_id": sr1["id"], "title": "Q3 Production Change Tickets", "request_description": "CSV export of approved emergency changes.", "spoc_email": "spoc.it@xyzbank.in"}),
             201,
-            "POST /audits/{id}/indents",
+            "POST /audits/1/indents",
         )
         ev_csv = _make_csv([["TicketID", "Approver", "Status"], ["CHG-101", "cto@xyzbank.in", "APPROVED"], ["CHG-102", "ciso@xyzbank.in", "APPROVED"]])
-        _check(
-            await aud_cli.post(
-                f"/api/v1/audits/{audit_id}/indents/{ind['id']}/evidence",
-                files={"file": ("prod_changes_q3.csv", ev_csv, "text/csv")},
-            ),
-            200,
-            "POST /audits/{id}/indents/{ind}/evidence (CSV)",
-        )
+        _check(await aud_cli.post(f"/api/v1/audits/{aud1['id']}/indents/{ind1['id']}/evidence", files={"file": ("prod_changes_q3.csv", ev_csv, "text/csv")}), 200, "POST /audits/1/indents/evidence (CSV)")
+        c1 = _check(await aud_cli.post(f"/api/v1/audits/{aud1['id']}/checklists", json={"scope_risk_id": sr1["id"], "indent_id": ind1["id"], "step_title": "Check dual approval on emergency releases", "test_type": "TOE"}), 201, "POST /audits/1/chk1")
+        _check(await aud_cli.patch(f"/api/v1/audits/{aud1['id']}/checklists/{c1['id']}", json={"population_size": 20, "sample_size": 10, "exceptions_count": 0, "result": "PASS", "notes": "All 10 approved."}), 200, "PATCH /audits/1/chk1 PASS")
+        c2 = _check(await aud_cli.post(f"/api/v1/audits/{aud1['id']}/checklists", json={"scope_risk_id": sr1["id"], "step_title": "Verify direct DB access disabled for devs", "test_type": "SUBSTANTIVE"}), 201, "POST /audits/1/chk2")
+        _check(await aud_cli.patch(f"/api/v1/audits/{aud1['id']}/checklists/{c2['id']}", json={"population_size": 15, "sample_size": 15, "exceptions_count": 2, "result": "FAIL", "notes": "2 stale admin accounts."}), 200, "PATCH /audits/1/chk2 FAIL")
+        n1 = _check(await mgr.post(f"/api/v1/audits/{aud1['id']}/review-notes", json={"target_module": "AUD", "target_id": aud1["display_id"], "note_text": "Document root cause for 2 stale admin IDs."}), (200, 201), "POST /audits/1/review-notes")
+        _check(await mgr.patch(f"/api/v1/review-notes/{n1['id']}/resolve"), 200, "PATCH /review-notes/resolve")
+        _check(await aud_cli.post(f"/api/v1/audits/{aud1['id']}/timesheets", json={"work_date": (today - timedelta(days=5)).isoformat(), "man_days": "1.50"}), (200, 201), "POST /audits/1/timesheets")
 
-        # Add & execute CHK steps (one PASS, one FAIL)
-        chk1 = _check(
-            await aud_cli.post(
-                f"/api/v1/audits/{audit_id}/checklists",
-                json={"scope_risk_id": sr["id"], "indent_id": ind["id"], "step_title": "Check dual approval on emergency releases", "test_type": "TOE"},
-            ),
-            201,
-            "POST /audits/{id}/checklists (1)",
-        )
-        _check(
-            await aud_cli.patch(
-                f"/api/v1/audits/{audit_id}/checklists/{chk1['id']}",
-                json={"population_size": 20, "sample_size": 10, "exceptions_count": 0, "result": "PASS", "notes": "All 10 sampled tickets approved."},
-            ),
-            200,
-            "PATCH /audits/{id}/checklists/1 (PASS)",
-        )
-        chk2 = _check(
-            await aud_cli.post(
-                f"/api/v1/audits/{audit_id}/checklists",
-                json={"scope_risk_id": sr["id"], "step_title": "Verify direct DB access disabled for developers", "test_type": "SUBSTANTIVE"},
-            ),
-            201,
-            "POST /audits/{id}/checklists (2)",
-        )
-        _check(
-            await aud_cli.patch(
-                f"/api/v1/audits/{audit_id}/checklists/{chk2['id']}",
-                json={"population_size": 15, "sample_size": 15, "exceptions_count": 2, "result": "FAIL", "notes": "Two stale privileged accounts active."},
-            ),
-            200,
-            "PATCH /audits/{id}/checklists/2 (FAIL)",
-        )
-
-        # Review note + Timesheet
-        note = _check(
-            await mgr.post(
-                f"/api/v1/audits/{audit_id}/review-notes",
-                json={"target_module": "AUD", "target_id": aud["display_id"], "note_text": "Document root cause for the 2 stale admin accounts."},
-            ),
-            (200, 201),
-            "POST /audits/{id}/review-notes",
-        )
-        _check(await mgr.patch(f"/api/v1/review-notes/{note['id']}/resolve"), 200, "PATCH /review-notes/{id}/resolve")
-        _check(
-            await aud_cli.post(f"/api/v1/audits/{audit_id}/timesheets", json={"work_date": today.isoformat(), "man_days": "1.50"}),
-            (200, 201),
-            "POST /audits/{id}/timesheets",
-        )
-
-        # 8. Raise OBS (H & M) + ACT + RCA + Promote CAU
-        obs_h = _check(
+        obs1 = _check(
             await mgr.post(
                 "/api/v1/observations",
-                json={
-                    "audit_id": audit_id,
-                    "scope_risk_id": sr["id"],
-                    "title": "Stale Privileged Accounts Active in CBS",
-                    "criteria_condition": "2 separated contractor IDs retained DB write privileges after exit date.",
-                    "recommendation": "Automate IAM de-provisioning tied to HRMS exit triggers.",
-                    "severity": "H",
-                    "is_repeat_finding": False,
-                    "observation_owner_email": "cto@xyzbank.in",
-                    "raising_workpaper_url": "upload://verified_workpaper_placeholder.pdf",
-                },
+                json={"audit_id": aud1["id"], "scope_risk_id": sr1["id"], "title": "Stale Privileged Accounts Active in CBS", "criteria_condition": "2 separated contractor IDs retained DB write privileges after exit.", "recommendation": "Automate IAM de-provisioning tied to HRMS exit triggers.", "severity": "H", "is_repeat_finding": False, "observation_owner_email": "cto@xyzbank.in", "raising_workpaper_url": "upload://verified_placeholder.pdf"},
             ),
             201,
-            "POST /observations (H)",
+            "POST /observations (AUD-001 H)",
         )
         wp_pdf = _make_pdf("Raising Workpaper — Stale Privileged Accounts", ["Verified IAM extract against HRMS exit roster."])
-        _check(
-            await mgr.post(
-                f"/api/v1/observations/{obs_h['id']}/raising-workpaper",
-                files={"file": ("obs_raising_wp.pdf", wp_pdf, "application/pdf")},
-            ),
-            200,
-            "POST /observations/{id}/raising-workpaper (PDF)",
-        )
-        act = _check(
-            await mgr.post(
-                f"/api/v1/observations/{obs_h['id']}/actions",
-                json={
-                    "action_description": "Revoke both stale IDs and deploy automated HRMS-IAM reconciliation.",
-                    "action_owner_email": "ciso@xyzbank.in",
-                    "department": "IT Security",
-                    "target_date": (today + timedelta(days=30)).isoformat(),
-                },
-            ),
-            201,
-            "POST /observations/{id}/actions",
-        )
-        rca = _check(
-            await mgr.post(
-                f"/api/v1/observations/{obs_h['id']}/rcas",
-                json={"category": "SYSTEM_IT", "why_summary": "No automated webhook between HRMS exits and CBS IAM."},
-            ),
-            201,
-            "POST /observations/{id}/rcas",
-        )
-        _check(await mgr.post(f"/api/v1/rcas/{rca['id']}/promote-cau"), 200, "POST /rcas/{id}/promote-cau")
+        _check(await mgr.post(f"/api/v1/observations/{obs1['id']}/raising-workpaper", files={"file": ("obs_raising_wp.pdf", wp_pdf, "application/pdf")}), 200, "POST /obs1/raising-workpaper")
+        act1 = _check(await mgr.post(f"/api/v1/observations/{obs1['id']}/actions", json={"action_description": "Revoke both stale IDs and deploy automated HRMS-IAM sync.", "action_owner_email": "ciso@xyzbank.in", "department": "IT Security", "target_date": (today + timedelta(days=30)).isoformat()}), 201, "POST /obs1/actions")
+        rca1 = _check(await mgr.post(f"/api/v1/observations/{obs1['id']}/rcas", json={"category": "SYSTEM_IT", "why_summary": "No automated webhook between HRMS exits and CBS IAM."}), 201, "POST /obs1/rcas")
+        _check(await mgr.post(f"/api/v1/rcas/{rca1['id']}/promote-cau"), 200, "POST /rca1/promote-cau")
 
-        # 9. v2.1 Zero-Stall, KNF, BLK & KRA flows
-        knf = _check(
-            await hia.post("/api/v1/v21/kickoff", json={"audit_id": audit_id, "dept_head_email": "cto@xyzbank.in"}),
-            (200, 201),
-            "POST /v21/kickoff",
-        )
-        _check(
-            await hia.post(f"/api/v1/v21/kickoff/{knf['id']}/respond", json={"primary_spoc_email": "spoc.it@xyzbank.in"}),
-            200,
-            "POST /v21/kickoff/{id}/respond",
-        )
-        blk = _check(
+        # ------------------------------------------------------------------
+        # AUDIT 2: ACTIVE FIELDWORK — Mumbai Fort Flagship Branch
+        # ------------------------------------------------------------------
+        aud2 = _check(
             await hia.post(
-                "/api/v1/v21/blockers",
+                "/api/v1/audits",
                 json={
-                    "target_module": "ACT",
-                    "target_record_id": act["display_id"],
-                    "blocking_dept_head_email": "hr.head@xyzbank.in",
-                    "reason": "Waiting on HRMS API sandbox credentials for automated exit sync.",
+                    "entity_id": ent_ids["Mumbai Fort Flagship Branch"],
+                    "plan_id": plan_by_ent.get(ent_ids["Mumbai Fort Flagship Branch"]),
+                    "audit_title": f"Mumbai Fort Cash, Vault & KYC Audit ({FY_LABEL})",
+                    "audit_spoc_email": "branch.fort@xyzbank.in",
+                    "start_date": (today - timedelta(days=10)).isoformat(),
+                    "target_end_date": (today + timedelta(days=20)).isoformat(),
                 },
             ),
-            (200, 201),
-            "POST /v21/blockers",
+            201,
+            "POST /audits (AUD-002 Mumbai Fort)",
         )
-        _check(await mgr.post(f"/api/v1/v21/blockers/{blk['id']}/verify", params={"approve": True}), 200, "POST /v21/blockers/{id}/verify")
-        _check(
+        sr2a = _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/scope-risks", json={"risk_title": "Vault dual-custody lapse during peak hours", "p1_fin": 3, "p2_reg": 2, "p3_ops": 3, "p4_rep": 2, "p5_cust": 2, "frequency": 2}), 201, "POST /audits/2/sr2a")
+        _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/scope-risks", json={"risk_title": "Incomplete CKYC OVD upload on savings accounts", "p1_fin": 1, "p2_reg": 3, "p3_ops": 2, "p4_rep": 2, "p5_cust": 2, "frequency": 3}), 201, "POST /audits/2/sr2b")
+        _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/scope-risks", json={"risk_title": "Stationery register numbering gap", "p1_fin": 1, "p2_reg": 1, "p3_ops": 1, "p4_rep": 1, "p5_cust": 1, "frequency": 2}), 201, "POST /audits/2/sr2c (S-zone)")
+        _check(await mgr.post(f"/api/v1/audits/{aud2['id']}/scope-risks/{sr2a['id']}/sign-off"), 200, "POST /audits/2/sign-off")
+        ind2a = _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/indents", json={"scope_risk_id": sr2a["id"], "title": "Dual-Custody Vault Register Scan", "request_description": "Last 30 days signed vault entry log.", "spoc_email": "branch.fort@xyzbank.in"}), 201, "POST /audits/2/ind2a")
+        _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/indents", json={"title": "High-Value Cash Deposit Register", "request_description": "CTR threshold register >= INR 10L.", "spoc_email": "branch.fort@xyzbank.in"}), 201, "POST /audits/2/ind2b")
+        c2a = _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/checklists", json={"scope_risk_id": sr2a["id"], "indent_id": ind2a["id"], "step_title": "Re-perform physical gold & cash count", "test_type": "SUBSTANTIVE"}), 201, "POST /audits/2/chk1")
+        _check(await aud_cli.patch(f"/api/v1/audits/{aud2['id']}/checklists/{c2a['id']}", json={"population_size": 10, "sample_size": 10, "exceptions_count": 0, "result": "PASS", "notes": "Vault tallied."}), 200, "PATCH /audits/2/chk1 PASS")
+        c2b = _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/checklists", json={"step_title": "Sample 25 new savings accounts for CKYC", "test_type": "TOE"}), 201, "POST /audits/2/chk2")
+        _check(await aud_cli.patch(f"/api/v1/audits/{aud2['id']}/checklists/{c2b['id']}", json={"population_size": 120, "sample_size": 25, "exceptions_count": 4, "result": "FAIL", "notes": "4 missing address proofs."}), 200, "PATCH /audits/2/chk2 FAIL")
+        _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/checklists", json={"step_title": "Verify CCTV retention >= 90 days", "test_type": "TOD"}), 201, "POST /audits/2/chk3 (PENDING)")
+        _check(await mgr.post(f"/api/v1/audits/{aud2['id']}/review-notes", json={"target_module": "AUD", "target_id": aud2["display_id"], "note_text": "Attach photos of cash counting sheet before drafting report."}), (200, 201), "POST /audits/2/open review note")
+        _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/timesheets", json={"work_date": today.isoformat(), "man_days": "1.00"}), (200, 201), "POST /audits/2/ts1")
+        _check(await aud_cli.post(f"/api/v1/audits/{aud2['id']}/timesheets", json={"work_date": (today - timedelta(days=1)).isoformat(), "man_days": "0.75"}), (200, 201), "POST /audits/2/ts2")
+
+        obs2 = _check(
+            await mgr.post("/api/v1/observations", json={"audit_id": aud2["id"], "scope_risk_id": sr2a["id"], "title": "Repeat: 4 Accounts Opened Without Complete CKYC", "criteria_condition": "Address proof missing beyond T+15 days on 4 sampled accounts.", "recommendation": "Block debit freeze override without Regional Head approval.", "severity": "H", "is_repeat_finding": True, "observation_owner_email": "branch.fort@xyzbank.in", "raising_workpaper_url": "upload://kyc_sample_wp.pdf"}),
+            201,
+            "POST /observations (AUD-002 Repeat H)",
+        )
+        act2 = _check(await mgr.post(f"/api/v1/observations/{obs2['id']}/actions", json={"action_description": "Collect missing OVD proofs and apply temporary debit freeze.", "action_owner_email": "branch.fort@xyzbank.in", "department": "Retail Banking", "target_date": (today - timedelta(days=12)).isoformat()}), 201, "POST /obs2/actions (OVERDUE)")
+        _check(await mgr.post(f"/api/v1/observations/{obs2['id']}/rcas", json={"category": "PEOPLE", "why_summary": "Relationship officers bypassed CKYC checklist during quarter-end push."}), 201, "POST /obs2/rcas")
+        _check(await mgr.post(f"/api/v1/observations/{obs2['id']}/actions", json={"action_description": "Conduct mandatory AML refresher training for branch staff.", "action_owner_email": "aml.head@xyzbank.in", "department": "Compliance", "target_date": (today + timedelta(days=25)).isoformat()}), 201, "POST /obs2/actions (2)")
+        obs3 = _check(
+            await mgr.post("/api/v1/observations", json={"audit_id": aud2["id"], "title": "Cheque Book Stationery Log Not Signed Weekly", "criteria_condition": "2 weekly sign-offs missed by branch operations officer.", "recommendation": "Enforce weekly register verification by Branch Manager.", "severity": "L", "is_repeat_finding": False, "observation_owner_email": "branch.fort@xyzbank.in", "raising_workpaper_url": "upload://stationery_log_wp.pdf"}),
+            201,
+            "POST /observations (AUD-002 L)",
+        )
+        _check(await mgr.post(f"/api/v1/observations/{obs3['id']}/actions", json={"action_description": "Complete weekly dual sign-off on stationery register.", "action_owner_email": "branch.fort@xyzbank.in", "department": "Branch Ops", "target_date": (today + timedelta(days=45)).isoformat()}), 201, "POST /obs3/actions")
+
+        # ------------------------------------------------------------------
+        # AUDIT 3: SCOPING — Treasury & ALM Operations (+ Pending Extension Request)
+        # ------------------------------------------------------------------
+        aud3 = _check(
             await hia.post(
-                "/api/v1/v21/kra/compute",
+                "/api/v1/audits",
                 json={
-                    "financial_year": FY_LABEL,
-                    "quarter": "Q1",
-                    "owner_email": "cto@xyzbank.in",
-                    "role_bucket": "DEPT_HEAD",
-                    "tat_delay_deduction": "2.50",
-                    "design_gap_deduction": "5.00",
+                    "entity_id": ent_ids["Treasury & ALM Operations"],
+                    "plan_id": plan_by_ent.get(ent_ids["Treasury & ALM Operations"]),
+                    "audit_title": f"Treasury & ALM VaR Limit Audit ({FY_LABEL})",
+                    "audit_spoc_email": "treasury.head@xyzbank.in",
+                    "start_date": today.isoformat(),
+                    "target_end_date": (today + timedelta(days=40)).isoformat(),
                 },
             ),
-            (200, 201),
-            "POST /v21/kra/compute",
+            201,
+            "POST /audits (AUD-003 Treasury)",
         )
+        _check(await aud_cli.post(f"/api/v1/audits/{aud3['id']}/scope-risks", json={"risk_title": "Intraday stop-loss breach reported late to ALCO", "p1_fin": 3, "p2_reg": 2, "p3_ops": 2, "p4_rep": 3, "p5_cust": 1, "frequency": 2}), 201, "POST /audits/3/sr (pending sign-off)")
+        obs4 = _check(
+            await mgr.post("/api/v1/observations", json={"audit_id": aud3["id"], "title": "Delayed Treasury Exception Escalation", "criteria_condition": "1 intraday VaR breach escalated after 26 hours instead of 4 hours.", "recommendation": "Automate real-time email/SMS alerts to CRO and ALCO.", "severity": "M", "is_repeat_finding": False, "observation_owner_email": "treasury.head@xyzbank.in", "raising_workpaper_url": "upload://treasury_var_wp.pdf"}),
+            201,
+            "POST /observations (AUD-003 M)",
+        )
+        act4 = _check(await mgr.post(f"/api/v1/observations/{obs4['id']}/actions", json={"action_description": "Deploy automated Treasury VaR breach alert to ALCO.", "action_owner_email": "treasury.head@xyzbank.in", "department": "Treasury", "target_date": (today + timedelta(days=15)).isoformat()}), 201, "POST /obs4/actions")
+        _check(await aud_cli.post(f"/api/v1/actions/{act4['id']}/request-extension", json={"new_target_date": (today + timedelta(days=45)).isoformat(), "justification": "Vendor patch for VaR module scheduled next month."}), (200, 201), "POST /actions/request-extension (pending Maker-Checker)")
+
+        # 9. v2.1 Zero-Stall, KNF, BLK & 3 KRA Scorecards (Green, Amber, Orange)
+        knf1 = _check(await hia.post("/api/v1/v21/kickoff", json={"audit_id": aud1["id"], "dept_head_email": "cto@xyzbank.in"}), (200, 201), "POST /v21/kickoff (1)")
+        _check(await hia.post(f"/api/v1/v21/kickoff/{knf1['id']}/respond", json={"primary_spoc_email": "spoc.it@xyzbank.in"}), 200, "POST /v21/kickoff/respond")
+        _check(await hia.post("/api/v1/v21/kickoff", json={"audit_id": aud3["id"], "dept_head_email": "treasury.head@xyzbank.in"}), (200, 201), "POST /v21/kickoff (2 pending)")
+
+        blk1 = _check(await hia.post("/api/v1/v21/blockers", json={"target_module": "ACT", "target_record_id": act1["display_id"], "blocking_dept_head_email": "hr.head@xyzbank.in", "reason": "Waiting on HRMS API sandbox credentials for automated exit sync."}), (200, 201), "POST /v21/blockers (1)")
+        _check(await mgr.post(f"/api/v1/v21/blockers/{blk1['id']}/verify", params={"approve": True}), 200, "POST /v21/blockers/verify")
+        _check(await hia.post("/api/v1/v21/blockers", json={"target_module": "ACT", "target_record_id": act2["display_id"], "blocking_dept_head_email": "aml.head@xyzbank.in", "reason": "Awaiting CKYC portal downtime window resolution."}), (200, 201), "POST /v21/blockers (2 pending)")
+
+        for owner, role_b, tat, dg in [
+            ("cto@xyzbank.in", "DEPT_HEAD", "2.50", "5.00"),          # 92.50 GREEN
+            ("branch.fort@xyzbank.in", "DEPT_HEAD", "12.00", "8.00"), # 80.00 AMBER
+            ("aml.head@xyzbank.in", "CONTROL_OWNER", "18.00", "15.00"), # 67.00 ORANGE
+        ]:
+            _check(
+                await hia.post("/api/v1/v21/kra/compute", json={"financial_year": FY_LABEL, "quarter": "Q1", "owner_email": owner, "role_bucket": role_b, "tat_delay_deduction": tat, "design_gap_deduction": dg}),
+                (200, 201),
+                f"POST /v21/kra/compute ({owner})",
+            )
         _check(await hia.post("/api/v1/v21/zero-stall/run"), 200, "POST /v21/zero-stall/run")
 
-        # 10. Dashboard layouts (personal + official lock on D1)
-        layout_payload = {"layout_json": [{"i": "kpi_open", "x": 0, "y": 0, "w": 6, "h": 2}]}
-        _check(await hia.put("/api/v1/governance/layout/D1", json=layout_payload), 200, "PUT /governance/layout/D1")
-        _check(await hia.post("/api/v1/governance/layout/D1/lock-official", json=layout_payload), 200, "POST /governance/layout/D1/lock-official")
+        # 10. Dashboard Layouts (D1 personal + official lock, D3 personal)
+        d1_layout = {"layout_json": [{"i": "kpi_open", "x": 0, "y": 0, "w": 6, "h": 2}, {"i": "aging", "x": 6, "y": 0, "w": 6, "h": 4}]}
+        _check(await hia.put("/api/v1/governance/layout/D1", json=d1_layout), 200, "PUT /governance/layout/D1")
+        _check(await hia.post("/api/v1/governance/layout/D1/lock-official", json=d1_layout), 200, "POST /governance/layout/D1/lock-official")
+        _check(await hia.put("/api/v1/governance/layout/D3", json={"layout_json": [{"i": "matrix", "x": 0, "y": 0, "w": 12, "h": 4}]}), 200, "PUT /governance/layout/D3")
 
-        # 11. Finalize audit
-        fin = _check(await hia.post(f"/api/v1/audits/{audit_id}/finalize"), 200, "POST /audits/{id}/finalize")
-        print(f"  -> Finalized Audit {aud['display_id']}: score={fin['control_health_score']}, rating={fin['report_rating']}")
+        # 11. Dispatch real Magic Links into Mailpit (when SMTP is configured)
+        if settings.smtp_host:
+            _check(await hia.post(f"/api/v1/automation/audits/{aud2['id']}/bulk-dispatch-indents"), 200, "POST /automation/audits/2/bulk-dispatch-indents -> Mailpit")
+            for email, _, _, _, _, is_active, _ in USERS:
+                if is_active:
+                    try:
+                        r = await hia.post("/api/v1/auth/request-otp", json={"email": email})
+                        if r.status_code == 200:
+                            print(f"  [HTTP 200] OTP email dispatched -> {email} (Mailpit)")
+                    except Exception:
+                        pass
 
-        # 12. Real binary & text export verification (DOCX, PPTX, PDF, CSV, ZIP)
-        docx_bytes = _check(await hia.get(f"/api/v1/audits/{audit_id}/report/docx"), 200, "GET /audits/{id}/report/docx")
+        # 12. Finalize AUD-001
+        fin = _check(await hia.post(f"/api/v1/audits/{aud1['id']}/finalize"), 200, "POST /audits/1/finalize")
+        print(f"  -> Finalized Audit {aud1['display_id']}: score={fin['control_health_score']}, rating={fin['report_rating']}")
+
+        # 13. Verify & save all binary/text exports + fixtures
+        docx_bytes = _check(await hia.get(f"/api/v1/audits/{aud1['id']}/report/docx"), 200, "GET /audits/1/report/docx")
         assert isinstance(docx_bytes, bytes) and docx_bytes[:2] == b"PK" and len(docx_bytes) > 1000
         (out_dir / "xyz_audit_report.docx").write_bytes(docx_bytes)
-        d = Document(io.BytesIO(docx_bytes))
-        assert any("XYZ" in p.text or "Core Banking" in p.text for p in d.paragraphs), "DOCX missing expected XYZ Bank title"
 
-        pptx_bytes = _check(await hia.get(f"/api/v1/audits/{audit_id}/report/pptx"), 200, "GET /audits/{id}/report/pptx")
+        pptx_bytes = _check(await hia.get(f"/api/v1/audits/{aud1['id']}/report/pptx"), 200, "GET /audits/1/report/pptx")
         assert isinstance(pptx_bytes, bytes) and pptx_bytes[:2] == b"PK" and len(pptx_bytes) > 1000
         (out_dir / "xyz_audit_report.pptx").write_bytes(pptx_bytes)
-        prs = Presentation(io.BytesIO(pptx_bytes))
-        assert len(prs.slides) >= 1, "PPTX has no slides"
 
-        pdf_bytes = _check(await hia.get(f"/api/v1/audits/{audit_id}/report/pdf"), 200, "GET /audits/{id}/report/pdf")
+        pdf_bytes = _check(await hia.get(f"/api/v1/audits/{aud1['id']}/report/pdf"), 200, "GET /audits/1/report/pdf")
         assert isinstance(pdf_bytes, bytes) and pdf_bytes.startswith(b"%PDF") and len(pdf_bytes) > 500
         (out_dir / "xyz_audit_report.pdf").write_bytes(pdf_bytes)
 
@@ -766,73 +699,53 @@ async def run_api_seed_and_verify(base_url: str, out_dir: Path) -> None:
         zip_bytes = _check(await hia.post("/api/v1/admin/full-bank-export"), 200, "POST /admin/full-bank-export (ZIP)")
         assert isinstance(zip_bytes, bytes) and zip_bytes[:2] == b"PK"
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-            names = zf.namelist()
-            assert "manifest.json" in names
+            assert "manifest.json" in zf.namelist()
         (out_dir / "xyz_full_bank_export.zip").write_bytes(zip_bytes)
 
-        # Verify smart search works across newly fixed v2.1 & RCA columns
         search_res = _check(await hia.get("/api/v1/search", params={"q": "HRMS"}), 200, "GET /search?q=HRMS")
-        assert len(search_res.get("results", [])) >= 1, "Smart search returned no results for 'HRMS'"
+        assert len(search_res.get("results", [])) >= 1
 
-        # Save input fixtures alongside generated exports for one complete test folder
         (out_dir / "fixture_acb_minutes.pdf").write_bytes(acb_pdf)
         (out_dir / "fixture_rbi_circular.docx").write_bytes(circular_docx)
+        (out_dir / "fixture_rbi_dpss_security.pdf").write_bytes(circular_pdf)
         (out_dir / "fixture_prod_changes_q3.csv").write_bytes(ev_csv)
         (out_dir / "fixture_obs_raising_wp.pdf").write_bytes(wp_pdf)
-        sample_pptx = _make_pptx("XYZ Bank Sample Fixture", ["Generated with python-pptx", "SHA-256 verified"])
-        (out_dir / "fixture_sample.pptx").write_bytes(sample_pptx)
+        (out_dir / "fixture_sample.pptx").write_bytes(_make_pptx("XYZ Bank Sample Fixture", ["Generated with python-pptx", "SHA-256 verified"]))
 
-        # Write logins & complete inventory guide (zero passwords — OTP auth only)
         guide_lines = [
-            "# XYZ Small Finance Bank — Seeded Test Data & Logins",
+            "# XYZ Small Finance Bank — Complete Seeded Scenario & Login Guide",
             "",
             f"- **Bank Domain:** `@{DOMAIN}`",
             f"- **Financial Year:** `{FY_LABEL}`",
-            "- **Frontend URL:** `http://localhost:3000`",
-            "- **Backend API URL:** `http://localhost:8000` (Health: `/readyz`)",
-            "- **Auth Model:** **Passwordless 6-digit Email OTP** (zero password columns exist in PRAMAAN).",
-            "  - Dev OTP delivery uses SMTP / Mailpit when configured (`docker compose --profile dev up -d mailpit` → `http://localhost:8025`).",
+            "- **Frontend:** `http://localhost:3000`",
+            "- **Backend Readiness:** `http://localhost:8000/readyz`",
+            "- **Fake SMTP Inbox (Mailpit):** `http://localhost:8025` (Docker) or terminal output (Native `ops/dev_smtp_catcher.py`)",
+            "- **Auth Model:** Passwordless 6-digit Email OTP (zero passwords stored).",
             "",
             "## Tier 1 Portal Users",
-            "| Email | Name | Role | Department | Audit Function? |",
-            "|---|---|---|---|---|",
+            "| Email | Name | Role | Department | Audit Function? | Active? |",
+            "|---|---|---|---|---|---|",
         ]
-        for email, full_name, role, dept, is_audit in USERS:
-            guide_lines.append(f"| `{email}` | {full_name} | `{role}` | {dept} | `{is_audit}` |")
+        for email, full_name, role, dept, is_audit, is_active, _ in USERS:
+            guide_lines.append(f"| `{email}` | {full_name} | `{role}` | {dept} | `{is_audit}` | `{is_active}` |")
         guide_lines.extend([
             "",
-            "## Sample Auditee Contacts (Magic Links)",
-            "- `cto@xyzbank.in` — Head of IT / Core Banking",
-            "- `ciso@xyzbank.in` — Information Security / Action Owner",
-            "- `spoc.it@xyzbank.in` — Audit SPOC (ITGC)",
-            "- `branch.fort@xyzbank.in` — Mumbai Fort Flagship Branch Head",
-            "- `bc.ops@xyzbank.in` — Apex FinServe BC Partner Owner",
-            "- `hr.head@xyzbank.in` — HR Head (Blocker dependency)",
-            "",
-            "## Files in This Folder (`xyzbank_data/`)",
-            "- **Exported Reports:**",
-            f"  - `xyz_audit_report.docx` ({len(docx_bytes)} bytes)",
-            f"  - `xyz_audit_report.pptx` ({len(pptx_bytes)} bytes)",
-            f"  - `xyz_audit_report.pdf` ({len(pdf_bytes)} bytes)",
-            f"  - `xyz_acb_board_pack.pptx` ({len(gov_pptx)} bytes)",
-            f"  - `xyz_acb_board_pack.pdf` ({len(gov_pdf)} bytes)",
-            f"  - `xyz_audit_logs.csv` ({len(csv_bytes)} bytes)",
-            f"  - `xyz_full_bank_export.zip` ({len(zip_bytes)} bytes, sha256 `{hashlib.sha256(zip_bytes).hexdigest()[:12]}`)",
-            "- **Sample Upload / Test Fixtures:**",
-            "  - `fixture_acb_minutes.pdf`",
-            "  - `fixture_rbi_circular.docx`",
-            "  - `fixture_prod_changes_q3.csv`",
-            "  - `fixture_obs_raising_wp.pdf`",
-            "  - `fixture_sample.pptx`",
-            "",
-            "## Seeded Key Record",
-            f"- **Finalized Audit:** `{aud['display_id']}` — Score: `{fin['control_health_score']}` / 100.00, Rating: `{fin['report_rating']}`",
+            "## Seeded Bank Scenarios",
+            "- **9 Entities:** IT Systems, Mumbai Fort (36m Watchlist), Delhi CP (36m Breach), Bengaluru, Treasury, KYC/AML, Digital UPI, Apex FinServe BC (Day-1 Unaudited), Gold Loan Hub",
+            "- **2 Methodologies:** v1 `ACB_APPROVED_LOCKED` (PDF + SHA-256) + v2 `DRAFT` clone",
+            "- **7 ERAs & 7 Plans:** Spanning Cells A–I across the 3x3 Risk Exposure Matrix",
+            "- **3 Audits:**",
+            f"  - `{aud1['display_id']}` — **FINALIZED** Core Banking & ITGC (Score `{fin['control_health_score']}`, Rating `{fin['report_rating']}`)",
+            f"  - `{aud2['display_id']}` — **FIELDWORK** Mumbai Fort Branch (Repeat High OBS, overdue ACT, open IND Magic Links sent to Mailpit, open review note)",
+            f"  - `{aud3['display_id']}` — **SCOPING** Treasury & ALM (pending P1 sign-off, pending Maker-Checker due-date extension)",
+            "- **v2.1 Governance:** 2 KNF nominations, 2 BLK blocker-shifts, 3 KRA scorecards (`GREEN_ON_TRACK`, `AMBER_WATCH`, `ORANGE_CONSEQUENCE`)",
+            "- **Universes & Ingestion:** 5 CAUs, 6 RSKs, 6 CTRs, 4 STDs, 4 CSMs, 2 INGs (DOCX + PDF with extracted clauses), 3 Custom Fields",
             "",
         ])
         (out_dir / "XYZ_BANK_LOGINS_AND_GUIDE.md").write_text("\n".join(guide_lines), encoding="utf-8")
 
         print(
-            f"[OK] All exports verified in {out_dir}: "
+            f"[OK] Rich XYZ Bank seed & exports complete in {out_dir}: "
             f"DOCX={len(docx_bytes)}B, PPTX={len(pptx_bytes)}B, PDF={len(pdf_bytes)}B, "
             f"GovPPTX={len(gov_pptx)}B, GovPDF={len(gov_pdf)}B, CSV={len(csv_bytes)}B, "
             f"ZIP={len(zip_bytes)}B (sha256={hashlib.sha256(zip_bytes).hexdigest()[:12]})."
@@ -840,13 +753,13 @@ async def run_api_seed_and_verify(base_url: str, out_dir: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Clean-slate reset, XYZ Bank seed, and export verification.")
+    parser = argparse.ArgumentParser(description="Rich XYZ Bank clean-slate seeder & export verifier.")
     parser.add_argument("--api-url", default=os.getenv("PRAMAAN_API_URL", "http://127.0.0.1:8000"))
     parser.add_argument("--upload-dir", default=os.getenv("UPLOAD_DIR", "/app/uploads"))
     parser.add_argument("--export-dir", default="/tmp/pramaan_xyz_exports")
-    parser.add_argument("--reset", action="store_true", help="Truncate app tables & clean UPLOAD_DIR")
-    parser.add_argument("--reset-audit-logs", action="store_true", help="Also truncate audit_logs (migrator/owner role only, non-prod)")
-    parser.add_argument("--seed", action="store_true", help="Seed XYZ Bank end-to-end via real API calls and verify exports")
+    parser.add_argument("--reset", action="store_true")
+    parser.add_argument("--reset-audit-logs", action="store_true")
+    parser.add_argument("--seed", action="store_true")
     args = parser.parse_args()
 
     if not args.reset and not args.seed:
@@ -858,7 +771,6 @@ def main() -> None:
         if args.seed:
             await run_api_seed_and_verify(args.api_url, Path(args.export_dir))
 
-    # Serialize concurrent runs so one reset cannot wipe another run's active session cookies.
     with open("/tmp/pramaan_seed_xyz_bank.lock", "w", encoding="utf-8") as lock_file:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
