@@ -37,10 +37,12 @@ async def get_current_principal(
     now = utc_now()
     if not sess or sess.is_revoked or sess.expires_at_utc < now:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked.")
-    sess.last_activity_utc = now
-    ttl = settings.magic_session_ttl_minutes if sess.session_tier == "AUDITEE_SCOPED" else settings.session_timeout_minutes
-    sess.expires_at_utc = now + timedelta(minutes=ttl)
-    await session.commit()
+    # Throttle sliding-session DB writes to avoid write locks on rapid read-only GETs
+    if request.method != "GET" or (now - sess.last_activity_utc).total_seconds() >= 60:
+        sess.last_activity_utc = now
+        ttl = settings.magic_session_ttl_minutes if sess.session_tier == "AUDITEE_SCOPED" else settings.session_timeout_minutes
+        sess.expires_at_utc = now + timedelta(minutes=ttl)
+        await session.commit()
     return Principal(
         session_id=sess.id,
         session_tier=sess.session_tier,
@@ -58,6 +60,22 @@ async def require_audit_function(
     principal: Principal = Depends(get_current_principal),
 ) -> Principal:
     if principal.session_tier != "PORTAL" or not principal.is_audit_function:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Functional Chinese Wall: is_audit_function=TRUE required.")
+    if principal.role == "ACB_Board_ReadOnly" and request.method != "GET":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ACB_Board_ReadOnly is restricted to GET requests.")
+    return principal
+
+
+async def require_admin_or_audit_function(
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+) -> Principal:
+    """Allows HIA_CAE (audit function) or Sys_Admin (IT admin) on admin/ops routes without weakening Chinese Wall on audit data."""
+    if principal.session_tier != "PORTAL":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Portal session required.")
+    if principal.role == "Sys_Admin":
+        return principal
+    if not principal.is_audit_function:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Functional Chinese Wall: is_audit_function=TRUE required.")
     if principal.role == "ACB_Board_ReadOnly" and request.method != "GET":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="ACB_Board_ReadOnly is restricted to GET requests.")

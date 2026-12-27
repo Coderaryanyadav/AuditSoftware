@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import csv
+from datetime import date, datetime, time, timezone
 from io import StringIO
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.time_utils import format_ist
 from app.models.foundation import AuditLog
@@ -16,17 +18,22 @@ from app.models.foundation import AuditLog
 router = APIRouter(prefix="/logs", tags=["audit-logs"])
 
 
-@router.get("")
-async def list_audit_logs(
-    actor_email: str | None = None,
-    action_type: str | None = None,
-    audit_id_context: str | None = None,
-    record_id: str | None = None,
-    limit: int = Query(default=100, ge=1, le=500),
-    principal: Principal = Depends(require_audit_function),
-    session: AsyncSession = Depends(get_db),
+def _csv_safe(value: object) -> str:
+    s = "" if value is None else str(value)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+
+def _apply_filters(
+    stmt,
+    actor_email: str | None,
+    action_type: str | None,
+    audit_id_context: str | None,
+    record_id: str | None,
+    from_date: date | None,
+    to_date: date | None,
 ):
-    stmt = select(AuditLog)
     if actor_email:
         stmt = stmt.where(AuditLog.actor_email.ilike(f"%{actor_email.strip()}%"))
     if action_type:
@@ -35,7 +42,30 @@ async def list_audit_logs(
         stmt = stmt.where(AuditLog.audit_id_context == audit_id_context.strip().upper())
     if record_id:
         stmt = stmt.where(AuditLog.record_id == record_id.strip().upper())
-    rows = (await session.execute(stmt.order_by(AuditLog.timestamp_utc.desc()).limit(limit))).scalars().all()
+    if from_date:
+        stmt = stmt.where(AuditLog.timestamp_utc >= datetime.combine(from_date, time.min, tzinfo=timezone.utc))
+    if to_date:
+        stmt = stmt.where(AuditLog.timestamp_utc <= datetime.combine(to_date, time.max, tzinfo=timezone.utc))
+    return stmt
+
+
+@router.get("")
+async def list_audit_logs(
+    actor_email: str | None = None,
+    action_type: str | None = None,
+    audit_id_context: str | None = None,
+    record_id: str | None = None,
+    from_date: date | None = None,
+    to_date: date | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    stmt = _apply_filters(
+        select(AuditLog), actor_email, action_type, audit_id_context, record_id, from_date, to_date
+    )
+    rows = (await session.execute(stmt.order_by(AuditLog.timestamp_utc.desc()).offset(offset).limit(limit))).scalars().all()
     return [
         {
             "display_id": r.display_id,
@@ -57,18 +87,59 @@ async def list_audit_logs(
 
 @router.get("/export.csv")
 async def export_audit_logs_csv(
+    request: Request,
+    actor_email: str | None = None,
+    action_type: str | None = None,
+    audit_id_context: str | None = None,
+    record_id: str | None = None,
+    from_date: date | None = None,
+    to_date: date | None = None,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    rows = (await session.execute(select(AuditLog).order_by(AuditLog.timestamp_utc.desc()).limit(5000))).scalars().all()
+    stmt = _apply_filters(
+        select(AuditLog), actor_email, action_type, audit_id_context, record_id, from_date, to_date
+    )
+    rows = (await session.execute(stmt.order_by(AuditLog.timestamp_utc.desc()).limit(5000))).scalars().all()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="LOG",
+        action_type="EXPORT",
+        record_id="AUDIT_LOGS_CSV",
+        new_value_json={"row_count": len(rows)},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
     buf = StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["display_id", "timestamp_ist", "actor_email", "actor_role", "module_name", "record_id", "action_type"])
+    writer.writerow([
+        "display_id", "timestamp_ist", "actor_email", "actor_role",
+        "audit_id_context", "module_name", "record_id", "action_type",
+        "ip_address", "old_value_json", "new_value_json",
+    ])
     for r in rows:
-        writer.writerow([r.display_id, format_ist(r.timestamp_utc), r.actor_email, r.actor_role, r.module_name, r.record_id or "", r.action_type])
+        writer.writerow([
+            _csv_safe(r.display_id),
+            _csv_safe(format_ist(r.timestamp_utc)),
+            _csv_safe(r.actor_email),
+            _csv_safe(r.actor_role),
+            _csv_safe(r.audit_id_context),
+            _csv_safe(r.module_name),
+            _csv_safe(r.record_id),
+            _csv_safe(r.action_type),
+            _csv_safe(r.ip_address),
+            _csv_safe(r.old_value_json),
+            _csv_safe(r.new_value_json),
+        ])
     buf.seek(0)
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="audit_logs.csv"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="audit_logs.csv"',
+            "X-Export-Truncated": "true" if len(rows) >= 5000 else "false",
+        },
     )

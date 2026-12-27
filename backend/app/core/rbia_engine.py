@@ -119,6 +119,8 @@ def validate_methodology_weights(params: Iterable[tuple[str, Decimal]]) -> dict:
     control_sum = Decimal("0.00")
     for axis, weight in params:
         w = q2(weight)
+        if w < Decimal("0.00") or w > HUNDRED:
+            raise ValueError(f"Weightage {w}% must be between 0.00 and 100.00.")
         if axis == "INHERENT":
             inherent_sum += w
         elif axis == "CONTROL":
@@ -127,6 +129,8 @@ def validate_methodology_weights(params: Iterable[tuple[str, Decimal]]) -> dict:
             half = (w / Decimal(2)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
             inherent_sum += half
             control_sum += w - half
+        else:
+            raise ValueError(f"Unknown methodology axis '{axis}'. Must be INHERENT, CONTROL, or SPLIT.")
     inherent_sum = q2(inherent_sum)
     control_sum = q2(control_sum)
     valid = (inherent_sum == HUNDRED) and (control_sum == HUNDRED)
@@ -147,8 +151,23 @@ def score_binary_checklist(answers: Iterable[bool]) -> int:
     return 3
 
 
-def rating_from_numeric_score(score: Decimal) -> str:
+def rating_from_numeric_score(
+    score: Decimal,
+    *,
+    cutoff_low_max: Decimal | None = None,
+    cutoff_medium_max: Decimal | None = None,
+) -> str:
     s = q2(score)
+    if s < Decimal("1.00") or s > Decimal("3.00"):
+        raise ValueError(f"Numeric risk score {s} is outside valid range [1.00, 3.00].")
+    if cutoff_low_max is not None and cutoff_medium_max is not None:
+        lo = q2(cutoff_low_max)
+        med = q2(cutoff_medium_max)
+        if s <= lo:
+            return "L"
+        if s <= med:
+            return "M"
+        return "H"
     for lo, hi, rating in AXIS_CUTOFFS:
         if lo <= s <= hi:
             return rating

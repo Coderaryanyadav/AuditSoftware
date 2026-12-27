@@ -88,6 +88,14 @@ async def request_extension(
         raise HTTPException(status_code=422, detail="new_target_date must be after current target_date.")
     if not payload.justification.strip():
         raise HTTPException(status_code=422, detail="Justification is mandatory.")
+    existing_pending = (
+        await session.execute(
+            text("SELECT id FROM extension_requests WHERE action_plan_id = :act_id AND status = 'PENDING' LIMIT 1"),
+            {"act_id": act_id},
+        )
+    ).scalar_one_or_none()
+    if existing_pending:
+        raise HTTPException(status_code=409, detail="A PENDING extension request already exists for this action plan.")
 
     did = await generate_display_id(session, "ACT", year=utc_now().year)
     res = await session.execute(

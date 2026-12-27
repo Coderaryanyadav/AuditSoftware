@@ -7,13 +7,17 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, require_audit_function
+from app.api.deps import Principal, require_admin_or_audit_function, require_audit_function
+from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.email_service import send_smtp_email
 from app.core.security import generate_opaque_token, sha256_hex
 from app.core.time_utils import utc_now
 from app.models.foundation import MagicLink
 from app.models.modules import AuditIndent
-from app.models.rbia import AuditEntity, Observation
+from app.models.rbia import Audit, AuditEntity, Observation
+
+settings = get_settings()
 
 router = APIRouter(prefix="/automation", tags=["automation"])
 
@@ -26,7 +30,7 @@ def _month_add(year: int, month: int, offset: int) -> tuple[int, int]:
 @router.post("/ensure-partitions")
 async def ensure_audit_log_partitions(
     months_ahead: int = 12,
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     """Idempotently create the next N monthly RANGE (timestamp_utc) partitions for audit_logs."""
@@ -50,7 +54,7 @@ async def ensure_audit_log_partitions(
 
 @router.get("/ceiling-alerts")
 async def get_36_month_ceiling_alerts(
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     """Flag entities approaching or breaching the 36-month RBI Para 51J(3) regulatory ceiling."""
@@ -76,7 +80,7 @@ async def get_36_month_ceiling_alerts(
 
 @router.get("/overdue-escalations")
 async def get_overdue_escalations(
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     """Group open OBS by overdue bucket and flag extension_count >= 2 for ACB watchlist."""
@@ -97,10 +101,13 @@ async def get_overdue_escalations(
 @router.post("/audits/{audit_id}/bulk-dispatch-indents")
 async def bulk_dispatch_indents(
     audit_id: int,
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    """Generate Scoped Magic Links for every OPEN indent inside an audit in one click."""
+    """Generate & email Scoped Magic Links for every OPEN indent inside an audit in one click."""
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
     indents = (
         await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id, AuditIndent.status == "OPEN"))
     ).scalars().all()
@@ -119,6 +126,12 @@ async def bulk_dispatch_indents(
                 issued_by_email=principal.email,
             )
         )
-        dispatched.append({"indent_display_id": ind.display_id, "spoc_email": ind.spoc_email, "magic_path": f"/magic/{raw_token}"})
+        link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
+        await send_smtp_email(
+            recipient=ind.spoc_email,
+            subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
+            body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
+        )
+        dispatched.append({"indent_display_id": ind.display_id, "spoc_email": ind.spoc_email, "emailed": True})
     await session.commit()
     return {"dispatched_count": len(dispatched), "links": dispatched}

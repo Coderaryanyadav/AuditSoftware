@@ -48,23 +48,38 @@ export default function EntitiesPage() {
   async function addEntity(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-    await apiFetch("/api/v1/entities", {
-      method: "POST",
-      body: JSON.stringify({
-        entity_name: entityName,
-        entity_type: entityType,
-        business_activity: activity,
-        department_head_email: ownerEmail,
-        is_fraud_prone: isFraud,
-        is_aml_cft: isAml,
-        is_critical_it: isIt,
-        is_outsourced: isOutsourced,
-      }),
-    });
-    setEntityName(""); setActivity(""); setOwnerEmail("");
-    setIsFraud(false); setIsAml(false); setIsIt(false); setIsOutsourced(false);
+    try {
+      await apiFetch("/api/v1/entities", {
+        method: "POST",
+        body: JSON.stringify({
+          entity_name: entityName,
+          entity_type: entityType,
+          business_activity: activity,
+          department_head_email: ownerEmail,
+          is_fraud_prone: isFraud,
+          is_aml_cft: isAml,
+          is_critical_it: isIt,
+          is_outsourced: isOutsourced,
+        }),
+      });
+      setEntityName(""); setActivity(""); setOwnerEmail("");
+      setIsFraud(false); setIsAml(false); setIsIt(false); setIsOutsourced(false);
+      setShowAdd(false);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create entity.");
+    }
+  }
+
+  function cancelAdd() {
     setShowAdd(false);
-    load();
+    setEntityName("");
+    setActivity("");
+    setOwnerEmail("");
+    setIsFraud(false);
+    setIsAml(false);
+    setIsIt(false);
+    setIsOutsourced(false);
   }
 
   const filtered = catFilter ? rows.filter((r) => r.entity_type === catFilter) : rows;
@@ -107,7 +122,10 @@ export default function EntitiesPage() {
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={isIt} onChange={(e) => setIsIt(e.target.checked)} /> Core IT/System</label>
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={isOutsourced} onChange={(e) => setIsOutsourced(e.target.checked)} /> Outsourced/BC</label>
             </div>
-            <button type="submit" className="h-8 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white">Save ENT</button>
+            <div className="flex gap-2">
+              <button type="button" onClick={cancelAdd} className="h-8 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+              <button type="submit" className="h-8 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white">Save ENT</button>
+            </div>
           </div>
         </form>
       )}

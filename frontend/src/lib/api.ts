@@ -1,5 +1,18 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
+type ErrorDetail = string | { msg?: string; loc?: unknown[] }[] | undefined;
+
+function formatErrorDetail(detail: ErrorDetail, fallback: string): string {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((d) => (d && typeof d === "object" && typeof d.msg === "string" ? d.msg : ""))
+      .filter(Boolean);
+    if (parts.length) return parts.join("; ");
+  }
+  return fallback;
+}
+
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -10,14 +23,14 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     },
   });
   if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
+    let detail: ErrorDetail = undefined;
     try {
-      const data = (await res.json()) as { detail?: string };
-      if (data.detail) detail = data.detail;
+      const data = (await res.json()) as { detail?: ErrorDetail };
+      detail = data.detail;
     } catch {
       // ignore non-JSON error bodies
     }
-    throw new Error(detail);
+    throw new Error(formatErrorDetail(detail, `HTTP ${res.status}`));
   }
   return (await res.json()) as T;
 }

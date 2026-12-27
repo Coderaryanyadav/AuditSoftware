@@ -1,0 +1,1683 @@
+=== PART 07 OF 09 (20 files) ===
+- frontend/src/components/AppShell.tsx
+- frontend/src/components/IdBadge.tsx
+- frontend/src/components/ui/EmptyState.tsx
+- frontend/src/components/ui/PageHeader.tsx
+- frontend/src/components/ui/RatingBadge.tsx
+- frontend/src/components/ui/Skeleton.tsx
+- frontend/src/lib/api.ts
+- frontend/src/store/authStore.ts
+- frontend/tailwind.config.ts
+- frontend/tsconfig.json
+- ops/add_fk_and_log_indexes.sql
+- ops/archive_audit_logs.sh
+- ops/backup_postgres.sh
+- ops/restore_postgres.sh
+- scripts/live_clickthrough.cjs
+- scripts/ralph/CLAUDE.md
+- scripts/ralph/prd.json
+- scripts/ralph/progress.txt
+- scripts/ralph/prompt.md
+- scripts/ralph/ralph.sh
+
+================================================================================
+FILE: frontend/src/components/AppShell.tsx
+================================================================================
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
+
+interface NavItem {
+  href: string;
+  label: string;
+  matchPrefixes: string[];
+  icon: string;
+}
+
+interface SearchHit {
+  module: string;
+  display_id: string;
+  label: string;
+}
+
+const MODULE_ROUTES: Record<string, string> = {
+  ENT: "/entities",
+  MTH: "/methodology",
+  ERA: "/risk-assessment",
+  PLN: "/planning",
+  AUD: "/audits",
+  OBS: "/findings",
+  STD: "/crosswalk",
+  ING: "/ingestion",
+  CAU: "/universes",
+  RSK: "/universes",
+  CTR: "/universes",
+  LOG: "/admin/logs",
+  USR: "/admin/access",
+};
+
+// Clean 7-item core navigation (no Getting Started clutter)
+const NAV_ITEMS: NavItem[] = [
+  { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10" },
+  { href: "/governance", label: "Board Report", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6" },
+  { href: "/entities", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" },
+  { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4" },
+  { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8" },
+  { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
+  { href: "/admin/users", label: "Admin", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" },
+];
+
+const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[] }[] = [
+  {
+    prefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"],
+    tabs: [
+      { href: "/entities", label: "1. Entities" },
+      { href: "/methodology", label: "2. Methodology" },
+      { href: "/risk-assessment", label: "3. Risk Assessment" },
+      { href: "/planning", label: "4. Matrix & Plan" },
+    ],
+  },
+  {
+    prefixes: ["/universes", "/crosswalk", "/ingestion"],
+    tabs: [
+      { href: "/universes", label: "Risk Library" },
+      { href: "/crosswalk", label: "Regulations" },
+      { href: "/ingestion", label: "Upload Circulars" },
+    ],
+  },
+  {
+    prefixes: ["/admin"],
+    tabs: [
+      { href: "/admin/users", label: "Users & Domains" },
+      { href: "/admin/policies", label: "Bank Policies" },
+      { href: "/admin/custom-fields", label: "Custom Fields" },
+      { href: "/admin/logs", label: "Audit Trail" },
+    ],
+  },
+];
+
+const QUICK_CREATE_LINKS = [
+  { href: "/entities", label: "New Entity", desc: "Branch, IT system, or BC" },
+  { href: "/audits", label: "New Audit", desc: "Launch an engagement" },
+  { href: "/findings", label: "New Finding", desc: "View or export reports" },
+  { href: "/ingestion", label: "Upload Circular", desc: "PDF or DOCX regulation" },
+];
+
+const PAGE_TITLES: Record<string, string> = {
+  "/": "Dashboard",
+  "/governance": "Board Report",
+  "/entities": "Planning · Entities",
+  "/methodology": "Planning · Methodology",
+  "/risk-assessment": "Planning · Risk Assessment",
+  "/planning": "Planning · Matrix & Plan",
+  "/universes": "Libraries · Risk Library",
+  "/crosswalk": "Libraries · Regulations",
+  "/ingestion": "Libraries · Upload Circulars",
+  "/audits": "Audits",
+  "/findings": "Findings & Reports",
+  "/admin/users": "Admin · Users & Domains",
+  "/admin/access": "Admin · Users & Domains",
+  "/admin/custom-fields": "Admin · Custom Fields",
+  "/admin/logs": "Admin · Audit Trail",
+};
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
+  const createWrapRef = useRef<HTMLDivElement>(null);
+
+  const { email, role, expiresAtUtc, financialYear, setSession, setFinancialYear, clearSession } = useAuthStore();
+  const [authChecked, setAuthChecked] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [remaining, setRemaining] = useState<string>("30:00");
+  const [searchQ, setSearchQ] = useState("");
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    const savedCol = window.localStorage.getItem("sentinel_sidebar_collapsed");
+    if (savedCol === "1") setCollapsed(true);
+    const savedFy = window.localStorage.getItem("sentinel_fy");
+    if (savedFy) setFinancialYear(savedFy);
+  }, [setFinancialYear]);
+
+  const toggleCollapsed = useCallback(() => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      window.localStorage.setItem("sentinel_sidebar_collapsed", next ? "1" : "0");
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ email: string; role: string; session_tier: string; expires_at_utc: string }>("/api/v1/auth/me")
+      .then((me) => {
+        if (!active) return;
+        setSession({
+          email: me.email,
+          role: me.role,
+          sessionTier: me.session_tier,
+          expiresAtUtc: me.expires_at_utc,
+        });
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        clearSession();
+        router.replace("/login");
+      });
+    return () => {
+      active = false;
+    };
+  }, [setSession, clearSession, router]);
+
+  useEffect(() => {
+    setMobileOpen(false);
+    setSearchOpen(false);
+    setCreateOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
+      } else if (e.key === "Escape") {
+        setSearchOpen(false);
+        setCreateOpen(false);
+        setMobileOpen(false);
+      }
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) setSearchOpen(false);
+      if (createWrapRef.current && !createWrapRef.current.contains(e.target as Node)) setCreateOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onClickOutside);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onClickOutside);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!expiresAtUtc) return;
+    const timer = setInterval(() => {
+      const ms = new Date(expiresAtUtc).getTime() - Date.now();
+      if (ms <= 0) {
+        clearInterval(timer);
+        setRemaining("00:00");
+        clearSession();
+        router.replace("/login");
+        return;
+      }
+      const mins = Math.floor(ms / 60000);
+      const secs = Math.floor((ms % 60000) / 1000);
+      setRemaining(`${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [expiresAtUtc, clearSession, router]);
+
+  async function onLogout() {
+    try {
+      await apiFetch("/api/v1/auth/logout", { method: "POST" });
+    } finally {
+      clearSession();
+      router.replace("/login");
+    }
+  }
+
+  async function onSearch(e: React.FormEvent) {
+    e.preventDefault();
+    const q = searchQ.trim();
+    if (!q) {
+      setSearchHits([]);
+      return;
+    }
+    setSearching(true);
+    setSearchOpen(true);
+    try {
+      const res = await apiFetch<{ results: SearchHit[] }>(`/api/v1/search?q=${encodeURIComponent(q)}`);
+      setSearchHits(res.results);
+    } catch {
+      setSearchHits([]);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  const isNavActive = (item: NavItem) =>
+    item.href === "/" ? pathname === "/" : item.matchPrefixes.some((p) => pathname.startsWith(p));
+
+  const pageTitle = PAGE_TITLES[pathname] ?? "PRAMAAN";
+  const isTtlWarning = remaining !== "30:00" && remaining < "05:00";
+
+  const sidebarContent = (isCompact: boolean) => (
+    <>
+      <div className="flex h-16 items-center justify-between border-b border-white/15 px-4">
+        <div className="flex items-center gap-3 overflow-hidden">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sky-400/50 bg-sky-500/20 text-sky-300 shadow-inner">
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            </svg>
+          </div>
+          {!isCompact && (
+            <div className="leading-tight">
+              <div className="text-[17px] font-bold tracking-wider text-white">PRAMAAN</div>
+              <div className="text-[11px] font-semibold tracking-widest text-sky-300">SFB RBIA PLATFORM</div>
+            </div>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={toggleCollapsed}
+          title={isCompact ? "Expand sidebar" : "Collapse sidebar"}
+          aria-label={isCompact ? "Expand sidebar" : "Collapse sidebar"}
+          className="hidden rounded border border-white/15 p-1 text-slate-300 transition-colors duration-150 hover:bg-white/10 lg:inline-flex"
+        >
+          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d={isCompact ? "M13 5l7 7-7 7M5 5l7 7-7 7" : "M11 19l-7-7 7-7M19 19l-7-7 7-7"} />
+          </svg>
+        </button>
+      </div>
+
+      <nav className="flex-1 space-y-1.5 overflow-y-auto p-3.5">
+        {NAV_ITEMS.map((item) => {
+          const active = isNavActive(item);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              title={isCompact ? item.label : undefined}
+              className={`relative flex items-center gap-3.5 rounded-lg px-4 py-3 text-[15px] font-semibold transition-colors ${
+                active
+                  ? "bg-[#1B314D] text-white shadow-sm ring-1 ring-white/15 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-1 before:rounded-r before:bg-sky-400"
+                  : "text-slate-200 hover:bg-white/10 hover:text-white"
+              } ${isCompact ? "justify-center px-2" : ""}`}
+            >
+              <svg className={`h-5 w-5 shrink-0 ${active ? "text-sky-300" : "text-slate-300"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
+                <path d={item.icon} />
+              </svg>
+              {!isCompact && <span className="truncate">{item.label}</span>}
+            </Link>
+          );
+        })}
+      </nav>
+
+      <div className="m-3 rounded-xl border border-white/15 bg-white/10 p-3.5">
+        {isCompact ? (
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Sign out"
+            className="flex w-full items-center justify-center rounded-lg py-1.5 text-slate-200 hover:bg-white/10 hover:text-white"
+          >
+            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+            </svg>
+          </button>
+        ) : (
+          <>
+            <div className="truncate text-[14px] font-semibold text-white">{email ?? "—"}</div>
+            <div className="mt-0.5 font-mono text-[12px] font-medium text-sky-300">{role ?? "UNAUTH"}</div>
+            <div className="mt-2.5 flex items-center justify-between border-t border-white/15 pt-2">
+              <span className={`font-mono text-[12px] font-medium tabular-nums ${isTtlWarning ? "text-amber-300" : "text-slate-200"}`}>
+                TTL {remaining}
+              </span>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="text-[12px] font-semibold text-white hover:text-sky-200"
+              >
+                Sign out
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex min-h-screen overflow-x-hidden bg-[#E9EEF4] text-[#0F172A]">
+      <aside className={`${collapsed ? "w-16" : "w-64"} hidden shrink-0 flex-col bg-[#0B1728] text-slate-100 transition-all lg:flex print:hidden`}>
+        {sidebarContent(collapsed)}
+      </aside>
+
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="fixed inset-0 bg-slate-900/50" onClick={() => setMobileOpen(false)} />
+          <aside className="relative z-10 flex w-[228px] flex-col bg-[#0F1E33] text-slate-200">
+            {sidebarContent(false)}
+          </aside>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
+        <header className="sticky top-0 z-30 flex h-14 min-w-0 items-center justify-between gap-2 border-b border-[#E5E9F0] bg-white/95 px-4 backdrop-blur-sm">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open menu"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E9F0] text-slate-700 lg:hidden"
+            >
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+            <h2 className="truncate text-[15px] font-semibold text-[#0F172A]">{pageTitle}</h2>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {/* Global + New Quick-Create Button */}
+            <div ref={createWrapRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setCreateOpen((v) => !v)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B]"
+              >
+                <span>+ New</span>
+                <kbd className="rounded border border-white/20 bg-white/10 px-1 py-0.5 font-mono text-[9px] text-slate-200">
+                  N
+                </kbd>
+              </button>
+              {createOpen && (
+                <div className="absolute right-0 top-9 z-40 w-56 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white py-1 shadow-lg">
+                  {QUICK_CREATE_LINKS.map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setCreateOpen(false)}
+                      className="block px-3.5 py-2 hover:bg-slate-50"
+                    >
+                      <div className="text-xs font-semibold text-[#0F172A]">{item.label}</div>
+                      <div className="text-[11px] text-slate-500">{item.desc}</div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div ref={searchWrapRef} className="relative">
+              <form onSubmit={onSearch} className="relative flex items-center">
+                <svg className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  ref={searchInputRef}
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  onFocus={() => searchHits.length > 0 && setSearchOpen(true)}
+                  placeholder="Search IDs"
+                  className="h-8 w-36 rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] pl-8 pr-9 text-[12px] text-slate-800 placeholder:text-slate-400 focus:border-[#0F172A] focus:bg-white focus:outline-none sm:w-44"
+                />
+                <kbd className="pointer-events-none absolute right-2 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[9px] text-slate-400">
+                  ⌘K
+                </kbd>
+              </form>
+
+              {searchOpen && (
+                <div className="absolute right-0 top-9 z-40 w-80 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-lg">
+                  <div className="border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    {searching ? "Searching…" : `${searchHits.length} result(s)`}
+                  </div>
+                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+                    {searchHits.length === 0 && !searching ? (
+                      <div className="px-3 py-4 text-center text-xs text-slate-500">No matching ID found.</div>
+                    ) : (
+                      searchHits.map((hit) => (
+                        <Link
+                          key={hit.display_id}
+                          href={MODULE_ROUTES[hit.module] ?? "/"}
+                          onClick={() => setSearchOpen(false)}
+                          className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-[11px] font-semibold text-[#0F172A]">{hit.display_id}</div>
+                            <div className="truncate text-[11px] text-slate-500">{hit.label}</div>
+                          </div>
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                            {hit.module}
+                          </span>
+                        </Link>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <select
+              aria-label="Financial Year"
+              value={financialYear}
+              onChange={(e) => setFinancialYear(e.target.value)}
+              className="hidden h-8 rounded-lg border border-[#E5E9F0] bg-white px-2.5 font-mono text-[11px] font-medium text-slate-700 focus:outline-none md:block"
+            >
+              <option value="FY 2026-27">FY 2026-27</option>
+              <option value="FY 2025-26">FY 2025-26</option>
+              <option value="FY 2027-28">FY 2027-28</option>
+            </select>
+
+            <span className="hidden rounded-lg border border-[#E5E9F0] bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#0F172A] sm:inline-block">
+              {role ?? "UNAUTH"}
+            </span>
+
+            <span
+              className={`hidden h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[11px] font-medium tabular-nums sm:inline-flex ${
+                isTtlWarning ? "border-amber-300 bg-amber-50 text-amber-800" : "border-[#E5E9F0] bg-[#F8FAFC] text-slate-700"
+              }`}
+            >
+              {remaining}
+            </span>
+          </div>
+        </header>
+
+        <main className="min-w-0 flex-1 overflow-x-hidden p-5">
+          {(() => {
+            const group = SECTION_TABS.find((g) => g.prefixes.some((p) => pathname.startsWith(p)));
+            if (!group) return null;
+            return (
+              <div className="mb-4 flex flex-wrap gap-1.5 border-b border-[#E5E9F0] pb-2.5">
+                {group.tabs.map((t) => {
+                  const active = pathname === t.href || (t.href === "/admin/users" && pathname === "/admin/access");
+                  return (
+                    <Link
+                      key={t.href}
+                      href={t.href}
+                      className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                        active
+                          ? "bg-[#0F2540] text-white shadow-sm"
+                          : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {t.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            );
+          })()}
+          {authChecked ? (
+            children
+          ) : (
+            <div className="flex min-h-[240px] items-center justify-center rounded-xl border border-[#E5E9F0] bg-white text-xs font-medium text-slate-500">
+              Verifying session…
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+================================================================================
+FILE: frontend/src/components/IdBadge.tsx
+================================================================================
+"use client";
+
+import { useState } from "react";
+
+const PREFIX_STYLES: Record<string, string> = {
+  ENT: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100",
+  MTH: "border-purple-200 bg-purple-50 text-purple-800 hover:bg-purple-100",
+  ERA: "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100",
+  PLN: "border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100",
+  AUD: "border-cyan-200 bg-cyan-50 text-cyan-800 hover:bg-cyan-100",
+  CAU: "border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100",
+  RSK: "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100",
+  CTR: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
+  STD: "border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100",
+  CSM: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
+  ING: "border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100",
+  IND: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
+  CHK: "border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100",
+  OBS: "border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100",
+  ACT: "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100",
+  RCA: "border-fuchsia-200 bg-fuchsia-50 text-fuchsia-800 hover:bg-fuchsia-100",
+  USR: "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100",
+  DSH: "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100",
+  LOG: "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100",
+};
+
+export function IdBadge({ id }: { id: string }) {
+  const [copied, setCopied] = useState(false);
+  const prefix = id.slice(0, 3).toUpperCase();
+  const tone = PREFIX_STYLES[prefix] ?? "border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100";
+
+  async function onCopy() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    } catch {
+      // clipboard blocked
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={onCopy}
+      aria-label={copied ? `Copied ${id}` : `Copy ID ${id}`}
+      title="Click to copy 18-character ID"
+      className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums transition-colors duration-150 ${tone}`}
+    >
+      <span>{id}</span>
+      {copied ? (
+        <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5} aria-hidden="true">
+          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+        </svg>
+      ) : (
+        <svg className="h-3 w-3 opacity-60" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      )}
+    </button>
+  );
+}
+
+================================================================================
+FILE: frontend/src/components/ui/EmptyState.tsx
+================================================================================
+import type { ReactNode } from "react";
+
+interface EmptyStateProps {
+  title: string;
+  description: string;
+  action?: ReactNode;
+}
+
+export function EmptyState({ title, description, action }: EmptyStateProps) {
+  return (
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center">
+      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-100 text-slate-500">
+        <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.75}>
+          <path d="M20 13V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7m16 0v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-5m16 0h-2.586a1 1 0 0 0-.707.293l-2.414 2.414a1 1 0 0 1-.707.293h-3.172a1 1 0 0 1-.707-.293l-2.414-2.414A1 1 0 0 0 6.586 13H4" />
+        </svg>
+      </div>
+      <div className="mt-3 text-sm font-semibold text-[#0F172A]">{title}</div>
+      <p className="mt-1 max-w-sm text-xs text-slate-500">{description}</p>
+      {action && <div className="mt-4">{action}</div>}
+    </div>
+  );
+}
+
+================================================================================
+FILE: frontend/src/components/ui/PageHeader.tsx
+================================================================================
+"use client";
+
+import type { ReactNode } from "react";
+import { useRouter } from "next/navigation";
+
+interface PageHeaderProps {
+  title: string;
+  code?: string;
+  subtitle: string;
+  actions?: ReactNode;
+}
+
+export function PageHeader({ title, code, subtitle, actions }: PageHeaderProps) {
+  const router = useRouter();
+  return (
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white px-5 py-4 shadow-sm">
+      <div className="flex min-w-0 items-start gap-3">
+        <button
+          type="button"
+          onClick={() => router.back()}
+          aria-label="Go back"
+          title="Go back"
+          className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F4F6F9] text-slate-600 hover:bg-slate-200/70 hover:text-[#0F2942] print:hidden"
+        >
+          ←
+        </button>
+        <div className="min-w-0">
+          <h1 className="flex flex-wrap items-center gap-2 text-base font-semibold text-[#0F172A]">
+            <span>{title}</span>
+            {code && <span className="font-mono text-xs font-medium text-slate-500">({code})</span>}
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500">{subtitle}</p>
+        </div>
+      </div>
+      {actions && <div className="flex flex-wrap items-center gap-2 text-xs">{actions}</div>}
+    </div>
+  );
+}
+
+================================================================================
+FILE: frontend/src/components/ui/RatingBadge.tsx
+================================================================================
+export function RatingBadge({ rating }: { rating: string }) {
+  const val = rating.trim().toUpperCase();
+  const styles =
+    val === "H" || val === "EH" || val === "VH"
+      ? "border-rose-200 bg-rose-50 text-rose-800"
+      : val === "M"
+      ? "border-amber-200 bg-amber-50 text-amber-800"
+      : "border-emerald-200 bg-emerald-50 text-emerald-800";
+
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold ${styles}`}>
+      {val}
+    </span>
+  );
+}
+
+================================================================================
+FILE: frontend/src/components/ui/Skeleton.tsx
+================================================================================
+export function KpiSkeletonGrid({ count = 4 }: { count?: number }) {
+  return (
+    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
+      {Array.from({ length: count }).map((_, i) => (
+        <div key={i} className="animate-pulse rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+          <div className="h-3 w-28 rounded bg-slate-200" />
+          <div className="mt-3 h-7 w-16 rounded bg-slate-200" />
+          <div className="mt-2 h-2.5 w-32 rounded bg-slate-100" />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function PanelSkeleton({ heightClass = "h-56" }: { heightClass?: string }) {
+  return (
+    <div className={`animate-pulse rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm ${heightClass}`}>
+      <div className="h-4 w-48 rounded bg-slate-200" />
+      <div className="mt-4 space-y-3">
+        <div className="h-3 w-full rounded bg-slate-100" />
+        <div className="h-3 w-5/6 rounded bg-slate-100" />
+        <div className="h-3 w-4/6 rounded bg-slate-100" />
+        <div className="h-3 w-3/6 rounded bg-slate-100" />
+      </div>
+    </div>
+  );
+}
+
+================================================================================
+FILE: frontend/src/lib/api.ts
+================================================================================
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+type ErrorDetail = string | { msg?: string; loc?: unknown[] }[] | undefined;
+
+function formatErrorDetail(detail: ErrorDetail, fallback: string): string {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((d) => (d && typeof d === "object" && typeof d.msg === "string" ? d.msg : ""))
+      .filter(Boolean);
+    if (parts.length) return parts.join("; ");
+  }
+  return fallback;
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...(init.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let detail: ErrorDetail = undefined;
+    try {
+      const data = (await res.json()) as { detail?: ErrorDetail };
+      detail = data.detail;
+    } catch {
+      // ignore non-JSON error bodies
+    }
+    throw new Error(formatErrorDetail(detail, `HTTP ${res.status}`));
+  }
+  return (await res.json()) as T;
+}
+
+export function formatIst(isoUtc: string | null | undefined): string {
+  if (!isoUtc) return "—";
+  const d = new Date(isoUtc);
+  if (Number.isNaN(d.getTime())) return isoUtc;
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d) + " IST";
+}
+
+================================================================================
+FILE: frontend/src/store/authStore.ts
+================================================================================
+import { create } from "zustand";
+
+interface AuthState {
+  email: string | null;
+  role: string | null;
+  sessionTier: string | null;
+  expiresAtUtc: string | null;
+  financialYear: string;
+  setSession: (s: { email: string; role: string; sessionTier: string; expiresAtUtc: string }) => void;
+  setFinancialYear: (fy: string) => void;
+  clearSession: () => void;
+}
+
+export const useAuthStore = create<AuthState>((set) => ({
+  email: null,
+  role: null,
+  sessionTier: null,
+  expiresAtUtc: null,
+  financialYear: "FY 2026-27",
+  setSession: (s) =>
+    set({
+      email: s.email,
+      role: s.role,
+      sessionTier: s.sessionTier,
+      expiresAtUtc: s.expiresAtUtc,
+    }),
+  setFinancialYear: (fy) => {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("sentinel_fy", fy);
+    }
+    set({ financialYear: fy });
+  },
+  clearSession: () => set({ email: null, role: null, sessionTier: null, expiresAtUtc: null }),
+}));
+
+================================================================================
+FILE: frontend/tailwind.config.ts
+================================================================================
+import type { Config } from "tailwindcss";
+
+const config: Config = {
+  content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
+  theme: {
+    extend: {
+      fontFamily: {
+        sans: [
+          "-apple-system",
+          "BlinkMacSystemFont",
+          '"SF Pro Text"',
+          '"SF Pro Display"',
+          '"Segoe UI"',
+          "Roboto",
+          '"Helvetica Neue"',
+          "Arial",
+          "system-ui",
+          "sans-serif",
+        ],
+        mono: [
+          '"SF Mono"',
+          "ui-monospace",
+          "SFMono-Regular",
+          "Menlo",
+          "Monaco",
+          "Consolas",
+          "monospace",
+        ],
+      },
+    },
+  },
+  plugins: [],
+};
+
+export default config;
+
+================================================================================
+FILE: frontend/tsconfig.json
+================================================================================
+{
+  "compilerOptions": {
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": false,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": { "@/*": ["./src/*"] }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+
+================================================================================
+FILE: ops/add_fk_and_log_indexes.sql
+================================================================================
+-- Sentinel RBIA: PostgreSQL Foreign Key & WORM Audit Log Indexes
+-- Generated from wshobson-postgresql-table-design + addy-performance-optimization audit
+
+CREATE INDEX IF NOT EXISTS ix_auth_sessions_user_id ON auth_sessions (user_id);
+CREATE INDEX IF NOT EXISTS ix_audit_entities_parent_entity_id ON audit_entities (parent_entity_id);
+CREATE INDEX IF NOT EXISTS ix_methodology_parameters_methodology_id ON methodology_parameters (methodology_id);
+CREATE INDEX IF NOT EXISTS ix_entity_risk_assessments_entity_id ON entity_risk_assessments (entity_id);
+CREATE INDEX IF NOT EXISTS ix_entity_risk_assessments_methodology_id ON entity_risk_assessments (methodology_id);
+CREATE INDEX IF NOT EXISTS ix_annual_audit_plans_entity_id ON annual_audit_plans (entity_id);
+CREATE INDEX IF NOT EXISTS ix_annual_audit_plans_era_id ON annual_audit_plans (era_id);
+CREATE INDEX IF NOT EXISTS ix_audits_entity_id ON audits (entity_id);
+CREATE INDEX IF NOT EXISTS ix_audits_plan_id ON audits (plan_id);
+CREATE INDEX IF NOT EXISTS ix_audit_scope_risks_audit_id ON audit_scope_risks (audit_id);
+CREATE INDEX IF NOT EXISTS ix_observations_audit_id ON observations (audit_id);
+CREATE INDEX IF NOT EXISTS ix_observations_scope_risk_id ON observations (scope_risk_id);
+CREATE INDEX IF NOT EXISTS ix_action_plans_observation_id ON action_plans (observation_id);
+CREATE INDEX IF NOT EXISTS ix_master_risks_cause_id ON master_risks (cause_id);
+CREATE INDEX IF NOT EXISTS ix_master_controls_risk_id ON master_controls (risk_id);
+CREATE INDEX IF NOT EXISTS ix_master_indent_templates_control_id ON master_indent_templates (control_id);
+CREATE INDEX IF NOT EXISTS ix_master_checklist_templates_control_id ON master_checklist_templates (control_id);
+CREATE INDEX IF NOT EXISTS ix_control_standard_mapping_control_id ON control_standard_mapping (control_id);
+CREATE INDEX IF NOT EXISTS ix_control_standard_mapping_standard_clause_id ON control_standard_mapping (standard_clause_id);
+CREATE INDEX IF NOT EXISTS ix_ingestion_staging_items_ingestion_id ON ingestion_staging_items (ingestion_id);
+CREATE INDEX IF NOT EXISTS ix_ingestion_staging_items_duplicate_control_id ON ingestion_staging_items (duplicate_control_id);
+CREATE INDEX IF NOT EXISTS ix_audit_indents_audit_id ON audit_indents (audit_id);
+CREATE INDEX IF NOT EXISTS ix_audit_indents_scope_risk_id ON audit_indents (scope_risk_id);
+CREATE INDEX IF NOT EXISTS ix_audit_checklists_audit_id ON audit_checklists (audit_id);
+CREATE INDEX IF NOT EXISTS ix_audit_checklists_scope_risk_id ON audit_checklists (scope_risk_id);
+CREATE INDEX IF NOT EXISTS ix_audit_checklists_indent_id ON audit_checklists (indent_id);
+CREATE INDEX IF NOT EXISTS ix_observation_rcas_observation_id ON observation_rcas (observation_id);
+
+-- Partitioned audit_logs search & time-series indexes
+CREATE INDEX IF NOT EXISTS ix_audit_logs_timestamp_brin ON audit_logs USING brin (timestamp_utc);
+CREATE INDEX IF NOT EXISTS ix_audit_logs_actor_action ON audit_logs (actor_email, action_type);
+
+================================================================================
+FILE: ops/archive_audit_logs.sh
+================================================================================
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Export old monthly audit_logs partition to WORM-ready cold storage (10-year RBI retention)
+if [[ $# -lt 1 ]]; then
+  echo "Usage: $0 <partition_table_name e.g. audit_logs_2026_01>" >&2
+  exit 1
+fi
+
+PART="$1"
+ARCHIVE_DIR="${ARCHIVE_DIR:-./worm_archive}"
+DB_NAME="${POSTGRES_DB:-sfb_rbia}"
+DB_USER="${POSTGRES_USER:-rbia_app}"
+OUT_FILE="${ARCHIVE_DIR}/${PART}.csv.gz"
+
+mkdir -p "${ARCHIVE_DIR}"
+psql -U "${DB_USER}" -d "${DB_NAME}" -c "\COPY ${PART} TO STDOUT WITH CSV HEADER" | gzip > "${OUT_FILE}"
+sha256sum "${OUT_FILE}" > "${OUT_FILE}.sha256"
+echo "Archived WORM partition: ${OUT_FILE}"
+
+================================================================================
+FILE: ops/backup_postgres.sh
+================================================================================
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Daily encrypted PostgreSQL backup with SHA-256 integrity manifest (BCP/DR RPO)
+BACKUP_DIR="${BACKUP_DIR:-./backups}"
+DB_NAME="${POSTGRES_DB:-sfb_rbia}"
+DB_USER="${POSTGRES_USER:-rbia_app}"
+TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+OUT_FILE="${BACKUP_DIR}/${DB_NAME}_${TIMESTAMP}.sql.gz"
+
+mkdir -p "${BACKUP_DIR}"
+pg_dump -U "${DB_USER}" -d "${DB_NAME}" | gzip > "${OUT_FILE}"
+
+if [[ -n "${BACKUP_PASSPHRASE:-}" ]]; then
+  openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_PASSPHRASE \
+    -in "${OUT_FILE}" -out "${OUT_FILE}.enc"
+  rm -f "${OUT_FILE}"
+  OUT_FILE="${OUT_FILE}.enc"
+fi
+
+sha256sum "${OUT_FILE}" > "${OUT_FILE}.sha256"
+echo "Backup complete: ${OUT_FILE}"
+
+================================================================================
+FILE: ops/restore_postgres.sh
+================================================================================
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Verified PostgreSQL restore procedure (BCP/DR RTO drill)
+if [[ $# -lt 1 ]]; then
+  echo "Usage: $0 <backup_file.sql.gz[.enc]>" >&2
+  exit 1
+fi
+
+BACKUP_FILE="$1"
+DB_NAME="${POSTGRES_DB:-sfb_rbia}"
+DB_USER="${POSTGRES_USER:-rbia_app}"
+
+if [[ -f "${BACKUP_FILE}.sha256" ]]; then
+  sha256sum -c "${BACKUP_FILE}.sha256"
+fi
+
+if [[ "${BACKUP_FILE}" == *.enc ]]; then
+  : "${BACKUP_PASSPHRASE:?Set BACKUP_PASSPHRASE to decrypt backup}"
+  openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_PASSPHRASE -in "${BACKUP_FILE}" \
+    | gunzip | psql -U "${DB_USER}" -d "${DB_NAME}"
+else
+  gunzip -c "${BACKUP_FILE}" | psql -U "${DB_USER}" -d "${DB_NAME}"
+fi
+
+echo "Restore completed into database: ${DB_NAME}"
+
+================================================================================
+FILE: scripts/live_clickthrough.cjs
+================================================================================
+/* Live headless browser click-through for PRAMAAN (http://localhost:3000).
+ * Captures console.error, uncaught pageerror, failed network responses (>=400),
+ * logs in with a real Mailpit OTP, and clicks primary actions on every route.
+ *
+ * Run:
+ *   NODE_PATH=/tmp/rbia-pw/node_modules node scripts/live_clickthrough.cjs
+ */
+const fs = require("fs");
+const { chromium } = require("playwright");
+
+const APP_URL = process.env.APP_URL || "http://localhost:3000";
+const MAILPIT_URL = process.env.MAILPIT_URL || "http://localhost:8025";
+const EMAIL = process.env.HIA_EMAIL || "hia@yourbank.com";
+const PDF_PATH = "/tmp/rbia-ui-test.pdf";
+
+const issues = [];
+const passes = [];
+
+function pass(msg) {
+  passes.push(msg);
+  console.log(`[PASS] ${msg}`);
+}
+function fail(msg) {
+  issues.push(msg);
+  console.log(`[FAIL] ${msg}`);
+}
+
+function makePdf() {
+  fs.writeFileSync(
+    PDF_PATH,
+    "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+      "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+      "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n" +
+      "trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+  );
+}
+
+async function mailpitMessages() {
+  const res = await fetch(`${MAILPIT_URL}/api/v1/messages?limit=50`);
+  if (!res.ok) throw new Error(`Mailpit list failed: ${res.status}`);
+  return res.json();
+}
+async function mailpitOtp(priorIds) {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const data = await mailpitMessages();
+    const hit = (data.messages || []).find(
+      (m) =>
+        !priorIds.has(m.ID) &&
+        (m.To || []).some((t) => (t.Address || "").toLowerCase() === EMAIL.toLowerCase())
+    );
+    if (hit) {
+      const detail = await fetch(`${MAILPIT_URL}/api/v1/message/${hit.ID}`).then((r) => r.json());
+      const text = `${detail.Text || ""} ${detail.HTML || ""} ${detail.Snippet || ""}`;
+      const m = text.match(/\b(\d{6})\b/);
+      if (!m) throw new Error("Could not parse OTP from Mailpit message");
+      return m[1];
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  throw new Error("No OTP message arrived in Mailpit");
+}
+
+(async () => {
+  makePdf();
+  const suffix = Date.now();
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+  const page = await context.newPage();
+
+  // Global browser error listeners
+  page.on("console", (msg) => {
+    if (msg.type() === "error") fail(`console.error @ ${page.url()}: ${msg.text()}`);
+  });
+  page.on("pageerror", (err) => {
+    fail(`pageerror @ ${page.url()}: ${err.message}`);
+  });
+  page.on("response", async (res) => {
+    if (res.status() >= 400) {
+      let body = "";
+      try {
+        body = (await res.text()).slice(0, 300);
+      } catch {}
+      fail(`HTTP ${res.status()} ${res.request().method()} ${res.url()} :: ${body}`);
+    }
+  });
+  page.on("requestfailed", (req) => {
+    const f = req.failure();
+    fail(`requestfailed ${req.method()} ${req.url()} :: ${f ? f.errorText : "unknown"}`);
+  });
+
+  async function step(name, fn) {
+    try {
+      await fn();
+      pass(name);
+    } catch (e) {
+      fail(`${name} :: ${e.message.split("\n")[0]}`);
+    }
+  }
+
+  async function waitResp(method, pathname, expected, action, timeout = 20000) {
+    const [resp] = await Promise.all([
+      page.waitForResponse(
+        (r) => {
+          const u = new URL(r.url());
+          return u.pathname === pathname && r.request().method() === method;
+        },
+        { timeout }
+      ),
+      action(),
+    ]);
+    if (!expected.includes(resp.status())) {
+      let body = "";
+      try {
+        body = (await resp.text()).slice(0, 300);
+      } catch {}
+      throw new Error(`${method} ${pathname} returned ${resp.status()} :: ${body}`);
+    }
+    return resp;
+  }
+
+  // --------------------------------------------------------------- LOGIN
+  await step("Login via /login with real Mailpit OTP", async () => {
+    const prior = await mailpitMessages();
+    const priorIds = new Set((prior.messages || []).map((m) => m.ID));
+    await page.goto(`${APP_URL}/login`, { waitUntil: "networkidle" });
+    await page.fill('input[type="email"]', EMAIL);
+    await waitResp("POST", "/api/v1/auth/request-otp", [200], async () => {
+      await page.getByRole("button", { name: /Request 6-Digit OTP/i }).click();
+    });
+    const otp = await mailpitOtp(priorIds);
+    await page.fill('input[placeholder="000000"]', otp);
+    await waitResp("POST", "/api/v1/auth/verify-otp", [200], async () => {
+      await page.getByRole("button", { name: /Verify & Enter Portal/i }).click();
+    });
+    await page.waitForURL(`${APP_URL}/`, { timeout: 15000 });
+    await page.waitForLoadState("networkidle");
+    const bodyText = await page.locator("body").innerText();
+    if (!/Dashboard/.test(bodyText)) throw new Error("Dashboard did not render after login");
+  });
+
+  // ----------------------------------------------------------- DASHBOARD
+  await step("Route / (dashboard) renders and quick modal closes", async () => {
+    await page.goto(`${APP_URL}/`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /Add Entity \(Quick Modal\)/i }).click();
+    await page.getByRole("button", { name: /^Close$/i }).click();
+  });
+
+  // ---------------------------------------------------------- GOVERNANCE
+  await step("Route /governance loads all 5 tabs D1-D5", async () => {
+    await page.goto(`${APP_URL}/governance`, { waitUntil: "networkidle" });
+    for (const [tab, label] of [
+      ["D2", "2. Audit Plan & Coverage"],
+      ["D3", "3. Risk Posture"],
+      ["D4", "4. Systemic RCA"],
+      ["D5", "5. RBI Compliance"],
+      ["D1", "1. Observations & Aging"],
+    ]) {
+      await waitResp("GET", `/api/v1/governance/metrics/${tab}`, [200], async () => {
+        await page.getByRole("button", { name: new RegExp(label.replace(/[()]/g, "\\$&")) }).click();
+      });
+      await page.waitForLoadState("networkidle");
+    }
+  });
+
+  // ------------------------------------------------------------ ENTITIES
+  await step("Route /entities + Add Entity form submit and Cancel", async () => {
+    await page.goto(`${APP_URL}/entities`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /\+ Add Entity/i }).click();
+    await page.fill('input[placeholder="Entity Name"]', `UI Entity ${suffix}`);
+    await page.selectOption("form select", "BRANCH");
+    await page.fill('input[placeholder="Business Activity"]', "Branch retail operations");
+    await page.fill('input[placeholder="Dept Head Email"]', "branch.head@yourbank.com");
+    await waitResp("POST", "/api/v1/entities", [201], async () => {
+      await page.getByRole("button", { name: /Save ENT/i }).click();
+    });
+    await page.getByText(`UI Entity ${suffix}`).waitFor({ timeout: 10000 });
+    // Cancel handler check
+    await page.getByRole("button", { name: /\+ Add Entity/i }).click();
+    const cancelBtn = page.getByRole("button", { name: /^Cancel$/i });
+    if ((await cancelBtn.count()) === 0) throw new Error("Missing Cancel button on Add Entity form");
+    await cancelBtn.click();
+    if ((await page.locator('input[placeholder="Entity Name"]').count()) !== 0)
+      throw new Error("Cancel did not close Add Entity form");
+  });
+
+  // --------------------------------------------------------- METHODOLOGY
+  await step("Route /methodology + spawn draft + load benchmark + upload PDF + lock", async () => {
+    await page.goto(`${APP_URL}/methodology`, { waitUntil: "networkidle" });
+    await page.fill('input[placeholder^="New Methodology Name"]', `UI Methodology ${suffix}`);
+    const createResp = await waitResp("POST", "/api/v1/methodologies", [201], async () => {
+      await page.getByRole("button", { name: /\+ Spawn Draft Version/i }).click();
+    });
+    const created = await createResp.json();
+    // Select the newly created draft in the version dropdown
+    const versionSelect = page.locator("select").first();
+    await versionSelect.selectOption(String(created.id));
+    await waitResp("POST", `/api/v1/methodologies/${created.id}/load-sfb-benchmark`, [200], async () => {
+      await page.getByRole("button", { name: /Load SFB Industry Benchmark/i }).click();
+    });
+    await page.getByText(/Loaded SFB Industry Benchmark/i).waitFor({ timeout: 10000 });
+    // Upload signed PDF + lock
+    await page.locator('input[type="file"]').setInputFiles(PDF_PATH);
+    await page.getByText(/Minutes PDF Uploaded/i).waitFor({ timeout: 10000 });
+    await page.locator('input[type="date"]').fill("2026-12-26");
+    await page.locator('input[placeholder="ACB Resolution Ref #"]').fill(`ACB/UI/${suffix}`);
+    await waitResp("POST", `/api/v1/methodologies/${created.id}/lock`, [200], async () => {
+      await page.getByRole("button", { name: /Lock Methodology \(ACB\)/i }).click();
+    });
+  });
+
+  // ---------------------------------------------------- RISK ASSESSMENT
+  await step("Route /risk-assessment + Calculate & Save ERA", async () => {
+    await page.goto(`${APP_URL}/risk-assessment`, { waitUntil: "networkidle" });
+    await waitResp("POST", "/api/v1/eras", [201], async () => {
+      await page.getByRole("button", { name: /Calculate & Save ERA/i }).click();
+    });
+    await page.getByText(/Saved ERA-/i).waitFor({ timeout: 10000 });
+  });
+
+  // ------------------------------------------------------ MATRIX & PLAN
+  await step("Route /planning + Auto-Generate Annual Plan + Launch Audit", async () => {
+    await page.goto(`${APP_URL}/planning`, { waitUntil: "networkidle" });
+    await waitResp("POST", "/api/v1/planning/auto-generate-plan", [200, 201], async () => {
+      await page.getByRole("button", { name: /Auto-Generate Annual Plan/i }).click();
+    });
+    await page.getByText(/Generated \d+ Annual Audit Plan/i).waitFor({ timeout: 10000 });
+    await page.waitForLoadState("networkidle");
+    const launchBtn = page.getByRole("button", { name: /Launch Audit \(AUD\)/i }).first();
+    await waitResp("POST", "/api/v1/audits", [201], async () => {
+      await launchBtn.click();
+    });
+    await page.waitForURL(/\/audits\?auditId=/, { timeout: 10000 });
+    await page.waitForLoadState("networkidle");
+  });
+
+  // ------------------------------------------------------------- AUDITS
+  await step("Route /audits + launch audit + cancel + risk + indent + checklist + notes + timesheet", async () => {
+    await page.goto(`${APP_URL}/audits`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /\+ Launch New Audit/i }).click();
+    await page.fill('input[placeholder="Audit Title"]', `UI Audit ${suffix}`);
+    await page.fill('input[placeholder="Audit SPOC Email"]', "it.head@yourbank.com");
+    await waitResp("POST", "/api/v1/audits", [201], async () => {
+      await page.getByRole("button", { name: /Create AUD/i }).click();
+    });
+    await page.getByText(/Launched AUD-/i).waitFor({ timeout: 10000 });
+
+    // Cancel handler on launch form
+    await page.getByRole("button", { name: /\+ Launch New Audit/i }).click();
+    const cancelBtn = page.getByRole("button", { name: /^Cancel$/i });
+    if ((await cancelBtn.count()) === 0) throw new Error("Missing Cancel button on Launch Audit form");
+    await cancelBtn.click();
+    if ((await page.locator('input[placeholder="Audit Title"]').count()) !== 0)
+      throw new Error("Cancel did not close Launch Audit form");
+
+    // Inline scoped risk
+    await page.fill('input[placeholder^="+ Inline RSK Title"]', `UI Scoped Risk ${suffix}`);
+    await waitResp("POST", /\/api\/v1\/audits\/\d+\/scope-risks/, [201], async () => {
+      await page.getByRole("button", { name: /Add Scoped Risk \(MAX Rule\)/i }).click();
+    });
+    await page.waitForLoadState("networkidle");
+
+    // Indent
+    await page.fill('input[placeholder^="Indent title"]', `UI Indent ${suffix}`);
+    await page.fill('input[placeholder^="Evidence requested"]', "Share access logs");
+    await page.fill('input[placeholder="spoc@yourbank.com"]', "spoc@yourbank.com");
+    const auditId = await page.locator("select").first().inputValue();
+    await waitResp("POST", `/api/v1/audits/${auditId}/indents`, [201], async () => {
+      await page.getByRole("button", { name: /^Create IND$/i }).click();
+    });
+    await page.getByText(/Created Indent IND-/i).waitFor({ timeout: 10000 });
+
+    // Checklist
+    await page.fill('input[placeholder="Test step description"]', `UI Checklist Step ${suffix}`);
+    await waitResp("POST", `/api/v1/audits/${auditId}/checklists`, [201], async () => {
+      await page.getByRole("button", { name: /^Add CHK$/i }).click();
+    });
+    await page.getByText(/Created Checklist Step CHK-/i).waitFor({ timeout: 10000 });
+
+    // Manager sign-off on first listed risk
+    const signBtn = page.getByRole("button", { name: /Manager Sign-Off/i }).first();
+    if ((await signBtn.count()) > 0) {
+      await waitResp("POST", /\/api\/v1\/audits\/\d+\/scope-risks\/\d+\/sign-off/, [200], async () => {
+        await signBtn.click();
+      });
+    }
+
+    // Review note post + resolve
+    await page.fill('input[placeholder^="Add manager coaching"]', `UI Review Note ${suffix}`);
+    await waitResp("POST", `/api/v1/audits/${auditId}/review-notes`, [201], async () => {
+      await page.getByRole("button", { name: /^Post$/i }).click();
+    });
+    const resolveBtn = page.getByRole("button", { name: /^Resolve$/i }).first();
+    if ((await resolveBtn.count()) > 0) {
+      await waitResp("PATCH", /\/api\/v1\/review-notes\/\d+\/resolve/, [200], async () => {
+        await resolveBtn.click();
+      });
+    }
+
+    // Timesheet
+    await page.locator('input[aria-label="Work date"]').fill("2026-12-26");
+    await page.locator('input[aria-label="Man days"]').fill("1");
+    await waitResp("POST", `/api/v1/audits/${auditId}/timesheets`, [201], async () => {
+      await page.getByRole("button", { name: /Log Days/i }).click();
+    });
+    await page.getByText(/Timesheet entry logged/i).waitFor({ timeout: 10000 });
+  });
+
+  // ------------------------------------------------------------ FINDINGS
+  await step("Route /findings + Raise OBS + Cancel + Add ACT", async () => {
+    await page.goto(`${APP_URL}/findings`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /\+ Raise OBS/i }).click();
+    await page.fill('input[placeholder="Observation Title"]', `UI Observation ${suffix}`);
+    await page.fill('input[placeholder="Criteria & Condition"]', "Policy requires dual approval.");
+    await page.fill('input[placeholder="Recommendation"]', "Add automated approval gate.");
+    await page.fill('input[placeholder^="Observation Owner Email"]', "owner@yourbank.com");
+    await page.fill('input[placeholder^="Raising Workpaper URL"]', "upload://raising_workpaper.pdf");
+    await waitResp("POST", "/api/v1/observations", [201], async () => {
+      await page.getByRole("button", { name: /Submit Observation/i }).click();
+    });
+    await page.getByText(`UI Observation ${suffix}`).waitFor({ timeout: 10000 });
+
+    // Cancel check
+    await page.getByRole("button", { name: /\+ Raise OBS/i }).click();
+    const cancelBtn = page.getByRole("button", { name: /^Cancel$/i });
+    if ((await cancelBtn.count()) === 0) throw new Error("Missing Cancel button on Raise OBS form");
+    await cancelBtn.click();
+    if ((await page.locator('input[placeholder="Observation Title"]').count()) !== 0)
+      throw new Error("Cancel did not close Raise OBS form");
+
+    // Add ACT on first observation card (newest)
+    await page.getByRole("button", { name: /\+ Add ACT/i }).first().click();
+    await page.fill('input[placeholder="Action plan description"]', `UI Action ${suffix}`);
+    await page.fill('input[placeholder="Action owner email"]', "owner@yourbank.com");
+    await page.fill('input[placeholder="Department"]', "IT Operations");
+    await page.locator('form input[type="date"]').last().fill("2027-01-31");
+    await waitResp("POST", /\/api\/v1\/observations\/\d+\/actions/, [201], async () => {
+      await page.getByRole("button", { name: /Save ACT/i }).click();
+    });
+    await page.getByText(/Added Action Plan ACT-/i).waitFor({ timeout: 10000 });
+  });
+
+  // ----------------------------------------------------------- UNIVERSES
+  await step("Route /universes + Add CAU", async () => {
+    await page.goto(`${APP_URL}/universes`, { waitUntil: "networkidle" });
+    await page.fill('input[placeholder^="New Master Cause"]', `UI Cause ${suffix}`);
+    await waitResp("POST", "/api/v1/universes/causes", [201], async () => {
+      await page.getByRole("button", { name: /\+ Add CAU/i }).click();
+    });
+    await page.getByText(`UI Cause ${suffix}`).waitFor({ timeout: 10000 });
+  });
+
+  // ----------------------------------------------------------- CROSSWALK
+  await step("Route /crosswalk + Add STD + Lineage", async () => {
+    await page.goto(`${APP_URL}/crosswalk`, { waitUntil: "networkidle" });
+    await page.fill('input[placeholder^="Framework"]', `UI Framework ${suffix}`);
+    await page.fill('input[placeholder="Clause #"]', "51K-UI");
+    await page.fill('input[placeholder="Clause Title"]', "UI Clause Title");
+    await page.fill('input[placeholder="Requirement Text"]', "UI requirement text.");
+    await waitResp("POST", "/api/v1/crosswalk/clauses", [201], async () => {
+      await page.getByRole("button", { name: /\+ Add STD/i }).click();
+    });
+    await page.getByText(`UI Framework ${suffix}`).waitFor({ timeout: 10000 });
+    const lineageBtn = page.getByRole("button", { name: /^Lineage$/i }).first();
+    await waitResp("GET", /\/api\/v1\/crosswalk\/\d+\/lineage/, [200], async () => {
+      await lineageBtn.click();
+    });
+    await page.getByText(/Current:/i).waitFor({ timeout: 10000 });
+  });
+
+  // ----------------------------------------------------------- INGESTION
+  await step("Route /ingestion + upload real PDF circular", async () => {
+    await page.goto(`${APP_URL}/ingestion`, { waitUntil: "networkidle" });
+    await page.fill('input[placeholder^="Framework Name"]', `UI Circular Framework ${suffix}`);
+    await page.locator('input[type="file"]').setInputFiles(PDF_PATH);
+    await waitResp("POST", "/api/v1/ingestions/upload", [201], async () => {
+      await page.getByRole("button", { name: /Upload Circular/i }).click();
+    });
+    await page.getByText(/Uploaded ING-/i).waitFor({ timeout: 10000 });
+  });
+
+  // --------------------------------------------------------- ADMIN USERS
+  await step("Route /admin/users + add domain + whitelist user", async () => {
+    await page.goto(`${APP_URL}/admin/users`, { waitUntil: "networkidle" });
+    await page.fill('input[placeholder="yourbank.com"]', `ui${suffix}.yourbank.com`);
+    await waitResp("POST", "/api/v1/admin/domains", [201], async () => {
+      await page.getByRole("button", { name: /^Save$/i }).click();
+    });
+    await page.waitForLoadState("networkidle");
+    await page.fill('input[placeholder="email@yourbank.com"]', `ui.user.${suffix}@yourbank.com`);
+    await page.fill('input[placeholder="Full Name"]', "UI Auditor");
+    await page.selectOption("form select", "Auditor");
+    await page.fill('input[placeholder="Department"]', "Internal Audit");
+    await waitResp("POST", "/api/v1/admin/users", [201], async () => {
+      await page.getByRole("button", { name: /\+ Whitelist User/i }).click();
+    });
+    await page.getByText(`ui.user.${suffix}@yourbank.com`).waitFor({ timeout: 10000 });
+  });
+
+  // --------------------------------------------------- ADMIN CUSTOM FIELDS
+  await step("Route /admin/custom-fields + deploy field", async () => {
+    await page.goto(`${APP_URL}/admin/custom-fields`, { waitUntil: "networkidle" });
+    await page.fill('input[placeholder="field_key"]', `ui_field_${suffix}`);
+    await page.fill('input[placeholder="Display Label"]', "UI Field Label");
+    await waitResp("POST", "/api/v1/admin/custom-fields", [201], async () => {
+      await page.getByRole("button", { name: /\+ Deploy Field/i }).click();
+    });
+    await page.getByText("UI Field Label").waitFor({ timeout: 10000 });
+  });
+
+  // ----------------------------------------------------------- ADMIN LOGS
+  await step("Route /admin/logs + filter + row forensics", async () => {
+    await page.goto(`${APP_URL}/admin/logs`, { waitUntil: "networkidle" });
+    await page.fill('input[placeholder^="Search actor email"]', "hia@yourbank.com");
+    await waitResp("GET", "/api/v1/logs", [200], async () => {
+      await page.getByRole("button", { name: /Apply Filter/i }).click();
+    });
+    await page.waitForLoadState("networkidle");
+    const row = page.locator("tbody tr").first();
+    if ((await row.count()) > 0) {
+      await row.click();
+      await page.getByText(/Event Forensics/i).waitFor({ timeout: 5000 });
+    }
+  });
+
+  // ------------------------------------------------------- ADMIN POLICIES
+  await step("Route /admin/policies + Next/Back + Save Policy Config", async () => {
+    await page.goto(`${APP_URL}/admin/policies`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /Next →/i }).click();
+    await page.getByRole("button", { name: /← Back/i }).click();
+    for (let i = 0; i < 3; i += 1) {
+      await page.getByRole("button", { name: /Next →/i }).click();
+    }
+    await waitResp("PUT", "/api/v1/admin/policy-config", [200], async () => {
+      await page.getByRole("button", { name: /Save Policy Config/i }).click();
+    });
+    await page.getByText(/Saved Bank Policy Config/i).waitFor({ timeout: 10000 });
+  });
+
+  await browser.close();
+
+  console.log("\n================ LIVE BROWSER CLICK-THROUGH SUMMARY ================");
+  console.log(`PASSED: ${passes.length}  FAILED: ${issues.length}`);
+  for (const i of issues) console.log(`  - ${i}`);
+  process.exit(issues.length ? 1 : 0);
+})().catch((err) => {
+  console.error("FATAL:", err);
+  process.exit(1);
+});
+
+================================================================================
+FILE: scripts/ralph/CLAUDE.md
+================================================================================
+# Ralph Agent Instructions — Sentinel RBIA (Claude Code)
+
+Follow the exact same loop as `scripts/ralph/prompt.md`:
+1. Read `AGENTS.md`, `scripts/ralph/prd.json`, and `scripts/ralph/progress.txt`.
+2. Implement the highest priority story where `passes: false`.
+3. Enforce every RBI 2026 / CERT-In invariant (zero passwords, pure `Decimal`, strictly `H/M/L`, `validate_upload`, zero external CDNs).
+4. Run quality gates:
+   - `python3 -m unittest backend/tests/test_production_invariants.py -v`
+   - `docker compose exec -T backend python -m unittest tests/test_security_hardening.py -v`
+   - `cd frontend && npx tsc --noEmit && npm run build`
+5. Commit passing changes as `feat: [Story ID] - [Story Title]`, mark `passes: true` in `scripts/ralph/prd.json`, and append learnings to `scripts/ralph/progress.txt`.
+6. Emit `<promise>COMPLETE</promise>` only when all stories pass.
+
+================================================================================
+FILE: scripts/ralph/prd.json
+================================================================================
+{
+  "project": "Sentinel RBIA",
+  "branchName": "ralph/bank-hardening",
+  "description": "Close remaining Bank Evaluation Committee gaps identified by GSD + CodeRabbit audit",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Enforce server-side session revocation on logout",
+      "description": "As a CISO, logging out must invalidate the session token server-side in PostgreSQL, not merely delete the browser cookie.",
+      "acceptanceCriteria": [
+        "POST /api/v1/auth/logout revokes the active AuthSession row in PostgreSQL (is_revoked=True) using the session cookie hash",
+        "Logout writes a LOGOUT audit_logs event",
+        "Replaying the revoked session cookie returns 401 Unauthorized",
+        "Backend unit and security tests pass"
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": "Implemented in backend/app/api/v1/auth.py logout()."
+    },
+    {
+      "id": "US-002",
+      "title": "Expose Full Bank Clean-Exit Export button in Admin UI",
+      "description": "As HIA_CAE, I need a one-click Full Bank Data Export (ZIP) button in the Admin Console wired to POST /api/v1/admin/full-bank-export.",
+      "acceptanceCriteria": [
+        "Button appears in /admin/users for HIA_CAE",
+        "Triggers authenticated POST /api/v1/admin/full-bank-export with credentials: 'include' and downloads sentinel_rbia_full_bank_export.zip",
+        "Shows clean error banner if non-HIA user receives 403",
+        "npx tsc --noEmit and npm run build exit 0"
+      ],
+      "priority": 2,
+      "passes": true,
+      "notes": "Implemented in frontend/src/app/admin/users/page.tsx."
+    },
+    {
+      "id": "US-003",
+      "title": "Add Maker-Checker guard on external vendor domain override",
+      "description": "As a bank evaluation committee, toggling is_external_vendor_override must record approval justification and prevent silent single-click bypass.",
+      "acceptanceCriteria": [
+        "POST /api/v1/admin/domains records action_type='OVERRIDE' in audit_logs when is_external_vendor_override=True",
+        "Enforces HIA_CAE role strictly",
+        "All backend invariant & security tests pass"
+      ],
+      "priority": 3,
+      "passes": true,
+      "notes": "Implemented in backend/app/api/v1/admin.py add_domain()."
+    },
+    {
+      "id": "US-004",
+      "title": "Verify validate_upload covers every upload route and add regression tests",
+      "description": "As an AppSec engineer, every UploadFile route must enforce validate_upload and have automated checks.",
+      "acceptanceCriteria": [
+        "Every @router route accepting UploadFile imports and calls validate_upload",
+        "Security test verifies path traversal, double extension, empty file, and bad magic bytes are rejected",
+        "test_security_hardening.py passes inside Docker container"
+      ],
+      "priority": 4,
+      "passes": true,
+      "notes": "Added test_all_upload_endpoints_call_validate_upload in backend/tests/test_security_hardening.py."
+    }
+  ]
+}
+
+================================================================================
+FILE: scripts/ralph/progress.txt
+================================================================================
+# Ralph Progress Log — Sentinel RBIA
+Started: 2026-12-27
+---
+
+## Codebase Patterns
+- Backend tests: run `test_production_invariants.py` from repo root (`python3 -m unittest backend/tests/test_production_invariants.py -v`), and `test_security_hardening.py` inside Docker (`docker compose exec -T backend python -m unittest tests/test_security_hardening.py -v`) because `fastapi` is installed in the container, not host Python.
+- Database math: strictly `Decimal` / `NUMERIC` — never `float(`.
+- Ratings: strictly `H`, `M`, `L` — never `"Critical"`.
+- Frontend API calls: always use `apiFetch` (`credentials: 'include'`) from `frontend/src/lib/api.ts`.
+- Air-gapped UI: zero `next/font/google` or external CDN URLs in `frontend/src/`.
+- File uploads: always call `app.core.upload_guard.validate_upload(filename, raw)` before storing metadata or computing hashes.
+---
+
+## 2026-12-27 - US-001, US-002, US-003, US-004 (Initial Ralph Loop Pass)
+- US-001: Revoked `AuthSession.is_revoked = True` in PostgreSQL on `POST /api/v1/auth/logout` and logged `LOGOUT` to `audit_logs` (`backend/app/api/v1/auth.py`).
+- US-002: Added `↓ Full Bank Export (ZIP)` button in `/admin/users` wired to `POST /api/v1/admin/full-bank-export` with `credentials: "include"` (`frontend/src/app/admin/users/page.tsx`).
+- US-003: Changed audit log `action_type` to `OVERRIDE` when `is_external_vendor_override=True` on `POST /api/v1/admin/domains` (`backend/app/api/v1/admin.py`).
+- US-004: Expanded `backend/tests/test_security_hardening.py` with empty-file, invalid-extension, and static route coverage checks (`test_all_upload_endpoints_call_validate_upload`).
+- **Learnings for future iterations:**
+  - `test_security_hardening.py` must run inside the `sfb_rbia_backend` container because `fastapi` is not installed in global macOS Python.
+  - Project root does not yet have a `.git` repo; initialize with `git init` before running `coderabbit review --uncommitted` or branch-based `ralph.sh` runs.
+---
+
+================================================================================
+FILE: scripts/ralph/prompt.md
+================================================================================
+# Ralph Agent Instructions — Sentinel RBIA
+
+You are an autonomous coding agent working on **Sentinel RBIA** (Small Finance Bank Risk-Based Internal Audit platform).
+
+## Your Task (One Story Per Iteration)
+1. Read `AGENTS.md` at the repo root for architecture & non-negotiable banking invariants.
+2. Read `scripts/ralph/prd.json` and `scripts/ralph/progress.txt` (check Codebase Patterns first).
+3. Pick the **highest priority** user story where `passes: false`.
+4. Implement that single user story cleanly with minimal, focused edits.
+5. Run all quality checks:
+   - `python3 -m unittest backend/tests/test_production_invariants.py -v`
+   - `docker compose exec -T backend python -m unittest tests/test_security_hardening.py -v`
+   - `cd frontend && npx tsc --noEmit && npm run build`
+6. Optional when authenticated: `coderabbit review --uncommitted --config .coderabbit.yaml`.
+7. If checks pass, commit changes with message: `feat: [Story ID] - [Story Title]`.
+8. Set `passes: true` in `scripts/ralph/prd.json` and append your learnings to `scripts/ralph/progress.txt`.
+
+## Stop Condition
+When ALL stories in `scripts/ralph/prd.json` have `passes: true`, output:
+<promise>COMPLETE</promise>
+
+================================================================================
+FILE: scripts/ralph/ralph.sh
+================================================================================
+#!/bin/bash
+# Ralph Wiggum - Long-running AI agent loop
+# Usage: ./ralph.sh [--tool amp|claude] [max_iterations]
+
+set -e
+
+# Parse arguments
+TOOL="amp"  # Default to amp for backwards compatibility
+MAX_ITERATIONS=10
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --tool)
+      TOOL="$2"
+      shift 2
+      ;;
+    --tool=*)
+      TOOL="${1#*=}"
+      shift
+      ;;
+    *)
+      # Assume it's max_iterations if it's a number
+      if [[ "$1" =~ ^[0-9]+$ ]]; then
+        MAX_ITERATIONS="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+# Validate tool choice
+if [[ "$TOOL" != "amp" && "$TOOL" != "claude" ]]; then
+  echo "Error: Invalid tool '$TOOL'. Must be 'amp' or 'claude'."
+  exit 1
+fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PRD_FILE="$SCRIPT_DIR/prd.json"
+PROGRESS_FILE="$SCRIPT_DIR/progress.txt"
+ARCHIVE_DIR="$SCRIPT_DIR/archive"
+LAST_BRANCH_FILE="$SCRIPT_DIR/.last-branch"
+
+# Archive previous run if branch changed
+if [ -f "$PRD_FILE" ] && [ -f "$LAST_BRANCH_FILE" ]; then
+  CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
+  LAST_BRANCH=$(cat "$LAST_BRANCH_FILE" 2>/dev/null || echo "")
+  
+  if [ -n "$CURRENT_BRANCH" ] && [ -n "$LAST_BRANCH" ] && [ "$CURRENT_BRANCH" != "$LAST_BRANCH" ]; then
+    # Archive the previous run
+    DATE=$(date +%Y-%m-%d)
+    # Strip "ralph/" prefix from branch name for folder
+    FOLDER_NAME=$(echo "$LAST_BRANCH" | sed 's|^ralph/||')
+    ARCHIVE_FOLDER="$ARCHIVE_DIR/$DATE-$FOLDER_NAME"
+    
+    echo "Archiving previous run: $LAST_BRANCH"
+    mkdir -p "$ARCHIVE_FOLDER"
+    [ -f "$PRD_FILE" ] && cp "$PRD_FILE" "$ARCHIVE_FOLDER/"
+    [ -f "$PROGRESS_FILE" ] && cp "$PROGRESS_FILE" "$ARCHIVE_FOLDER/"
+    echo "   Archived to: $ARCHIVE_FOLDER"
+    
+    # Reset progress file for new run
+    echo "# Ralph Progress Log" > "$PROGRESS_FILE"
+    echo "Started: $(date)" >> "$PROGRESS_FILE"
+    echo "---" >> "$PROGRESS_FILE"
+  fi
+fi
+
+# Track current branch
+if [ -f "$PRD_FILE" ]; then
+  CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
+  if [ -n "$CURRENT_BRANCH" ]; then
+    echo "$CURRENT_BRANCH" > "$LAST_BRANCH_FILE"
+  fi
+fi
+
+# Initialize progress file if it doesn't exist
+if [ ! -f "$PROGRESS_FILE" ]; then
+  echo "# Ralph Progress Log" > "$PROGRESS_FILE"
+  echo "Started: $(date)" >> "$PROGRESS_FILE"
+  echo "---" >> "$PROGRESS_FILE"
+fi
+
+echo "Starting Ralph - Tool: $TOOL - Max iterations: $MAX_ITERATIONS"
+
+for i in $(seq 1 $MAX_ITERATIONS); do
+  echo ""
+  echo "==============================================================="
+  echo "  Ralph Iteration $i of $MAX_ITERATIONS ($TOOL)"
+  echo "==============================================================="
+
+  # Run the selected tool with the ralph prompt
+  if [[ "$TOOL" == "amp" ]]; then
+    OUTPUT=$(cat "$SCRIPT_DIR/prompt.md" | amp --dangerously-allow-all 2>&1 | tee /dev/stderr) || true
+  else
+    # Claude Code: use --dangerously-skip-permissions for autonomous operation, --print for output
+    OUTPUT=$(claude --dangerously-skip-permissions --print < "$SCRIPT_DIR/CLAUDE.md" 2>&1 | tee /dev/stderr) || true
+  fi
+  
+  # Check for completion signal
+  if echo "$OUTPUT" | grep -q "<promise>COMPLETE</promise>"; then
+    echo ""
+    echo "Ralph completed all tasks!"
+    echo "Completed at iteration $i of $MAX_ITERATIONS"
+    exit 0
+  fi
+  
+  echo "Iteration $i complete. Continuing..."
+  sleep 2
+done
+
+echo ""
+echo "Ralph reached max iterations ($MAX_ITERATIONS) without completing all tasks."
+echo "Check $PROGRESS_FILE for status."
+exit 1

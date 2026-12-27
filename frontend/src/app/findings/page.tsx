@@ -161,7 +161,10 @@ export default function FindingsPage() {
 
       {showObsForm && (
         <form onSubmit={createObs} className="mb-4 grid gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-2">
-          <h3 className="text-xs font-semibold text-[#0F172A] sm:col-span-2">Raise New Observation (OBS)</h3>
+          <div className="flex items-center justify-between sm:col-span-2">
+            <h3 className="text-xs font-semibold text-[#0F172A]">Raise New Observation (OBS)</h3>
+            <button type="button" onClick={() => setShowObsForm(false)} className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+          </div>
           <input required value={obsTitle} onChange={(e) => setObsTitle(e.target.value)} placeholder="Observation Title" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
           <select value={obsSeverity} onChange={(e) => setObsSeverity(e.target.value as "H" | "M" | "L")} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
             <option value="H">H — High</option>

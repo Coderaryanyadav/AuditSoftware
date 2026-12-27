@@ -66,7 +66,7 @@ async def hub_overview(
 ):
     active_users = (await session.execute(select(func.count(User.id)).where(User.is_active.is_(True)))).scalar_one()
     log_count = (await session.execute(select(func.count(AuditLog.id)))).scalar_one()
-    blocked_count = (await session.execute(select(func.count(AuditLog.id)).where(AuditLog.action_type == "LOGIN_FAIL"))).scalar_one()
+    blocked_count = (await session.execute(select(func.count(AuditLog.id)).where(AuditLog.action_type.in_(["LOGIN_FAIL", "ACCESS_BLOCKED"])))).scalar_one()
     custom_fields = (await session.execute(select(func.count(CustomFieldDefinition.id)).where(CustomFieldDefinition.is_active.is_(True)))).scalar_one()
     entities = (await session.execute(select(func.count(AuditEntity.id)))).scalar_one()
     audits = (await session.execute(select(func.count(Audit.id)))).scalar_one()
@@ -99,6 +99,7 @@ async def list_entities(
             "is_fraud_prone": e.is_fraud_prone,
             "is_aml_cft": e.is_aml_cft,
             "is_critical_it": e.is_critical_it,
+            "is_new_business_line": e.is_new_business_line,
             "is_outsourced": e.is_outsourced,
             "last_closed_audit_date": e.last_closed_audit_date.isoformat() if e.last_closed_audit_date else None,
         }
@@ -280,8 +281,11 @@ async def update_methodology_weights(
         if u.param_number in by_num:
             by_num[u.param_number].axis = u.axis.upper()
             by_num[u.param_number].weightage_pct = q2(u.weightage_pct)
+    try:
+        validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     await session.commit()
-    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     return {
         "inherent_sum": str(validation["inherent_sum"]),
         "control_sum": str(validation["control_sum"]),
@@ -299,6 +303,8 @@ async def get_risk_exposure_matrix(
     entities = {e.id: e for e in (await session.execute(select(AuditEntity))).scalars().all()}
     cells: dict[str, list[dict]] = {c: [] for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
     for era in eras:
+        if era.matrix_cell not in cells:
+            continue
         ent = entities.get(era.entity_id)
         cells[era.matrix_cell].append(
             {
@@ -342,13 +348,14 @@ async def auto_generate_annual_plan(
 ):
     """Auto-generate PLN-YYYY-000000001 rows from ERA records into Q1-Q4 tiers."""
     eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
-    existing_era_ids = set(
-        (await session.execute(select(AnnualAuditPlan.era_id))).scalars().all()
+    existing_fy_entity = set(
+        (await session.execute(select(AnnualAuditPlan.financial_year, AnnualAuditPlan.entity_id))).all()
     )
     created: list[str] = []
     for era in eras:
-        if era.id in existing_era_ids:
+        if (era.financial_year, era.entity_id) in existing_fy_entity:
             continue
+        existing_fy_entity.add((era.financial_year, era.entity_id))
         if era.matrix_cell == "C" or era.escalated_to_cell_c:
             tier, quarter, cycle = "TIER_1", "Q1", 12
         elif era.matrix_cell in ("B", "F"):
@@ -510,7 +517,14 @@ async def clone_methodology(
     if not src:
         raise HTTPException(status_code=404, detail="Methodology not found.")
     did = await generate_display_id(session, "MTH", year=utc_now().year)
-    cloned = RbiaMethodology(display_id=did, name=src.name, version=src.version + 1, status="DRAFT")
+    cloned = RbiaMethodology(
+        display_id=did,
+        name=src.name,
+        version=src.version + 1,
+        status="DRAFT",
+        cutoff_low_max=src.cutoff_low_max,
+        cutoff_medium_max=src.cutoff_medium_max,
+    )
     session.add(cloned)
     await session.flush()
     src_params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == src.id))).scalars().all()
@@ -524,6 +538,7 @@ async def clone_methodology(
                 axis=p.axis,
                 scoring_mode=p.scoring_mode,
                 weightage_pct=p.weightage_pct,
+                band_criteria_json=p.band_criteria_json,
             )
         )
     await write_audit_log(
@@ -587,12 +602,15 @@ async def create_era(
         raise HTTPException(status_code=422, detail="Methodology weights must sum to 100.00% / 100.00% before scoring an ERA.")
 
     score_map = {s.param_number: s.score for s in payload.scores}
+    raw_fact_map = {s.param_number: s.raw_fact for s in payload.scores}
     inh_entries: list[tuple[int, Decimal]] = []
     ctl_entries: list[tuple[int, Decimal]] = []
     inputs_log: list[dict] = []
 
     for p in params:
         raw_score = score_map.get(p.param_number, 1)
+        if not (1 <= raw_score <= 3):
+            raise HTTPException(status_code=422, detail=f"Parameter {p.param_number} score must be between 1 and 3.")
         # Day-1 Unaudited Default Rule: Params (1) & (7) auto-default to 3
         if ent.last_closed_audit_date is None and p.param_number in (1, 7):
             raw_score = 3
@@ -600,7 +618,13 @@ async def create_era(
             inh_entries.append((raw_score, p.weightage_pct))
         elif p.axis == "CONTROL":
             ctl_entries.append((raw_score, p.weightage_pct))
-        inputs_log.append({"param_number": p.param_number, "score": raw_score, "axis": p.axis, "weight": str(p.weightage_pct)})
+        inputs_log.append({
+            "param_number": p.param_number,
+            "score": raw_score,
+            "axis": p.axis,
+            "weight": str(p.weightage_pct),
+            "raw_fact": raw_fact_map.get(p.param_number, ""),
+        })
 
     prior = (
         await session.execute(

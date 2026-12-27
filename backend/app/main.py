@@ -52,9 +52,14 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="SFB RBIA Production API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(SecurityHeadersMiddleware)
+cors_origins = [settings.frontend_origin]
+if settings.app_env.strip().lower() in ("development", "dev", "local"):
+    for dev_origin in ("http://localhost:3000", "http://127.0.0.1:3000"):
+        if dev_origin not in cors_origins:
+            cors_origins.append(dev_origin)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[settings.frontend_origin],
+    allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],

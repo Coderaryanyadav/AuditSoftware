@@ -1,14 +1,18 @@
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PLACEHOLDER_SECRET_PREFIXES = ("replace-with-", "change_me", "changeme", "default", "secret")
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_env: str = "production"
-    database_url: str = "postgresql+asyncpg://rbia_app:change_me_in_prod@localhost:5432/sfb_rbia"
-    secret_key: str = "replace-with-64-byte-csprng-secret"
+    database_url: str = "postgresql+asyncpg://rbia_app:change_me_in_prod@postgres:5432/sfb_rbia"
+    secret_key: str = ""
+    av_scan_enabled: bool = False
 
     otp_ttl_minutes: int = 5
     otp_max_attempts: int = 3
@@ -26,6 +30,8 @@ class Settings(BaseSettings):
     # Real production SMTP via aiosmtplib
     smtp_host: str = ""
     smtp_port: int = 587
+    smtp_use_tls: bool = False
+    smtp_starttls: bool = True
     smtp_user: str = ""
     smtp_pass: str = ""
     smtp_from: str = "rbia-noreply@yourbank.com"
@@ -35,6 +41,17 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "llama3.1:8b"
     llm_timeout_seconds: int = 30
+
+    @model_validator(mode="after")
+    def _validate_production_secrets(self) -> "Settings":
+        if self.app_env.lower() == "production":
+            key = (self.secret_key or "").strip()
+            low = key.lower()
+            if len(key) < 32 or any(low.startswith(p) for p in _PLACEHOLDER_SECRET_PREFIXES):
+                raise ValueError(
+                    "SECRET_KEY must be a non-placeholder value of at least 32 characters in production."
+                )
+        return self
 
 
 @lru_cache

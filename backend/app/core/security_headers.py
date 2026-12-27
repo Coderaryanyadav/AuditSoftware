@@ -39,7 +39,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Strict Origin CSRF defense on state-changing requests
         if request.method in STATE_CHANGING_METHODS:
             origin = request.headers.get("origin")
-            if origin and origin.rstrip("/") != settings.frontend_origin.rstrip("/"):
+            allowed_origins = {settings.frontend_origin.rstrip("/")}
+            if settings.app_env.strip().lower() in ("development", "dev", "local"):
+                allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+            if origin and origin.rstrip("/") not in allowed_origins:
                 log_security_event(
                     "CSRF_ORIGIN_BLOCKED",
                     request_id=request_id,
@@ -57,6 +60,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
         except Exception:
+            logger.exception("UNHANDLED_EXCEPTION path=%s request_id=%s", request.url.path, request_id)
             log_security_event("UNHANDLED_EXCEPTION", request_id=request_id, path=request.url.path)
             response = JSONResponse(
                 status_code=500,

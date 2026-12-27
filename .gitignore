@@ -14,16 +14,35 @@ desktop/dist/
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
 
-# Backups & sensitive runtime exports
+# Backups, uploads & sensitive runtime exports
 backups/
+uploads/
+backend/uploads/
 worm_archive/
 *.sql.gz
 *.sql.gz.enc
 *.zip
 *.dmg
+*.exe
+*.blockmap
+desktop/out/
+chat.md
 
 # Graphify generated cache / OS / IDE
 graphify-out/
 .DS_Store
 *.log
+
+# Python virtual environments & stray local DB files
+.venv/
+backend/.venv/
+*.sqlite
+*.db
+
+# Raw chat transcripts / non-production scratch context
+Context/

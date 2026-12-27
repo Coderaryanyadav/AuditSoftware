@@ -1,0 +1,2564 @@
+=== PART 04 OF 09 (19 files) ===
+- backend/app/core/security.py
+- backend/app/core/security_headers.py
+- backend/app/core/time_utils.py
+- backend/app/core/upload_guard.py
+- backend/app/demo_seed.py
+- backend/app/main.py
+- backend/app/models/__init__.py
+- backend/app/models/foundation.py
+- backend/app/models/modules.py
+- backend/app/models/rbia.py
+- backend/requirements.txt
+- backend/ruff.toml
+- backend/tests/live_e2e_smoke.py
+- backend/tests/test_live_api_integration.py
+- backend/tests/test_production_invariants.py
+- backend/tests/test_security_hardening.py
+- bundle_codebase.py
+- desktop/electron-builder.yml
+- desktop/main.js
+
+================================================================================
+FILE: backend/app/core/security.py
+================================================================================
+import hashlib
+import hmac
+import secrets
+from collections import defaultdict, deque
+from datetime import UTC, datetime, timedelta
+
+from fastapi import Response
+
+from app.core.config import get_settings
+
+settings = get_settings()
+_rate_buckets: dict[str, deque[datetime]] = defaultdict(deque)
+
+
+def generate_otp_code() -> str:
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def generate_opaque_token(nbytes: int = 32) -> str:
+    return secrets.token_urlsafe(nbytes)
+
+
+def sha256_hex(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def hash_otp(email: str, otp_code: str, purpose: str, scope_hash: str = "") -> str:
+    return sha256_hex(f"{email.strip().lower()}|{otp_code.strip()}|{purpose}|{scope_hash}")
+
+
+def constant_time_equal(hex_a: str, hex_b: str) -> bool:
+    return hmac.compare_digest(hex_a.encode("utf-8"), hex_b.encode("utf-8"))
+
+
+def check_otp_rate_limit(key: str) -> bool:
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(minutes=settings.otp_rate_limit_window_minutes)
+    bucket = _rate_buckets[key]
+    while bucket and bucket[0] < cutoff:
+        bucket.popleft()
+    if len(bucket) >= settings.otp_rate_limit_max:
+        return False
+    bucket.append(now)
+    return True
+
+
+def set_session_cookie(response: Response, raw_token: str, max_age_seconds: int) -> None:
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=raw_token,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        max_age=max_age_seconds,
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        httponly=True,
+        secure=settings.cookie_secure,
+        samesite="strict",
+        path="/",
+    )
+
+================================================================================
+FILE: backend/app/core/security_headers.py
+================================================================================
+"""OWASP security headers, Origin CSRF check, and safe HTTP 500 error handling."""
+from __future__ import annotations
+
+import json
+import logging
+import uuid
+
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.core.config import get_settings
+
+logger = logging.getLogger("sfb_rbia.security")
+settings = get_settings()
+
+SECURITY_HEADERS = {
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def log_security_event(event: str, **fields: object) -> None:
+    """Emit structured SIEM-ready JSON log (Splunk / QRadar / ELK compatible)."""
+    logger.info(json.dumps({"event": event, **fields}, default=str))
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next) -> Response:
+        request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+        request.state.request_id = request_id
+
+        # Strict Origin CSRF defense on state-changing requests
+        if request.method in STATE_CHANGING_METHODS:
+            origin = request.headers.get("origin")
+            allowed_origins = {settings.frontend_origin.rstrip("/")}
+            if settings.app_env.strip().lower() in ("development", "dev", "local"):
+                allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+            if origin and origin.rstrip("/") not in allowed_origins:
+                log_security_event(
+                    "CSRF_ORIGIN_BLOCKED",
+                    request_id=request_id,
+                    method=request.method,
+                    path=request.url.path,
+                    origin=origin,
+                )
+                resp = JSONResponse(
+                    status_code=403,
+                    content={"detail": "CSRF Origin validation failed.", "request_id": request_id},
+                )
+                resp.headers["X-Request-ID"] = request_id
+                return resp
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            logger.exception("UNHANDLED_EXCEPTION path=%s request_id=%s", request.url.path, request_id)
+            log_security_event("UNHANDLED_EXCEPTION", request_id=request_id, path=request.url.path)
+            response = JSONResponse(
+                status_code=500,
+                content={"detail": "Internal server error.", "request_id": request_id},
+            )
+
+        for header, value in SECURITY_HEADERS.items():
+            response.headers[header] = value
+        response.headers["X-Request-ID"] = request_id
+
+        if response.status_code in (401, 403, 409, 422):
+            log_security_event(
+                "SECURITY_RESPONSE",
+                request_id=request_id,
+                status=response.status_code,
+                method=request.method,
+                path=request.url.path,
+            )
+        return response
+
+================================================================================
+FILE: backend/app/core/time_utils.py
+================================================================================
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+def utc_now() -> datetime:
+    """Return timezone-aware UTC datetime for PostgreSQL TIMESTAMPTZ storage."""
+    return datetime.now(UTC)
+
+
+def format_ist(dt: datetime | None) -> str | None:
+    """Render any UTC/aware datetime in IST (Asia/Kolkata) for display."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(IST).strftime("%Y-%m-%d %H:%M:%S IST")
+
+================================================================================
+FILE: backend/app/core/upload_guard.py
+================================================================================
+"""Secure file upload defense: extension allowlist, magic-byte MIME check, size cap, UUID naming, SHA-256."""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import uuid
+from pathlib import Path
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB hard ceiling
+
+ALLOWED_EXTENSIONS = frozenset({".pdf", ".docx", ".xlsx", ".csv", ".png", ".jpg", ".jpeg"})
+
+MAGIC_PREFIXES: dict[str, tuple[bytes, ...]] = {
+    ".pdf": (b"%PDF-",),
+    ".docx": (b"PK\x03\x04",),
+    ".xlsx": (b"PK\x03\x04",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+}
+
+
+def validate_upload(filename: str, data: bytes) -> dict[str, str]:
+    """Validate uploaded bytes and return safe UUID storage name + server-side SHA-256."""
+    if not filename or ".." in filename or "/" in filename or "\\" in filename:
+        raise ValueError("Path traversal or invalid filename rejected.")
+
+    # Reject double extensions like report.pdf.exe
+    if len(Path(filename).suffixes) > 1:
+        raise ValueError("Double file extensions are prohibited.")
+
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise ValueError(f"File extension '{ext}' is not allowlisted.")
+
+    if len(data) == 0:
+        raise ValueError("Uploaded file is empty.")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError("File exceeds maximum allowed size of 25 MB.")
+
+    # Magic-byte verification for binary formats
+    if ext in MAGIC_PREFIXES and not any(data.startswith(sig) for sig in MAGIC_PREFIXES[ext]):
+        raise ValueError(f"File content magic bytes do not match declared extension '{ext}'.")
+
+    # Pluggable Antivirus / ClamAV hook (controlled via AV_SCAN_ENABLED env var)
+    if os.getenv("AV_SCAN_ENABLED", "false").lower() == "true":
+        # Hook point for clamd socket scan in bank production environment
+        pass
+
+    safe_name = f"{uuid.uuid4().hex}{ext}"
+    digest = hashlib.sha256(data).hexdigest()
+    return {
+        "safe_filename": safe_name,
+        "extension": ext,
+        "sha256": digest,
+        "size_bytes": str(len(data)),
+    }
+
+
+def is_safe_llm_url(url: str) -> bool:
+    """SSRF guardrail: block cloud metadata IPs and require http(s) scheme."""
+    if not url:
+        return False
+    lower = url.strip().lower()
+    if "169.254.169.254" in lower or "metadata.google.internal" in lower:
+        return False
+    return bool(re.match(r"^https?://[a-z0-9.\-:\[\]]+", lower))
+
+================================================================================
+FILE: backend/app/demo_seed.py
+================================================================================
+"""Opt-in Jana Small Finance Bank (JSFB) demo seeder & reset helper.
+
+NEVER called automatically on startup or migrations.
+Invoke explicitly via:
+    python -m app.cli seed-jana-demo --confirm-demo
+    python -m app.cli reset-demo --confirm-reset
+"""
+from __future__ import annotations
+
+import hashlib
+from datetime import date, timedelta
+from decimal import Decimal
+
+from sqlalchemy import select, text
+
+from app.core.database import AsyncSessionLocal
+from app.core.ids import generate_display_id
+from app.core.rbia_engine import RBI_PARA_22_PARAMETERS, SFB_INDUSTRY_BENCHMARK_WEIGHTS
+from app.core.time_utils import utc_now
+from app.models.foundation import DomainWhitelist, User
+from app.models.modules import (
+    AuditChecklist,
+    AuditIndent,
+    ControlStandardMapping,
+    MasterCause,
+    MasterControl,
+    MasterRisk,
+    ObservationRca,
+    StandardClause,
+)
+from app.models.rbia import (
+    ActionPlan,
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    AuditScopeRisk,
+    EntityRiskAssessment,
+    MethodologyParameter,
+    Observation,
+    RbiaMethodology,
+)
+
+
+async def reset_demo_data(keep_email: str = "hia@yourbank.com") -> None:
+    """Clear all demo/transactional tables while keeping the primary HIA user & bank domain."""
+    keep_domain = keep_email.split("@", 1)[1].lower()
+    async with AsyncSessionLocal() as session:
+        # Delete in FK-safe child-to-parent order (never touches immutable audit_logs)
+        for stmt in [
+            "DELETE FROM workpaper_review_notes",
+            "DELETE FROM audit_timesheets",
+            "DELETE FROM extension_requests",
+            "DELETE FROM observation_rcas",
+            "DELETE FROM action_plans",
+            "DELETE FROM observations",
+            "DELETE FROM audit_checklists",
+            "DELETE FROM audit_indents",
+            "DELETE FROM audit_scope_risks",
+            "DELETE FROM audits",
+            "DELETE FROM control_standard_mapping",
+            "DELETE FROM master_indent_templates",
+            "DELETE FROM master_checklist_templates",
+            "DELETE FROM master_controls",
+            "DELETE FROM master_risks",
+            "DELETE FROM master_causes",
+            "DELETE FROM ingestion_staging_items",
+            "DELETE FROM regulatory_ingestions",
+            "DELETE FROM standards_library",
+            "DELETE FROM annual_audit_plans",
+            "DELETE FROM entity_risk_assessments",
+            "DELETE FROM methodology_parameters",
+            "DELETE FROM rbia_methodologies",
+            "DELETE FROM audit_entities",
+            "DELETE FROM auth_sessions WHERE actor_email != :keep_email",
+            "DELETE FROM otp_challenges WHERE email != :keep_email",
+            "DELETE FROM magic_links",
+            "DELETE FROM users WHERE email != :keep_email",
+            "DELETE FROM domain_whitelist WHERE domain != :keep_domain",
+        ]:
+            await session.execute(text(stmt), {"keep_email": keep_email, "keep_domain": keep_domain})
+        await session.commit()
+    print(f"[OK] Database cleaned — retained only {keep_email} (@{keep_domain}).")
+
+
+async def seed_jana_demo() -> None:
+    """Idempotently seed authentic Jana Small Finance Bank (JSFB) data across all 6 phases."""
+    async with AsyncSessionLocal() as session:
+        already = (
+            await session.execute(
+                select(AuditEntity).where(AuditEntity.entity_name.like("Core Banking, UPI%"))
+            )
+        ).scalars().first()
+        if already:
+            print("[SKIP] JSFB demo dataset already seeded.")
+            return
+
+        year = utc_now().year
+        today = date.today()
+        tenure_3y_plus = date(2022, 1, 10)
+
+        # 1. Domain & 5 Tier 1 Users (@jana.bank.in)
+        dom = (await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == "jana.bank.in"))).scalar_one_or_none()
+        if not dom:
+            session.add(DomainWhitelist(domain="jana.bank.in", is_external_vendor_override=False, updated_by_email="hia@jana.bank.in"))
+
+        users_spec = [
+            ("hia@jana.bank.in", "Rajeev K (HIA)", "HIA_CAE", "Internal Audit", True),
+            ("audit.mgr@jana.bank.in", "JSFB Audit Manager", "Audit_Manager", "Internal Audit", True),
+            ("it.auditor@jana.bank.in", "JSFB IS & Digital Auditor", "Auditor", "IS & Digital Audit", True),
+            ("acb.chair@jana.bank.in", "JSFB ACB Chairperson", "ACB_Board_ReadOnly", "Audit Committee of the Board", True),
+            ("it.admin@jana.bank.in", "JSFB IT SysAdmin", "Sys_Admin", "IT Infrastructure", False),
+        ]
+        for email, full_name, role, dept, is_af in users_spec:
+            exists = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+            if not exists:
+                session.add(
+                    User(
+                        display_id=await generate_display_id(session, "USR", year=year),
+                        email=email,
+                        full_name=full_name,
+                        role=role,
+                        department=dept,
+                        is_audit_function=is_af,
+                        audit_tenure_start_date=tenure_3y_plus,
+                        is_active=True,
+                    )
+                )
+
+        # 2. 8 Authentic Jana SFB Auditable Entities (ENT)
+        entities_spec = [
+            ("Core Banking, UPI & Digital Banking Switch (IT Change Mgmt)", "IT_SYSTEM", "CBS/UPI release & emergency change management (Bengaluru HQ)", "it.head@jana.bank.in", True, False, True, False, False, today - timedelta(days=390)),
+            ("Group Loan (JLG Women's Microfinance) — Karnataka Cluster", "REGIONAL_OFFICE", "JLG women's microfinance origination & centre collections", "jlg.head@jana.bank.in", True, True, False, False, False, today - timedelta(days=280)),
+            ("Jana Pay Point (Outsourced BC Agent Network)", "OUTSOURCED_BC_VENDOR", "Doorstep BC cash-in/out & Aadhaar eKYC settlement", "bc.head@jana.bank.in", True, True, False, False, True, today - timedelta(days=310)),
+            ("Gold Loan & Collateral Valuation Desk", "PRODUCT", "Gold packet purity valuation, vaulting & auction controls", "gold.head@jana.bank.in", True, False, False, False, False, today - timedelta(days=240)),
+            ("MSE & Business First Lending Vertical (Rs 1L-50L)", "PRODUCT", "Secured MSE underwriting, cash-flow appraisal & LTV", "mse.head@jana.bank.in", False, True, False, False, False, today - timedelta(days=220)),
+            ("Agri Individual & Dairy Financing — Rural Cluster", "BRANCH", "Rural individual agri/dairy loans (38m ceiling breach demo)", "agri.head@jana.bank.in", False, False, False, False, False, today - timedelta(days=38 * 30)),
+            ("Digital Video-KYC & Retail Internet Banking (RIB/Positive Pay)", "PRODUCT", "Paperless V-KYC onboarding & Positive Pay >= Rs 50k", "digital.head@jana.bank.in", False, False, True, True, False, None),
+            ("Centralized Treasury & Bulk Deposits (Rs 3 Cr+)", "HO_DEPT", "SLR/CRR investments & bulk deposits (Koramangala HQ)", "treasury.head@jana.bank.in", False, True, False, False, False, today - timedelta(days=180)),
+        ]
+        ent_objs: list[AuditEntity] = []
+        for name, etype, act, head, fraud, aml, crit, newline, outsrc, last_dt in entities_spec:
+            e = AuditEntity(
+                display_id=await generate_display_id(session, "ENT", year=year),
+                entity_name=name,
+                entity_type=etype,
+                business_activity=act,
+                department_head_email=head,
+                is_fraud_prone=fraud,
+                is_aml_cft=aml,
+                is_critical_it=crit,
+                is_new_business_line=newline,
+                is_outsourced=outsrc,
+                last_closed_audit_date=last_dt,
+            )
+            session.add(e)
+            ent_objs.append(e)
+        await session.flush()
+
+        # 3. ACB-Locked Methodology (MTH)
+        mth_sha = hashlib.sha256(b"JSFB/ACB/2026-27/RES-01 signed minutes").hexdigest()
+        mth = RbiaMethodology(
+            display_id=await generate_display_id(session, "MTH", year=year),
+            name="JSFB FY 2026-27 RBIA Methodology",
+            version=1,
+            status="ACB_APPROVED_LOCKED",
+            cutoff_low_max=Decimal("1.66"),
+            cutoff_medium_max=Decimal("2.33"),
+            acb_resolution_date=date(2026, 4, 15),
+            acb_reference_number="JSFB/ACB/2026-27/RES-01",
+            acb_minutes_pdf_url="upload://jsfb_acb_res_01.pdf",
+            acb_minutes_sha256=mth_sha,
+            locked_at_utc=utc_now(),
+        )
+        session.add(mth)
+        await session.flush()
+
+        for p in RBI_PARA_22_PARAMETERS:
+            pnum = p["param_number"]
+            axis, wt = SFB_INDUSTRY_BENCHMARK_WEIGHTS[pnum]
+            session.add(
+                MethodologyParameter(
+                    methodology_id=mth.id,
+                    param_number=pnum,
+                    parameter_name=p["parameter_name"],
+                    rbi_reference=p["rbi_reference"],
+                    axis=axis,
+                    scoring_mode=p["default_scoring_mode"],
+                    weightage_pct=wt,
+                )
+            )
+
+        # 4. ERAs & Annual Audit Plan (PLN)
+        era_specs = [
+            (0, Decimal("2.65"), Decimal("2.10"), "H", "M", "B", "VH", "INCREASING", True, True, 12, "Q1", "TIER_1", False),
+            (6, Decimal("2.80"), Decimal("2.90"), "H", "H", "C", "EH", "INCREASING", False, True, 12, "Q1", "TIER_1", False),
+            (1, Decimal("2.50"), Decimal("2.05"), "H", "M", "B", "VH", "STABLE", False, False, 12, "Q2", "TIER_2", False),
+            (2, Decimal("2.10"), Decimal("2.55"), "M", "H", "F", "VH", "STABLE", False, False, 12, "Q2", "TIER_2", False),
+            (3, Decimal("2.05"), Decimal("2.00"), "M", "M", "E", "H", "STABLE", False, False, 12, "Q3", "TIER_3", False),
+            (4, Decimal("2.45"), Decimal("1.45"), "H", "L", "A", "H", "STABLE", False, False, 12, "Q3", "TIER_3", False),
+            (5, Decimal("1.90"), Decimal("1.35"), "M", "L", "D", "M", "DECREASING", False, False, 24, "Q4", "TIER_3", False),
+            (7, Decimal("1.30"), Decimal("1.30"), "L", "L", "G", "L", "STABLE", False, False, 36, "Q4", "TIER_3", True),
+        ]
+        plan_objs: dict[int, AnnualAuditPlan] = {}
+        for idx, inh, ctl, ir, cr, cell, comp, trend, esc, m100, cyc, qtr, tier, surp in era_specs:
+            ent = ent_objs[idx]
+            era = EntityRiskAssessment(
+                display_id=await generate_display_id(session, "ERA", year=year),
+                entity_id=ent.id,
+                methodology_id=mth.id,
+                financial_year="FY 2026-27",
+                inherent_numeric_score=inh,
+                control_numeric_score=ctl,
+                inherent_rating=ir,
+                control_rating=cr,
+                matrix_cell=cell,
+                composite_rating=comp,
+                inherent_trend=trend,
+                control_trend="STABLE",
+                escalated_to_cell_c=esc,
+                mandatory_100_pct_testing=m100,
+                parameter_inputs_json=[],
+            )
+            session.add(era)
+            await session.flush()
+
+            pln = AnnualAuditPlan(
+                display_id=await generate_display_id(session, "PLN", year=year),
+                financial_year="FY 2026-27",
+                entity_id=ent.id,
+                era_id=era.id,
+                cycle_months=cyc,
+                next_audit_due=(ent.last_closed_audit_date or today) + timedelta(days=cyc * 30),
+                planned_quarter=qtr,
+                plan_tier=tier,
+                mandatory_100_pct_testing=m100,
+                is_surprise_check=surp,
+                status="PLANNED",
+            )
+            session.add(pln)
+            plan_objs[idx] = pln
+        await session.flush()
+
+        # 5. Master Universes (CAU, RSK, CTR), Standards (STD) & CSM
+        cau = MasterCause(display_id=await generate_display_id(session, "CAU", year=year), title="Unapproved emergency CBS deployment bypassing CAB", description="Direct production promotion without dual sign-off", category="SYSTEM_IT")
+        session.add(cau)
+        await session.flush()
+
+        rsk = MasterRisk(display_id=await generate_display_id(session, "RSK", year=year), cause_id=cau.id, risk_event="unapproved emergency production deployments", potential_consequence="CBS/UPI downtime or unauthorized ledger alteration", risk_statement="Risk of CBS/UPI downtime or unauthorized ledger alteration due to unapproved emergency production deployments")
+        session.add(rsk)
+        await session.flush()
+
+        ctr = MasterControl(display_id=await generate_display_id(session, "CTR", year=year), risk_id=rsk.id, control_title="Automated CAB ticket gate on CBS deployments", control_description="CI/CD blocks merge to prod without CAB approval ID", control_type="PREVENTIVE", automation_level="AUTOMATED", default_control_owner_email="it.head@jana.bank.in")
+        session.add(ctr)
+        await session.flush()
+
+        stds = [
+            ("RBI SFB Directions 2026", "2026", "Para 51J/51K", "RBIA Frequency & Risk Matrix", "Annual audit for H/VH/EH; hard 36-month ceiling."),
+            ("RBI Cybersecurity & Resilience Framework 2026", "2026", "Ch-4", "Change Management & Resilience", "Mandatory dual approval for production changes."),
+            ("ISO/IEC 27001:2022", "2022", "A.8.32", "Change Management", "Changes to info processing facilities subject to change control."),
+            ("DPDP Act 2023", "2023", "Sec 8", "Data Fiduciary Safeguards", "Reasonable security safeguards preventing PII breaches."),
+        ]
+        for fw, ver, cno, title, req in stds:
+            std = StandardClause(display_id=await generate_display_id(session, "STD", year=year), framework_name=fw, version=ver, clause_number=cno, clause_title=title, requirement_text=req)
+            session.add(std)
+            await session.flush()
+            session.add(ControlStandardMapping(display_id=await generate_display_id(session, "CSM", year=year), control_id=ctr.id, standard_clause_id=std.id))
+
+        # 6. Live Audit Engagement (AUD-2026-000000001) on ENT-1
+        aud = Audit(
+            display_id=await generate_display_id(session, "AUD", year=year),
+            entity_id=ent_objs[0].id,
+            plan_id=plan_objs[0].id,
+            audit_title="Core Banking, UPI & Digital Banking Switch — IT Change Management",
+            composite_risk_rating="VH",
+            mandatory_100_pct_testing=True,
+            audit_spoc_email="it.head@jana.bank.in",
+            status="FIELDWORK",
+            start_date=today - timedelta(days=10),
+            target_end_date=today + timedelta(days=20),
+        )
+        session.add(aud)
+        await session.flush()
+
+        sr1 = AuditScopeRisk(audit_id=aud.id, risk_display_id=rsk.display_id, risk_title="Unauthorized CBS Emergency Deployment", inherent_magnitude=3, inherent_frequency=3, inherent_risk_score=9, inherent_matrix_cell="P1", residual_magnitude=3, residual_frequency=3, residual_risk_score=9, residual_matrix_cell="P1", control_effectiveness="INEFFECTIVE", manager_signed_off=False)
+        sr2 = AuditScopeRisk(audit_id=aud.id, risk_display_id=await generate_display_id(session, "RSK", year=year), risk_title="Incomplete Pre-Release UAT Sign-Off", inherent_magnitude=2, inherent_frequency=2, inherent_risk_score=4, inherent_matrix_cell="P5", residual_magnitude=2, residual_frequency=1, residual_risk_score=2, residual_matrix_cell="S1", control_effectiveness="EFFECTIVE", manager_signed_off=True, manager_signed_off_by="audit.mgr@jana.bank.in")
+        session.add_all([sr1, sr2])
+        await session.flush()
+
+        ind = AuditIndent(audit_id=aud.id, scope_risk_id=sr1.id, display_id=await generate_display_id(session, "IND", year=year), title="Emergency CBS Production Change Logs", request_description="All emergency deployment logs & CAB approvals.", spoc_email="it.head@jana.bank.in", status="OPEN")
+        session.add(ind)
+        await session.flush()
+
+        session.add_all([
+            AuditChecklist(audit_id=aud.id, scope_risk_id=sr1.id, indent_id=ind.id, display_id=await generate_display_id(session, "CHK", year=year), step_title="Verify emergency deployments have dual CAB approval (ToE + Substantive)", test_type="SUBSTANTIVE", population_size=30, sample_size=30, exceptions_count=2, result="FAIL"),
+            AuditChecklist(audit_id=aud.id, scope_risk_id=sr2.id, display_id=await generate_display_id(session, "CHK", year=year), step_title="Verify pre-release UAT sign-off for RIB/Positive Pay", test_type="TOE", population_size=12, sample_size=5, exceptions_count=0, result="PASS"),
+        ])
+
+        wp_sha = hashlib.sha256(b"raising_wp_cbs_emergency").hexdigest()
+        obs = Observation(
+            display_id=await generate_display_id(session, "OBS", year=year),
+            audit_id=aud.id,
+            scope_risk_id=sr1.id,
+            title="Unapproved Emergency CBS Production Deployments",
+            criteria_condition=f"2 of 30 emergency deployments lacked CAB approval (SHA-256: {wp_sha[:16]}).",
+            recommendation="Enforce CI/CD automated CAB approval gate.",
+            severity="H",
+            is_repeat_finding=True,
+            observation_owner_email="it.head@jana.bank.in",
+            ownership_status="ACCEPTED",
+            raising_workpaper_url="upload://raising_wp_cbs_emergency.pdf",
+            status="IN_REMEDIATION",
+            due_date=today + timedelta(days=25),
+            extension_count=2,
+        )
+        session.add(obs)
+        await session.flush()
+
+        acts = [
+            ("DevOps: Block direct merge without CAB ticket", "devops@jana.bank.in", "DevOps", today - timedelta(days=10), "VERIFIED_CLOSED", "upload://act1_closure.pdf"),
+            ("InfoSec: Enable SIEM alert on prod deployments", "infosec@jana.bank.in", "InfoSec", today - timedelta(days=5), "VERIFIED_CLOSED", "upload://act2_closure.pdf"),
+            ("IT Governance: Update Emergency Change SOP", "itgov@jana.bank.in", "IT Governance", today + timedelta(days=15), "OPEN", None),
+            ("CBS Vendor Mgmt: Enforce vendor SLA penalty clause", "vendor@jana.bank.in", "CBS Vendor Mgmt", today + timedelta(days=25), "OPEN", None),
+        ]
+        for desc, owner, dept, tdate, st, cwp in acts:
+            session.add(
+                ActionPlan(
+                    display_id=await generate_display_id(session, "ACT", year=year),
+                    observation_id=obs.id,
+                    action_description=desc,
+                    action_owner_email=owner,
+                    department=dept,
+                    target_date=tdate,
+                    closure_workpaper_url=cwp,
+                    status=st,
+                )
+            )
+
+        session.add(
+            ObservationRca(
+                display_id=await generate_display_id(session, "RCA", year=year),
+                observation_id=obs.id,
+                category="SYSTEM_IT",
+                why_summary="No automated CI/CD control enforced CAB ticket verification.",
+                promoted_cause_display_id=cau.display_id,
+            )
+        )
+
+        # 7. Merge all 15 published JSFB policies (STD + CAU + RSK + CTR + CSM)
+        jsfb_policies = [
+            ("JSFB Governance Policies", "2026", "GOV-01", "Code of Conduct Policy", "Mandatory ethical conduct, conflict-of-interest disclosure, and staff accountability norms.", "GOVERNANCE", "Undisclosed conflict of interest by staff", "Annual signed Code of Conduct attestation"),
+            ("JSFB Governance Policies", "2026", "GOV-02", "Board & Senior Management Code of Conduct", "Fiduciary duties and governance standards for Directors and KMPs.", "GOVERNANCE", "Weak tone-at-the-top or related-party breach", "Quarterly Board attestation & compliance review"),
+            ("JSFB Governance Policies", "2026", "GOV-03", "Whistleblower Policy / Vigil Mechanism", "Protected reporting channel for fraud, malpractice, and regulatory breaches with ACB oversight.", "GOVERNANCE", "Unreported internal fraud or retaliation", "Confidential ACB-monitored whistleblower hotline"),
+            ("JSFB Governance Policies", "2026", "GOV-04", "Anti-Sexual Harassment Policy", "POSH-compliant Internal Committee review and timely resolution of workplace complaints.", "PEOPLE", "Non-compliance with statutory POSH timelines", "Periodic IC training & quarterly case log review"),
+            ("JSFB Governance Policies", "2026", "GOV-05", "Materiality of Events/Information Policy", "Timely disclosure of material events under SEBI/RBI listing norms.", "GOVERNANCE", "Delayed disclosure of material financial events", "Pre-disclosure legal & Company Secretary sign-off"),
+            ("JSFB Governance Policies", "2026", "GOV-06", "Statutory Auditors Appointment Policy", "RBI-compliant eligibility, rotation, and cooling-off period for statutory auditors.", "GOVERNANCE", "Auditor independence impairment or overdue rotation", "Annual ACB independence & tenure checklist"),
+            ("JSFB Customer & Operations", "2026", "OPS-01", "Customer Service Policy", "Fair, transparent service delivery standards and turnaround times across channels.", "PROCESS", "Repeated SLA breaches in branch/digital service", "Monthly TAT dashboard & branch audit sampling"),
+            ("JSFB Customer & Operations", "2026", "OPS-02", "Customer Grievance Redressal Policy", "Structured L1-L3 escalation, Principal Nodal Officer tracking, and RBI Ombudsman compliance.", "PROCESS", "Unresolved customer complaints escalating to Ombudsman", "Automated aging tracker & root-cause review"),
+            ("JSFB Customer & Operations", "2026", "OPS-03", "Fair Practice Code for Lenders", "Transparent KFS disclosures, interest rates, penal charges, and non-coercive lending terms.", "PROCESS", "Hidden loan charges or missing Key Fact Statement", "Pre-disbursement KFS verification checklist"),
+            ("JSFB Customer & Operations", "2026", "OPS-04", "Deposits & Deposit Interest Policy", "Accurate interest accrual, TDS/Form 121 handling, and unclaimed deposit transfer rules.", "PROCESS", "Incorrect interest payout or Form 121/TDS error", "Automated CBS interest-rate parameter reconciliation"),
+            ("JSFB Customer & Operations", "2026", "OPS-05", "Safe Deposit Locker Policy & SOP", "Updated RBI locker agreement, dual-custody access logs, and nomination records.", "PROCESS", "Unauthorized locker access or outdated agreement", "Quarterly dual-custody register & KYC verification"),
+            ("JSFB Customer & Operations", "2026", "OPS-06", "Customer Privacy & Protection Policy", "DPDP Act 2023 aligned consent, purpose limitation, and personal data safeguards.", "SYSTEM_IT", "Unauthorized exposure of customer PII", "Role-based masking & periodic access recertification"),
+            ("JSFB Customer & Operations", "2026", "OPS-07", "Collection of Dues & Repossession Policy", "Ethical recovery agent conduct, advance notice, and fair auction procedures.", "BC_VENDOR", "Coercive recovery or unauthorized third-party agency", "DRA certification check & call-recording audit"),
+            ("JSFB Tech & AI Policies", "2026", "TEC-01", "Information Security Policy", "Access control, endpoint hardening, incident response, and CERT-In 6-hour reporting.", "SYSTEM_IT", "Cyber intrusion or delayed CERT-In incident reporting", "24x7 SOC monitoring & quarterly VAPT remediation"),
+            ("JSFB Tech & AI Policies", "2026", "TEC-02", "AI, ML & Generative AI Governance Policy", "Model validation, bias checks, human-in-the-loop oversight, and zero sensitive data leakage to public LLMs.", "SYSTEM_IT", "Unvalidated AI output or PII leak to external model", "Approved private-LLM allowlist & human review gate"),
+        ]
+        for fw, ver, cno, title, req, cat, risk_ev, ctrl_title in jsfb_policies:
+            p_std = StandardClause(display_id=await generate_display_id(session, "STD", year=year), framework_name=fw, version=ver, clause_number=cno, clause_title=title, requirement_text=req, is_applicable=True)
+            session.add(p_std)
+            await session.flush()
+            p_cau = MasterCause(display_id=await generate_display_id(session, "CAU", year=year), title=f"Control gap in {title}", description=f"Deviation from JSFB {title} ({cno}).", category=cat)
+            session.add(p_cau)
+            await session.flush()
+            p_rsk = MasterRisk(display_id=await generate_display_id(session, "RSK", year=year), cause_id=p_cau.id, risk_event=risk_ev, potential_consequence="Regulatory penalty, financial loss, or customer harm", risk_statement=f"Risk of Regulatory penalty, financial loss, or customer harm due to {risk_ev}")
+            session.add(p_rsk)
+            await session.flush()
+            p_ctr = MasterControl(display_id=await generate_display_id(session, "CTR", year=year), risk_id=p_rsk.id, control_title=ctrl_title, control_description=f"Key control enforcing JSFB {title} ({cno}).", control_type="PREVENTIVE", automation_level="SEMI_AUTOMATED", default_control_owner_email="hia@jana.bank.in")
+            session.add(p_ctr)
+            await session.flush()
+            session.add(ControlStandardMapping(display_id=await generate_display_id(session, "CSM", year=year), control_id=p_ctr.id, standard_clause_id=p_std.id))
+
+        # 8. Merge upgrade demo rows: pending extension, review note, timesheet
+        first_act_id = (await session.execute(text("SELECT id FROM action_plans WHERE status = 'OPEN' ORDER BY id LIMIT 1"))).scalar_one_or_none()
+        if first_act_id:
+            await session.execute(
+                text(
+                    "INSERT INTO extension_requests (display_id, action_plan_id, requested_by_email, old_target_date, new_target_date, justification, status) "
+                    "VALUES (:did, :aid, 'itgov@jana.bank.in', :old_d, :new_d, 'Awaiting NPCI CTS patch deployment window.', 'PENDING')"
+                ),
+                {"did": await generate_display_id(session, "ACT", year=year), "aid": first_act_id, "old_d": today + timedelta(days=15), "new_d": today + timedelta(days=35)},
+            )
+        await session.execute(
+            text(
+                "INSERT INTO workpaper_review_notes (audit_id, target_module, target_id, author_email, note_text, status) "
+                "VALUES (:aid, 'AUD', :tid, 'audit.mgr@jana.bank.in', 'Attach screenshot of CAB exception approval log before closing P1 risk.', 'OPEN')"
+            ),
+            {"aid": aud.id, "tid": aud.display_id},
+        )
+        await session.execute(
+            text(
+                "INSERT INTO audit_timesheets (audit_id, auditor_email, work_date, man_days, notes) "
+                "VALUES (:aid, 'it.auditor@jana.bank.in', :wd, 1.00, 'CBS emergency change log extraction & substantive testing')"
+            ),
+            {"aid": aud.id, "wd": today - timedelta(days=2)},
+        )
+
+        await session.commit()
+        print("[OK] Seeded unified Jana Small Finance Bank (JSFB) dataset (all 6 phases + 15 policies + upgrades)!")
+
+================================================================================
+FILE: backend/app/main.py
+================================================================================
+import shutil
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from app.api.v1 import (
+    admin,
+    ai,
+    audit_logs,
+    auth,
+    automation,
+    execution,
+    governance,
+    planning,
+    remediation,
+    search,
+    universes,
+    upgrades,
+)
+from app.core.config import get_settings
+from app.core.database import AsyncSessionLocal
+from app.core.security_headers import SecurityHeadersMiddleware
+from app.core.time_utils import utc_now
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Ensure next 12 monthly audit_logs WORM partitions exist on startup."""
+    try:
+        now = utc_now()
+        async with AsyncSessionLocal() as session:
+            for i in range(12):
+                y1, m1 = automation._month_add(now.year, now.month, i)
+                y2, m2 = automation._month_add(now.year, now.month, i + 1)
+                part_name = f"audit_logs_{y1}_{m1:02d}"
+                await session.execute(
+                    text(
+                        f"CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF audit_logs "
+                        f"FOR VALUES FROM ('{y1}-{m1:02d}-01 00:00:00+00') TO ('{y2}-{m2:02d}-01 00:00:00+00');"
+                    )
+                )
+            await session.commit()
+    except Exception:
+        pass
+    yield
+
+
+app = FastAPI(title="SFB RBIA Production API", version="1.0.0", lifespan=lifespan)
+app.add_middleware(SecurityHeadersMiddleware)
+cors_origins = [settings.frontend_origin]
+if settings.app_env.strip().lower() in ("development", "dev", "local"):
+    for dev_origin in ("http://localhost:3000", "http://127.0.0.1:3000"):
+        if dev_origin not in cors_origins:
+            cors_origins.append(dev_origin)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+@app.get("/healthz")
+async def health():
+    return {
+        "status": "ok",
+        "zero_passwords": True,
+        "smtp_configured": bool(settings.smtp_host),
+        "llm_configured": bool(settings.llm_base_url),
+    }
+
+
+@app.get("/readyz")
+async def readiness():
+    checks: dict[str, object] = {}
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+            ver = (await session.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))).scalar_one_or_none()
+            checks["database"] = "ok"
+            checks["alembic_head"] = ver or "unknown"
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})
+
+    usage = shutil.disk_usage("/")
+    free_pct = (usage.free * 100) // max(usage.total, 1)
+    checks["disk_free_pct"] = free_pct
+    if free_pct < 5:
+        return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
+    return {"status": "ready", **checks}
+
+
+app.include_router(auth.router, prefix="/api/v1")
+app.include_router(admin.router, prefix="/api/v1")
+app.include_router(audit_logs.router, prefix="/api/v1")
+app.include_router(automation.router, prefix="/api/v1")
+app.include_router(planning.router, prefix="/api/v1")
+app.include_router(governance.router, prefix="/api/v1")
+app.include_router(universes.router, prefix="/api/v1")
+app.include_router(execution.router, prefix="/api/v1")
+app.include_router(remediation.router, prefix="/api/v1")
+app.include_router(search.router, prefix="/api/v1")
+app.include_router(ai.router, prefix="/api/v1")
+app.include_router(upgrades.router, prefix="/api/v1")
+
+================================================================================
+FILE: backend/app/models/__init__.py
+================================================================================
+from app.models.foundation import (
+    AuditLog,
+    AuthSession,
+    DomainWhitelist,
+    IdSequence,
+    MagicLink,
+    OtpChallenge,
+    User,
+)
+from app.models.modules import (
+    AuditChecklist,
+    AuditIndent,
+    ControlStandardMapping,
+    IngestionStagingItem,
+    MasterCause,
+    MasterChecklistTemplate,
+    MasterControl,
+    MasterIndentTemplate,
+    MasterRisk,
+    ObservationRca,
+    RegulatoryIngestion,
+    StandardClause,
+)
+from app.models.rbia import (
+    ActionPlan,
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    AuditScopeRisk,
+    CustomFieldDefinition,
+    DashboardLayout,
+    EntityRiskAssessment,
+    MethodologyParameter,
+    Observation,
+    RbiaMethodology,
+    RbiPara22Catalog,
+)
+
+__all__ = [
+    "ActionPlan",
+    "AnnualAuditPlan",
+    "Audit",
+    "AuditChecklist",
+    "AuditEntity",
+    "AuditIndent",
+    "AuditLog",
+    "AuditScopeRisk",
+    "AuthSession",
+    "ControlStandardMapping",
+    "CustomFieldDefinition",
+    "DashboardLayout",
+    "DomainWhitelist",
+    "EntityRiskAssessment",
+    "IdSequence",
+    "IngestionStagingItem",
+    "MagicLink",
+    "MasterCause",
+    "MasterChecklistTemplate",
+    "MasterControl",
+    "MasterIndentTemplate",
+    "MasterRisk",
+    "MethodologyParameter",
+    "Observation",
+    "ObservationRca",
+    "OtpChallenge",
+    "RbiPara22Catalog",
+    "RbiaMethodology",
+    "RegulatoryIngestion",
+    "StandardClause",
+    "User",
+]
+
+================================================================================
+FILE: backend/app/models/foundation.py
+================================================================================
+from datetime import date, datetime
+
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.dialects.postgresql import INET, JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+from app.core.time_utils import utc_now
+
+
+class IdSequence(Base):
+    __tablename__ = "id_sequences"
+
+    prefix: Mapped[str] = mapped_column(CHAR(3), primary_key=True)
+    year: Mapped[int] = mapped_column(Integer, primary_key=True)
+    last_val: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+
+
+class DomainWhitelist(Base):
+    __tablename__ = "domain_whitelist"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    domain: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    is_external_vendor_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class User(Base):
+    """ZERO password / password_hash column."""
+    __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^USR-[0-9]{4}-[0-9]{9}$'", name="ck_users_did"),
+        CheckConstraint(
+            "role IN ('HIA_CAE','Audit_Manager','Auditor','ACB_Board_ReadOnly','Sys_Admin')",
+            name="ck_users_role",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    role: Mapped[str] = mapped_column(String(40), nullable=False)
+    department: Mapped[str] = mapped_column(String(120), nullable=False)
+    is_audit_function: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    audit_tenure_start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class OtpChallenge(Base):
+    __tablename__ = "otp_challenges"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
+    purpose: Mapped[str] = mapped_column(String(30), nullable=False)
+    magic_link_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    otp_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    expires_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    request_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MagicLink(Base):
+    __tablename__ = "magic_links"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    auditee_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    target_module: Mapped[str] = mapped_column(CHAR(3), nullable=False)
+    target_record_id: Mapped[str] = mapped_column(CHAR(18), nullable=False)
+    allowed_actions: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    issued_by_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    session_tier: Mapped[str] = mapped_column(String(20), nullable=False)
+    user_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"), nullable=True)
+    actor_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    actor_role: Mapped[str] = mapped_column(String(40), nullable=False)
+    is_audit_function: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    scoped_target_module: Mapped[str | None] = mapped_column(CHAR(3), nullable=True)
+    scoped_target_record_id: Mapped[str | None] = mapped_column(CHAR(18), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_activity_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    expires_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    __table_args__ = ({"postgresql_partition_by": "RANGE (timestamp_utc)"},)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    timestamp_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True, nullable=False, default=utc_now)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, index=True)
+    actor_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    actor_role: Mapped[str] = mapped_column(String(40), nullable=False)
+    audit_id_context: Mapped[str | None] = mapped_column(CHAR(18), nullable=True)
+    module_name: Mapped[str] = mapped_column(String(40), nullable=False)
+    record_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    action_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    old_value_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    new_value_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(INET, nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+================================================================================
+FILE: backend/app/models/modules.py
+================================================================================
+"""Phase 3 (CRCIC Universes, Standards Crosswalk, Ingestion), Phase 4 (Fieldwork), Phase 5 (RCA)."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+from app.core.time_utils import utc_now
+
+
+class MasterCause(Base):
+    __tablename__ = "master_causes"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^CAU-[0-9]{4}-[0-9]{9}$'", name="ck_cau_did"),
+        CheckConstraint(
+            "category IN ('SYSTEM_IT','PROCESS','PEOPLE','BC_VENDOR','GOVERNANCE')",
+            name="ck_cau_cat",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    category: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MasterRisk(Base):
+    __tablename__ = "master_risks"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^RSK-[0-9]{4}-[0-9]{9}$'", name="ck_rsk_did"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    cause_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_causes.id"), nullable=True)
+    risk_event: Mapped[str] = mapped_column(String(240), nullable=False)
+    potential_consequence: Mapped[str] = mapped_column(Text, nullable=False)
+    risk_statement: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MasterControl(Base):
+    __tablename__ = "master_controls"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^CTR-[0-9]{4}-[0-9]{9}$'", name="ck_ctr_did"),
+        CheckConstraint("control_type IN ('PREVENTIVE','DETECTIVE','CORRECTIVE')", name="ck_ctr_type"),
+        CheckConstraint("automation_level IN ('AUTOMATED','SEMI_AUTOMATED','MANUAL')", name="ck_ctr_auto"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    risk_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_risks.id"), nullable=True)
+    control_title: Mapped[str] = mapped_column(String(240), nullable=False)
+    control_description: Mapped[str] = mapped_column(Text, nullable=False)
+    control_type: Mapped[str] = mapped_column(String(20), nullable=False, default="PREVENTIVE")
+    automation_level: Mapped[str] = mapped_column(String(20), nullable=False, default="MANUAL")
+    default_control_owner_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="ACTIVE")
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MasterIndentTemplate(Base):
+    __tablename__ = "master_indent_templates"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^IND-[0-9]{4}-[0-9]{9}$'", name="ck_ind_tpl_did"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    control_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_controls.id"), nullable=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    request_description: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MasterChecklistTemplate(Base):
+    __tablename__ = "master_checklist_templates"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^CHK-[0-9]{4}-[0-9]{9}$'", name="ck_chk_tpl_did"),
+        CheckConstraint("test_type IN ('TOD','TOE','SUBSTANTIVE')", name="ck_chk_tpl_type"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    control_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_controls.id"), nullable=True)
+    step_title: Mapped[str] = mapped_column(String(240), nullable=False)
+    test_procedure: Mapped[str] = mapped_column(Text, nullable=False)
+    test_type: Mapped[str] = mapped_column(String(16), nullable=False, default="TOE")
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class StandardClause(Base):
+    __tablename__ = "standards_library"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^STD-[0-9]{4}-[0-9]{9}$'", name="ck_std_did"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    framework_name: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(40), nullable=False, default="2026")
+    clause_number: Mapped[str] = mapped_column(String(60), nullable=False)
+    clause_title: Mapped[str] = mapped_column(String(240), nullable=False)
+    requirement_text: Mapped[str] = mapped_column(Text, nullable=False)
+    is_applicable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ControlStandardMapping(Base):
+    __tablename__ = "control_standard_mapping"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^CSM-[0-9]{4}-[0-9]{9}$'", name="ck_csm_did"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    control_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("master_controls.id", ondelete="CASCADE"), nullable=False)
+    standard_clause_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("standards_library.id", ondelete="CASCADE"), nullable=False)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class RegulatoryIngestion(Base):
+    __tablename__ = "regulatory_ingestions"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^ING-[0-9]{4}-[0-9]{9}$'", name="ck_ing_did"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    framework_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_filename: Mapped[str] = mapped_column(String(240), nullable=False)
+    source_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="AI_DRAFT")
+    uploaded_by_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class IngestionStagingItem(Base):
+    __tablename__ = "ingestion_staging_items"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('AI_DRAFT','REVIEWED','APPROVED','MARKED_NA','MERGED_EXISTING')",
+            name="ck_ing_item_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    ingestion_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("regulatory_ingestions.id", ondelete="CASCADE"), nullable=False)
+    clause_number: Mapped[str] = mapped_column(String(60), nullable=False)
+    requirement_text: Mapped[str] = mapped_column(Text, nullable=False)
+    draft_crcic_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    duplicate_control_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_controls.id"), nullable=True)
+    similarity_score: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="AI_DRAFT")
+    committed_ids_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+
+class AuditIndent(Base):
+    __tablename__ = "audit_indents"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^IND-[0-9]{4}-[0-9]{9}$'", name="ck_aud_ind_did"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    audit_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audits.id", ondelete="CASCADE"), nullable=False)
+    scope_risk_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("audit_scope_risks.id"), nullable=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    request_description: Mapped[str] = mapped_column(Text, nullable=False)
+    spoc_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="OPEN")
+    evidence_file_name: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    evidence_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    uploaded_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    uploaded_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AuditChecklist(Base):
+    __tablename__ = "audit_checklists"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^CHK-[0-9]{4}-[0-9]{9}$'", name="ck_aud_chk_did"),
+        CheckConstraint("test_type IN ('TOD','TOE','SUBSTANTIVE')", name="ck_aud_chk_type"),
+        CheckConstraint("result IN ('PENDING','PASS','FAIL','NA')", name="ck_aud_chk_result"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    audit_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audits.id", ondelete="CASCADE"), nullable=False)
+    scope_risk_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("audit_scope_risks.id"), nullable=True)
+    indent_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("audit_indents.id"), nullable=True)
+    step_title: Mapped[str] = mapped_column(String(240), nullable=False)
+    test_type: Mapped[str] = mapped_column(String(16), nullable=False, default="TOE")
+    population_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sample_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    exceptions_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    result: Mapped[str] = mapped_column(String(12), nullable=False, default="PENDING")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ObservationRca(Base):
+    __tablename__ = "observation_rcas"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^RCA-[0-9]{4}-[0-9]{9}$'", name="ck_rca_did"),
+        CheckConstraint(
+            "category IN ('SYSTEM_IT','PROCESS','PEOPLE','BC_VENDOR','GOVERNANCE')",
+            name="ck_rca_cat",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    observation_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("observations.id", ondelete="CASCADE"), nullable=False)
+    category: Mapped[str] = mapped_column(String(24), nullable=False)
+    why_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    promoted_cause_display_id: Mapped[str | None] = mapped_column(CHAR(18), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+================================================================================
+FILE: backend/app/models/rbia.py
+================================================================================
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+from app.core.time_utils import utc_now
+
+
+class CustomFieldDefinition(Base):
+    __tablename__ = "custom_field_definitions"
+    __table_args__ = (
+        UniqueConstraint("target_module", "field_key", name="uq_cfd_module_key"),
+        CheckConstraint("target_module IN ('ENT','AUD','OBS')", name="ck_cfd_module"),
+        CheckConstraint("field_type IN ('TEXT','NUMBER','DROPDOWN','DATE','FILE')", name="ck_cfd_type"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    target_module: Mapped[str] = mapped_column(CHAR(3), nullable=False)
+    field_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    label: Mapped[str] = mapped_column(String(160), nullable=False)
+    field_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    options_json: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    is_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AuditEntity(Base):
+    __tablename__ = "audit_entities"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^ENT-[0-9]{4}-[0-9]{9}$'", name="ck_entities_did"),
+        CheckConstraint(
+            "entity_type IN ('HO_DEPT','BRANCH','REGIONAL_OFFICE','IT_SYSTEM','PRODUCT','OUTSOURCED_BC_VENDOR')",
+            name="ck_entities_type",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    entity_name: Mapped[str] = mapped_column(String(240), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    parent_entity_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("audit_entities.id"), nullable=True)
+    business_activity: Mapped[str] = mapped_column(Text, nullable=False)
+    department_head_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    is_fraud_prone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_aml_cft: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_critical_it: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_new_business_line: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_outsourced: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    last_closed_audit_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    custom_data: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class RbiPara22Catalog(Base):
+    """Reference catalog of the 9 mandatory RBI Paragraph 22 parameters (seeded with blank weights)."""
+    __tablename__ = "rbi_para22_catalog"
+
+    param_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    parameter_name: Mapped[str] = mapped_column(String(240), nullable=False)
+    rbi_reference: Mapped[str] = mapped_column(String(40), nullable=False)
+    default_axis: Mapped[str] = mapped_column(String(16), nullable=False)
+    default_scoring_mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    default_weightage_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
+
+
+class RbiaMethodology(Base):
+    __tablename__ = "rbia_methodologies"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^MTH-[0-9]{4}-[0-9]{9}$'", name="ck_mth_did"),
+        CheckConstraint(
+            "status IN ('DRAFT','HIA_REVIEWED','ACB_APPROVED_LOCKED','ARCHIVED')",
+            name="ck_mth_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="DRAFT")
+    cutoff_low_max: Mapped[Decimal] = mapped_column(Numeric(4, 2), nullable=False, default=Decimal("1.66"))
+    cutoff_medium_max: Mapped[Decimal] = mapped_column(Numeric(4, 2), nullable=False, default=Decimal("2.33"))
+    acb_resolution_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    acb_reference_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    acb_minutes_pdf_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    acb_minutes_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    locked_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class MethodologyParameter(Base):
+    __tablename__ = "methodology_parameters"
+    __table_args__ = (
+        CheckConstraint("axis IN ('INHERENT','CONTROL','SPLIT')", name="ck_mp_axis"),
+        CheckConstraint("scoring_mode IN ('QUANTITATIVE_BAND','BINARY_CHECKLIST')", name="ck_mp_mode"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    methodology_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("rbia_methodologies.id", ondelete="CASCADE"), nullable=False)
+    param_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    parameter_name: Mapped[str] = mapped_column(String(240), nullable=False)
+    rbi_reference: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    axis: Mapped[str] = mapped_column(String(16), nullable=False)
+    scoring_mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    weightage_pct: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False, default=Decimal("0.00"))
+    band_criteria_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+
+
+class EntityRiskAssessment(Base):
+    __tablename__ = "entity_risk_assessments"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^ERA-[0-9]{4}-[0-9]{9}$'", name="ck_era_did"),
+        CheckConstraint("matrix_cell IN ('A','B','C','D','E','F','G','H','I')", name="ck_era_cell"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    entity_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audit_entities.id"), nullable=False)
+    methodology_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("rbia_methodologies.id"), nullable=False)
+    financial_year: Mapped[str] = mapped_column(String(12), nullable=False)
+    inherent_numeric_score: Mapped[Decimal] = mapped_column(Numeric(4, 2), nullable=False)
+    control_numeric_score: Mapped[Decimal] = mapped_column(Numeric(4, 2), nullable=False)
+    inherent_rating: Mapped[str] = mapped_column(CHAR(1), nullable=False)
+    control_rating: Mapped[str] = mapped_column(CHAR(1), nullable=False)
+    matrix_cell: Mapped[str] = mapped_column(CHAR(1), nullable=False)
+    composite_rating: Mapped[str] = mapped_column(String(2), nullable=False)
+    inherent_trend: Mapped[str] = mapped_column(String(16), nullable=False, default="STABLE")
+    control_trend: Mapped[str] = mapped_column(String(16), nullable=False, default="STABLE")
+    escalated_to_cell_c: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    mandatory_100_pct_testing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    parameter_inputs_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    is_hia_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    override_justification: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AnnualAuditPlan(Base):
+    __tablename__ = "annual_audit_plans"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^PLN-[0-9]{4}-[0-9]{9}$'", name="ck_pln_did"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    financial_year: Mapped[str] = mapped_column(String(12), nullable=False)
+    entity_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audit_entities.id"), nullable=False)
+    era_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("entity_risk_assessments.id"), nullable=False)
+    cycle_months: Mapped[int] = mapped_column(Integer, nullable=False)
+    next_audit_due: Mapped[date | None] = mapped_column(Date, nullable=True)
+    planned_quarter: Mapped[str] = mapped_column(String(8), nullable=False)
+    plan_tier: Mapped[str] = mapped_column(String(16), nullable=False)
+    mandatory_100_pct_testing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_surprise_check: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="PLANNED")
+
+
+class Audit(Base):
+    __tablename__ = "audits"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^AUD-[0-9]{4}-[0-9]{9}$'", name="ck_aud_did"),
+        CheckConstraint("status IN ('SCOPING','FIELDWORK','DRAFT_REPORT','FINALIZED')", name="ck_aud_status"),
+        CheckConstraint("report_rating IS NULL OR report_rating IN ('H','M','L')", name="ck_aud_rating_hml"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    entity_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audit_entities.id"), nullable=False)
+    plan_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("annual_audit_plans.id"), nullable=True)
+    audit_title: Mapped[str] = mapped_column(String(240), nullable=False)
+    composite_risk_rating: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    mandatory_100_pct_testing: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    audit_spoc_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="SCOPING")
+    control_health_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    report_rating: Mapped[str | None] = mapped_column(CHAR(1), nullable=True)
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    target_end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    finalized_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    custom_data: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AuditScopeRisk(Base):
+    __tablename__ = "audit_scope_risks"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    audit_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audits.id", ondelete="CASCADE"), nullable=False)
+    risk_display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False)
+    risk_title: Mapped[str] = mapped_column(String(240), nullable=False)
+    inherent_magnitude: Mapped[int] = mapped_column(Integer, nullable=False)
+    inherent_frequency: Mapped[int] = mapped_column(Integer, nullable=False)
+    inherent_risk_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    inherent_matrix_cell: Mapped[str] = mapped_column(String(2), nullable=False)
+    residual_magnitude: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    residual_frequency: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    residual_risk_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    residual_matrix_cell: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    control_effectiveness: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    manager_signed_off: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    manager_signed_off_by: Mapped[str | None] = mapped_column(String(320), nullable=True)
+
+
+class Observation(Base):
+    __tablename__ = "observations"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^OBS-[0-9]{4}-[0-9]{9}$'", name="ck_obs_did"),
+        CheckConstraint("severity IN ('H','M','L')", name="ck_obs_severity_hml"),
+        CheckConstraint(
+            "status IN ('OPEN','IN_REMEDIATION','PENDING_VERIFICATION','VERIFIED_CLOSED')",
+            name="ck_obs_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    audit_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audits.id"), nullable=False)
+    scope_risk_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("audit_scope_risks.id"), nullable=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    criteria_condition: Mapped[str] = mapped_column(Text, nullable=False)
+    recommendation: Mapped[str] = mapped_column(Text, nullable=False)
+    severity: Mapped[str] = mapped_column(CHAR(1), nullable=False)
+    is_repeat_finding: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    observation_owner_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    ownership_status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")
+    raising_workpaper_url: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(28), nullable=False, default="OPEN")
+    due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    extension_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    custom_data: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    issued_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class ActionPlan(Base):
+    __tablename__ = "action_plans"
+    __table_args__ = (
+        CheckConstraint("display_id ~ '^ACT-[0-9]{4}-[0-9]{9}$'", name="ck_act_did"),
+        CheckConstraint(
+            "status IN ('OPEN','SUBMITTED_FOR_VERIFICATION','VERIFIED_CLOSED','REOPENED')",
+            name="ck_act_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
+    observation_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("observations.id", ondelete="CASCADE"), nullable=False)
+    action_description: Mapped[str] = mapped_column(Text, nullable=False)
+    action_owner_email: Mapped[str] = mapped_column(String(320), nullable=False)
+    department: Mapped[str] = mapped_column(String(120), nullable=False)
+    target_date: Mapped[date] = mapped_column(Date, nullable=False)
+    management_comments: Mapped[str | None] = mapped_column(Text, nullable=True)
+    closure_evidence_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    closure_workpaper_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="OPEN")
+
+
+class DashboardLayout(Base):
+    __tablename__ = "dashboard_layouts"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True)
+    user_email: Mapped[str | None] = mapped_column(String(320), nullable=True, index=True)
+    tab_key: Mapped[str] = mapped_column(String(10), nullable=False)
+    is_official_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    layout_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    updated_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+================================================================================
+FILE: backend/requirements.txt
+================================================================================
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+sqlalchemy[asyncio]==2.0.36
+asyncpg==0.30.0
+alembic==1.14.0
+pydantic[email]==2.10.3
+pydantic-settings==2.7.0
+email-validator==2.2.0
+aiosmtplib==5.1.2
+httpx==0.28.1
+python-multipart==0.0.31
+python-pptx==1.0.2
+python-docx==1.1.2
+reportlab==4.2.5
+pytest==9.0.3
+pytest-asyncio==1.5.0
+
+================================================================================
+FILE: backend/ruff.toml
+================================================================================
+line-length = 120
+
+[lint]
+ignore = ["B008"]
+
+================================================================================
+FILE: backend/tests/live_e2e_smoke.py
+================================================================================
+"""Live full-CRUD API smoke test against the running Docker stack.
+
+Runs against http://localhost:8000 + Mailpit (real OTP email) and performs a
+POST -> GET -> PATCH/PUT lifecycle across every module. Any 4xx/5xx fails the run.
+
+Usage (inside backend container):
+    MAILPIT_URL=http://mailpit:8025 python tests/live_e2e_smoke.py
+Usage (from host with httpx installed):
+    MAILPIT_URL=http://localhost:8025 python backend/tests/live_e2e_smoke.py
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import time
+from datetime import date, timedelta
+from typing import Any
+
+import httpx
+
+API_URL = os.getenv("API_URL", "http://localhost:8000").rstrip("/")
+MAILPIT_URL = os.getenv("MAILPIT_URL", "http://localhost:8025").rstrip("/")
+ORIGIN = os.getenv("ORIGIN", "http://localhost:3000").rstrip("/")
+HIA_EMAIL = os.getenv("HIA_EMAIL", "hia@yourbank.com")
+
+PDF_BYTES = (
+    b"%PDF-1.4\n"
+    b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+    b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n"
+    b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n"
+    b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+)
+
+PASSED: list[str] = []
+FAILED: list[tuple[str, str]] = []
+
+
+def record(label: str, ok: bool, detail: str = "") -> bool:
+    if ok:
+        PASSED.append(label)
+        print(f"[PASS] {label}")
+    else:
+        FAILED.append((label, detail))
+        print(f"[FAIL] {label} :: {detail}")
+    return ok
+
+
+def check(resp: httpx.Response, label: str, allowed: tuple[int, ...] = (200, 201)) -> bool:
+    ok = resp.status_code in allowed
+    detail = "" if ok else f"HTTP {resp.status_code}: {resp.text[:500]}"
+    return record(f"{label} -> {resp.status_code}", ok, detail)
+
+
+def get_json(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except Exception:
+        return None
+
+
+def fetch_mailpit_otp(mailpit: httpx.Client, prior_ids: set[str], recipient: str) -> str:
+    deadline = time.time() + 15
+    msg_id: str | None = None
+    while time.time() < deadline and not msg_id:
+        r = mailpit.get("/api/v1/messages", params={"limit": 50})
+        r.raise_for_status()
+        for m in r.json().get("messages", []):
+            tos = {t.get("Address", "").lower() for t in (m.get("To") or [])}
+            if m.get("ID") not in prior_ids and recipient.lower() in tos:
+                msg_id = m["ID"]
+                break
+        if not msg_id:
+            time.sleep(0.5)
+    if not msg_id:
+        raise RuntimeError(f"No Mailpit OTP message arrived for {recipient}")
+    detail = mailpit.get(f"/api/v1/message/{msg_id}")
+    detail.raise_for_status()
+    payload = detail.json()
+    text = " ".join(str(payload.get(k, "")) for k in ("Text", "HTML", "Snippet"))
+    match = re.search(r"\b(\d{6})\b", text)
+    if not match:
+        raise RuntimeError(f"Could not parse 6-digit OTP from Mailpit message: {text[:200]}")
+    return match.group(1)
+
+
+def main() -> int:
+    suffix = str(int(time.time()))
+    today = date.today()
+    future_date = (today + timedelta(days=30)).isoformat()
+
+    with httpx.Client(base_url=MAILPIT_URL, timeout=15.0) as mailpit, httpx.Client(
+        base_url=API_URL,
+        timeout=30.0,
+        follow_redirects=True,
+        headers={"Origin": ORIGIN, "User-Agent": "rbia-live-e2e-smoke/1.0"},
+    ) as client:
+        # ---------------------------------------------------------------- health
+        r = client.get("/healthz")
+        check(r, "GET /healthz", (200,))
+
+        # ------------------------------------------------------------ auth OTP
+        prior = mailpit.get("/api/v1/messages", params={"limit": 50})
+        prior_ids = {m["ID"] for m in prior.json().get("messages", [])} if prior.status_code == 200 else set()
+
+        r = client.post("/api/v1/auth/request-otp", json={"email": HIA_EMAIL})
+        if check(r, "POST /api/v1/auth/request-otp", (200,)):
+            otp = fetch_mailpit_otp(mailpit, prior_ids, HIA_EMAIL)
+            record("GET Mailpit OTP message (6-digit)", bool(otp), f"otp={otp}")
+            r = client.post("/api/v1/auth/verify-otp", json={"email": HIA_EMAIL, "otp": otp})
+            check(r, "POST /api/v1/auth/verify-otp", (200,))
+        else:
+            otp = ""
+            record("GET Mailpit OTP message (6-digit)", False, "skipped: OTP request failed")
+
+        r = client.get("/api/v1/auth/me")
+        check(r, "GET /api/v1/auth/me", (200,))
+
+        # ------------------------------------------------------- policy & setup
+        r = client.get("/api/v1/admin/policy-config")
+        check(r, "GET /api/v1/admin/policy-config", (200,))
+        policy_payload = {
+            "bank_name": "Small Finance Bank",
+            "primary_domain": "yourbank.com",
+            "financial_year_start_month": 4,
+            "currency_symbol": "₹",
+            "low_max": "1.66",
+            "medium_max": "2.33",
+            "high_max": "3.00",
+            "freq_eh_vh_h_months": 12,
+            "freq_medium_months": 24,
+            "freq_low_months": 36,
+            "regulatory_ceiling_months": 36,
+            "ceiling_watch_months": 30,
+            "ceiling_warn_months": 33,
+            "fin_low_max_inr": "1000000.00",
+            "fin_med_max_inr": "10000000.00",
+            "rbi_fmr_threshold_inr": "100000.00",
+            "customer_high_threshold": 100,
+            "deduct_high_obs": "15.00",
+            "deduct_med_obs": "5.00",
+            "deduct_low_obs": "1.00",
+            "deduct_repeat_obs": "5.00",
+            "deduct_chk_fail_per_pct": "0.50",
+            "high_obs_anti_dilution_cap": "69.99",
+            "extension_abuse_threshold": 2,
+            "staff_tenure_min_years": 3,
+            "otp_ttl_minutes": 5,
+            "otp_max_attempts": 3,
+            "session_timeout_minutes": 30,
+            "magic_link_expiry_days": 7,
+            "acb_resolution_note": "live e2e smoke policy save",
+        }
+        r = client.put("/api/v1/admin/policy-config", json=policy_payload)
+        check(r, "PUT /api/v1/admin/policy-config", (200,))
+        r = client.get("/api/v1/admin/policy-config")
+        check(r, "GET /api/v1/admin/policy-config (after PUT)", (200,))
+
+        # ------------------------------------------------------------ entities
+        entity_id: int | None = None
+        r = client.post(
+            "/api/v1/entities",
+            json={
+                "entity_name": f"Live E2E Entity {suffix}",
+                "entity_type": "IT_SYSTEM",
+                "business_activity": "Core banking transaction processing",
+                "department_head_email": "it.head@yourbank.com",
+                "is_fraud_prone": False,
+                "is_aml_cft": True,
+                "is_critical_it": True,
+                "is_new_business_line": False,
+                "is_outsourced": False,
+            },
+        )
+        if check(r, "POST /api/v1/entities", (201,)):
+            entity_id = get_json(r).get("id")
+        r = client.get("/api/v1/entities")
+        check(r, "GET /api/v1/entities", (200,))
+
+        # --------------------------------------------------------- methodology
+        methodology_id: int | None = None
+        r = client.post("/api/v1/methodologies", json={"name": f"Live E2E Methodology {suffix}"})
+        if check(r, "POST /api/v1/methodologies", (201,)):
+            methodology_id = get_json(r).get("id")
+        if methodology_id:
+            r = client.post(f"/api/v1/methodologies/{methodology_id}/load-sfb-benchmark")
+            check(r, "POST /api/v1/methodologies/{id}/load-sfb-benchmark", (200,))
+            r = client.post(
+                f"/api/v1/methodologies/{methodology_id}/upload-minutes",
+                files={"file": ("acb_minutes.pdf", PDF_BYTES, "application/pdf")},
+            )
+            check(r, "POST /api/v1/methodologies/{id}/upload-minutes (PDF)", (200,))
+            r = client.post(
+                f"/api/v1/methodologies/{methodology_id}/lock",
+                json={
+                    "acb_resolution_date": today.isoformat(),
+                    "acb_reference_number": f"ACB/E2E/{suffix}",
+                    "acb_minutes_pdf_url": "upload://acb_minutes.pdf",
+                },
+            )
+            check(r, "POST /api/v1/methodologies/{id}/lock", (200,))
+        else:
+            record("POST load-sfb-benchmark/upload-minutes/lock", False, "skipped: no methodology id")
+
+        # ------------------------------------------------------ risk assessment
+        era_id: int | None = None
+        if entity_id and methodology_id:
+            r = client.post(
+                "/api/v1/eras",
+                json={
+                    "entity_id": entity_id,
+                    "methodology_id": methodology_id,
+                    "financial_year": "FY 2026-27",
+                    "scores": [{"param_number": n, "score": 2, "raw_fact": "e2e"} for n in range(1, 10)],
+                },
+            )
+            if check(r, "POST /api/v1/eras", (201,)):
+                era_id = get_json(r).get("id")
+        else:
+            record("POST /api/v1/eras", False, "skipped: missing entity/methodology id")
+        r = client.get("/api/v1/eras")
+        check(r, "GET /api/v1/eras", (200,))
+
+        # ------------------------------------------------------ matrix & plan
+        r = client.get("/api/v1/planning/matrix")
+        check(r, "GET /api/v1/planning/matrix", (200,))
+        r = client.post("/api/v1/planning/auto-generate-plan")
+        check(r, "POST /api/v1/planning/auto-generate-plan", (200, 201))
+
+        # ------------------------------------------------- universes & crosswalk
+        cause_id: int | None = None
+        risk_id: int | None = None
+        control_id: int | None = None
+        clause_id: int | None = None
+        r = client.post(
+            "/api/v1/universes/causes",
+            json={"title": f"E2E Cause {suffix}", "description": "Live e2e cause", "category": "PROCESS"},
+        )
+        if check(r, "POST /api/v1/universes/causes (CAU)", (201,)):
+            cause_id = get_json(r).get("id")
+        r = client.post(
+            "/api/v1/universes/risks",
+            json={
+                "cause_id": cause_id,
+                "risk_event": f"E2E risk event {suffix}",
+                "potential_consequence": "E2E financial loss",
+            },
+        )
+        if check(r, "POST /api/v1/universes/risks (RSK)", (201,)):
+            risk_id = get_json(r).get("id")
+        r = client.post(
+            "/api/v1/universes/controls",
+            json={
+                "risk_id": risk_id,
+                "control_title": f"E2E Control {suffix}",
+                "control_description": "Dual approval check",
+                "control_type": "PREVENTIVE",
+                "automation_level": "MANUAL",
+                "default_control_owner_email": "it.head@yourbank.com",
+            },
+        )
+        if check(r, "POST /api/v1/universes/controls (CTR)", (201,)):
+            control_id = get_json(r).get("id")
+        r = client.post(
+            "/api/v1/universes/indents",
+            json={"control_id": control_id, "title": "E2E Indent Template", "request_description": "Provide logs"},
+        )
+        check(r, "POST /api/v1/universes/indents (IND template)", (201,))
+        r = client.post(
+            "/api/v1/universes/checklists",
+            json={
+                "control_id": control_id,
+                "step_title": "E2E Checklist Template",
+                "test_procedure": "Sample and verify",
+                "test_type": "TOE",
+            },
+        )
+        check(r, "POST /api/v1/universes/checklists (CHK template)", (201,))
+        r = client.post(
+            "/api/v1/crosswalk/clauses",
+            json={
+                "framework_name": f"RBI E2E Framework {suffix}",
+                "version": "2026",
+                "clause_number": "51K",
+                "clause_title": "Risk based internal audit",
+                "requirement_text": "Maintain risk based audit plan.",
+            },
+        )
+        if check(r, "POST /api/v1/crosswalk/clauses (STD)", (201,)):
+            clause_id = get_json(r).get("id")
+        r = client.post(
+            "/api/v1/crosswalk/mappings",
+            json={"control_id": control_id, "standard_clause_id": clause_id},
+        )
+        check(r, "POST /api/v1/crosswalk/mappings (CSM)", (201,))
+        r = client.get("/api/v1/universes")
+        check(r, "GET /api/v1/universes", (200,))
+        r = client.get("/api/v1/crosswalk")
+        check(r, "GET /api/v1/crosswalk", (200,))
+
+        # ------------------------------------------------------- audit workspace
+        audit_id: int | None = None
+        scope_risk_id: int | None = None
+        indent_id: int | None = None
+        checklist_id: int | None = None
+        if entity_id:
+            r = client.post(
+                "/api/v1/audits",
+                json={
+                    "entity_id": entity_id,
+                    "audit_title": f"E2E Audit {suffix}",
+                    "audit_spoc_email": "spoc@yourbank.com",
+                },
+            )
+            if check(r, "POST /api/v1/audits", (201,)):
+                audit_id = get_json(r).get("id")
+        else:
+            record("POST /api/v1/audits", False, "skipped: no entity id")
+
+        if audit_id:
+            r = client.post(
+                f"/api/v1/audits/{audit_id}/scope-risks",
+                json={
+                    "risk_title": f"E2E Scoped Risk {suffix}",
+                    "cause_title": "E2E Cause",
+                    "control_title": "E2E Control",
+                    "promote_to_master": False,
+                    "p1_fin": 3,
+                    "p2_reg": 2,
+                    "p3_ops": 2,
+                    "p4_rep": 1,
+                    "p5_cust": 1,
+                    "frequency": 2,
+                },
+            )
+            if check(r, "POST /api/v1/audits/{id}/scope-risks", (201,)):
+                scope_risk_id = get_json(r).get("id")
+            r = client.post(
+                f"/api/v1/audits/{audit_id}/indents",
+                json={
+                    "scope_risk_id": scope_risk_id,
+                    "title": f"E2E Indent {suffix}",
+                    "request_description": "Share CBS change logs",
+                    "spoc_email": "spoc@yourbank.com",
+                },
+            )
+            if check(r, "POST /api/v1/audits/{id}/indents", (201,)):
+                indent_id = get_json(r).get("id")
+            if indent_id:
+                r = client.post(
+                    f"/api/v1/audits/{audit_id}/indents/{indent_id}/evidence",
+                    files={"file": ("evidence.pdf", PDF_BYTES, "application/pdf")},
+                )
+                check(r, "POST /api/v1/audits/{id}/indents/{indent}/evidence (PDF)", (200,))
+            r = client.post(
+                f"/api/v1/audits/{audit_id}/checklists",
+                json={"scope_risk_id": scope_risk_id, "indent_id": indent_id, "step_title": "Verify CAB approval", "test_type": "TOE"},
+            )
+            if check(r, "POST /api/v1/audits/{id}/checklists", (201,)):
+                checklist_id = get_json(r).get("id")
+            if scope_risk_id:
+                r = client.patch(
+                    f"/api/v1/audits/{audit_id}/scope-risks/{scope_risk_id}/residual",
+                    json={"residual_magnitude": 2, "residual_frequency": 1, "control_effectiveness": "EFFECTIVE"},
+                )
+                check(r, "PATCH /api/v1/audits/{id}/scope-risks/{risk}/residual", (200,))
+            r = client.post(f"/api/v1/audits/{audit_id}/scope-risks/{scope_risk_id}/sign-off")
+            check(r, "POST /api/v1/audits/{id}/scope-risks/{risk}/sign-off", (200,))
+            if checklist_id:
+                r = client.patch(
+                    f"/api/v1/audits/{audit_id}/checklists/{checklist_id}",
+                    json={
+                        "population_size": 25,
+                        "sample_size": 10,
+                        "exceptions_count": 0,
+                        "result": "PASS",
+                        "notes": "E2E tested",
+                    },
+                )
+                check(r, "PATCH /api/v1/audits/{id}/checklists/{chk}", (200,))
+            r = client.get(f"/api/v1/audits/{audit_id}/workspace")
+            check(r, "GET /api/v1/audits/{id}/workspace", (200,))
+        else:
+            record("Audit workspace lifecycle", False, "skipped: no audit id")
+
+        # ------------------------------------------------------------- findings
+        obs_id: int | None = None
+        action_id: int | None = None
+        if audit_id:
+            r = client.post(
+                "/api/v1/observations",
+                json={
+                    "audit_id": audit_id,
+                    "scope_risk_id": scope_risk_id,
+                    "title": f"E2E Observation {suffix}",
+                    "criteria_condition": "Policy requires dual CAB approval.",
+                    "recommendation": "Enforce automated CAB gate.",
+                    "severity": "H",
+                    "is_repeat_finding": False,
+                    "observation_owner_email": "owner@yourbank.com",
+                    "raising_workpaper_url": "upload://pending.pdf",
+                },
+            )
+            if check(r, "POST /api/v1/observations", (201,)):
+                obs_id = get_json(r).get("id")
+        else:
+            record("POST /api/v1/observations", False, "skipped: no audit id")
+
+        if obs_id:
+            r = client.post(
+                f"/api/v1/observations/{obs_id}/raising-workpaper",
+                files={"file": ("raising_workpaper.pdf", PDF_BYTES, "application/pdf")},
+            )
+            check(r, "POST /api/v1/observations/{id}/raising-workpaper (PDF)", (200,))
+            r = client.post(
+                f"/api/v1/observations/{obs_id}/actions",
+                json={
+                    "action_description": f"E2E Remediation Action {suffix}",
+                    "action_owner_email": "owner@yourbank.com",
+                    "department": "IT Operations",
+                    "target_date": future_date,
+                },
+            )
+            if check(r, "POST /api/v1/observations/{id}/actions", (201,)):
+                action_id = get_json(r).get("id")
+            r = client.post(
+                f"/api/v1/observations/{obs_id}/rcas",
+                json={"category": "SYSTEM_IT", "why_summary": "Manual override bypassed CAB gate."},
+            )
+            check(r, "POST /api/v1/observations/{id}/rcas", (201,))
+        else:
+            record("OBS workpaper/actions/RCA", False, "skipped: no obs id")
+
+        if action_id:
+            r = client.post(
+                f"/api/v1/actions/{action_id}/closure-workpaper",
+                files={"file": ("closure_workpaper.pdf", PDF_BYTES, "application/pdf")},
+            )
+            check(r, "POST /api/v1/actions/{id}/closure-workpaper (PDF)", (200,))
+            r = client.patch(
+                f"/api/v1/actions/{action_id}",
+                json={
+                    "status": "VERIFIED_CLOSED",
+                    "management_comments": "Closed in E2E",
+                    "closure_workpaper_url": "upload://closure_workpaper.pdf",
+                },
+            )
+            check(r, "PATCH /api/v1/actions/{id} (VERIFIED_CLOSED)", (200,))
+        else:
+            record("ACT closure lifecycle", False, "skipped: no action id")
+
+        if audit_id:
+            for fmt in ("pptx", "docx", "pdf"):
+                r = client.get(f"/api/v1/audits/{audit_id}/report/{fmt}")
+                ok = check(r, f"GET /api/v1/audits/{{id}}/report/{fmt}", (200,))
+                if ok:
+                    record(
+                        f"Report {fmt} binary payload non-empty/valid",
+                        len(r.content) > 100 and r.content[:2] in (b"PK", b"%P"),
+                        f"len={len(r.content)} head={r.content[:8]!r}",
+                    )
+
+        # ----------------------------------------------------------- governance
+        for tab in ("D1", "D2", "D3", "D4", "D5"):
+            r = client.get(f"/api/v1/governance/metrics/{tab}")
+            check(r, f"GET /api/v1/governance/metrics/{tab}", (200,))
+        for fmt in ("pptx", "pdf"):
+            r = client.get(f"/api/v1/governance/export/{fmt}")
+            ok = check(r, f"GET /api/v1/governance/export/{fmt}", (200,))
+            if ok:
+                record(
+                    f"Governance export {fmt} binary payload non-empty/valid",
+                    len(r.content) > 100 and r.content[:2] in (b"PK", b"%P"),
+                    f"len={len(r.content)}",
+                )
+
+        # ---------------------------------------------------------------- admin
+        r = client.post(
+            "/api/v1/admin/users",
+            json={
+                "email": f"e2e.user.{suffix}@yourbank.com",
+                "full_name": "E2E Auditor",
+                "role": "Auditor",
+                "department": "Internal Audit",
+                "is_audit_function": True,
+            },
+        )
+        check(r, "POST /api/v1/admin/users", (201,))
+        r = client.post(
+            "/api/v1/admin/domains",
+            json={"domain": f"e2e{suffix}.yourbank.com", "is_external_vendor_override": False},
+        )
+        check(r, "POST /api/v1/admin/domains", (201,))
+        r = client.post(
+            "/api/v1/admin/custom-fields",
+            json={
+                "target_module": "OBS",
+                "field_key": f"e2e_field_{suffix}",
+                "label": "E2E Field",
+                "field_type": "TEXT",
+                "is_required": False,
+            },
+        )
+        check(r, "POST /api/v1/admin/custom-fields", (201,))
+        r = client.get("/api/v1/logs")
+        check(r, "GET /api/v1/logs", (200,))
+
+        # ------------------------------------------------------------ logout
+        r = client.post("/api/v1/auth/logout")
+        check(r, "POST /api/v1/auth/logout", (200,))
+
+    print("\n================ LIVE E2E SMOKE SUMMARY ================")
+    print(f"PASSED: {len(PASSED)}  FAILED: {len(FAILED)}")
+    for label, detail in FAILED:
+        print(f"  - {label}: {detail}")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+================================================================================
+FILE: backend/tests/test_live_api_integration.py
+================================================================================
+"""Live API integration tests verifying Maker-Checker, health probes, and upload guards."""
+from __future__ import annotations
+
+import httpx
+import pytest
+
+
+BASE_URL = "http://127.0.0.1:8000"
+
+
+@pytest.mark.asyncio
+async def test_healthz_and_readyz_with_security_headers() -> None:
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
+        r_health = await client.get("/healthz")
+        assert r_health.status_code == 200
+        assert r_health.json().get("zero_passwords") is True
+        assert r_health.headers.get("x-content-type-options") == "nosniff"
+        assert r_health.headers.get("x-frame-options") == "DENY"
+        assert r_health.headers.get("x-request-id")
+
+        r_ready = await client.get("/readyz")
+        assert r_ready.status_code == 200
+        body = r_ready.json()
+        assert body["status"] == "ready"
+        assert body["database"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_magic_link_get_invalid_token_returns_410() -> None:
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
+        r = await client.get("/api/v1/auth/magic/nonexistent-token-for-bot-check")
+        assert r.status_code == 410
+
+
+@pytest.mark.asyncio
+async def test_internal_routes_reject_unauthenticated_requests() -> None:
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=10.0) as client:
+        for path in [
+            "/api/v1/entities",
+            "/api/v1/methodologies",
+            "/api/v1/observations",
+            "/api/v1/admin/users",
+            "/api/v1/logs",
+        ]:
+            r = await client.get(path)
+            assert r.status_code == 401, f"{path} returned {r.status_code}"
+
+================================================================================
+FILE: backend/tests/test_production_invariants.py
+================================================================================
+"""Standalone production invariant & RBI math UAT tests (no external DB required)."""
+from __future__ import annotations
+
+import os
+import py_compile
+import sys
+import unittest
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+FRONTEND = ROOT / "frontend"
+sys.path.insert(0, str(BACKEND))
+
+from app.core.execution_engine import (  # noqa: E402
+    check_p1_p5_manager_signoff,
+    compute_inherent_magnitude,
+    place_on_mf_matrix,
+)
+from app.core.rbia_engine import (  # noqa: E402
+    RBI_PARA_22_PARAMETERS,
+    SFB_INDUSTRY_BENCHMARK_WEIGHTS,
+    evaluate_risk_exposure,
+    validate_methodology_weights,
+)
+from app.core.remediation_engine import (  # noqa: E402
+    calculate_parent_due_date,
+    compute_100_point_audit_rating,
+    validate_observation_closure,
+    validate_residual_risk_change,
+    validate_severity_hml,
+)
+
+FORBIDDEN_DEMO_STRINGS = [
+    "Nashik Main Branch",
+    "Pune Cluster",
+    "Apex BC Services",
+    "Rajeshwar Kulkarni",
+    "SimulatedInbox",
+    "Load Sample RBI Circular",
+    "SAMPLE_CIRCULAR",
+    "Core Banking & Switch Operations",
+]
+
+
+class TestCleanProductionStack(unittest.TestCase):
+    def test_no_legacy_node_sqlite_mvp_at_root(self) -> None:
+        for legacy in ("server", "src", "data", "database", "package.json", "vite.config.ts", "index.html"):
+            self.assertFalse((ROOT / legacy).exists(), f"Legacy MVP artifact still exists: {legacy}")
+        self.assertTrue((ROOT / "docker-compose.yml").is_file())
+        self.assertTrue((ROOT / ".env.example").is_file())
+
+    def test_all_backend_python_files_compile(self) -> None:
+        py_files = list((BACKEND / "app").rglob("*.py")) + list((BACKEND / "alembic").rglob("*.py"))
+        self.assertGreater(len(py_files), 10)
+        for path in py_files:
+            py_compile.compile(str(path), doraise=True)
+
+    def test_zero_demo_data_and_zero_password_columns(self) -> None:
+        scan_dirs = [BACKEND / "app", BACKEND / "alembic", FRONTEND / "src"]
+        for d in scan_dirs:
+            for path in d.rglob("*"):
+                if not path.is_file() or path.suffix not in (".py", ".ts", ".tsx"):
+                    continue
+                text = path.read_text(encoding="utf-8")
+                for forbidden in FORBIDDEN_DEMO_STRINGS:
+                    self.assertNotIn(forbidden, text, f"Forbidden demo string '{forbidden}' in {path}")
+                if d in (BACKEND / "app" / "models", BACKEND / "alembic"):
+                    self.assertNotIn("password_hash", text, f"password_hash found in {path}")
+                if path.suffix == ".py" and d == BACKEND / "app":
+                    self.assertNotIn("float(", text, f"float() found in {path} — use Decimal")
+
+    def test_real_smtp_and_llm_adapters(self) -> None:
+        email_src = (BACKEND / "app" / "core" / "email_service.py").read_text(encoding="utf-8")
+        llm_src = (BACKEND / "app" / "core" / "llm_client.py").read_text(encoding="utf-8")
+        self.assertIn("aiosmtplib", email_src)
+        self.assertIn("httpx", llm_src)
+        self.assertIn("503", llm_src)
+
+    def test_rbi_para22_catalog_and_benchmark_weights(self) -> None:
+        self.assertEqual(len(RBI_PARA_22_PARAMETERS), 9)
+        result = validate_methodology_weights(list(SFB_INDUSTRY_BENCHMARK_WEIGHTS.values()))
+        self.assertTrue(result["is_valid"])
+        self.assertEqual(result["inherent_sum"], Decimal("100.00"))
+        self.assertEqual(result["control_sum"], Decimal("100.00"))
+
+    def test_it_change_management_macro_era_benchmark(self) -> None:
+        # Inherent: (8)=3x35%, (2)=3x25%, (6)=3x15%, (3)=2x15%, (9)=1x10% => 2.65 (H)
+        # Control: (1)=2x35%, (4)=3x30%, (5)=1x20%, (7)=2x15% => 2.10 (M)
+        res = evaluate_risk_exposure(
+            [(3, Decimal("35")), (3, Decimal("25")), (3, Decimal("15")), (2, Decimal("15")), (1, Decimal("10"))],
+            [(2, Decimal("35")), (3, Decimal("30")), (1, Decimal("20")), (2, Decimal("15"))],
+            prior_inherent_score=Decimal("2.50"),
+            prior_control_score=Decimal("2.10"),
+        )
+        self.assertEqual(res.inherent_score, Decimal("2.65"))
+        self.assertEqual(res.inherent_rating, "H")
+        self.assertEqual(res.control_score, Decimal("2.10"))
+        self.assertEqual(res.control_rating, "M")
+        self.assertEqual(res.matrix_cell, "B")
+        self.assertEqual(res.composite_rating, "VH")
+        self.assertEqual(res.cycle_months, 12)
+        self.assertEqual(res.inherent_trend, "INCREASING")
+        self.assertTrue(res.escalated_to_cell_c)
+        self.assertTrue(res.mandatory_100_pct_testing)
+
+    def test_mf_matrix_score_3_tie_breaker_and_manager_signoff(self) -> None:
+        self.assertEqual(compute_inherent_magnitude(1, 3, 2, 1, 2), 3)
+        p4 = place_on_mf_matrix(3, 1)
+        s2 = place_on_mf_matrix(1, 3)
+        self.assertEqual((p4.matrix_cell, p4.zone, p4.risk_score), ("P4", "PINK", 3))
+        self.assertEqual((s2.matrix_cell, s2.zone, s2.risk_score), ("S2", "WHITE", 3))
+
+        unsigned = check_p1_p5_manager_signoff([
+            {"risk_display_id": "RSK-2026-000000001", "inherent_matrix_cell": "P1", "manager_signed_off": False},
+            {"risk_display_id": "RSK-2026-000000002", "inherent_matrix_cell": "S1", "manager_signed_off": False},
+        ])
+        self.assertEqual(unsigned, ["RSK-2026-000000001"])
+
+    def test_strict_hml_residual_lock_and_rollup_closure(self) -> None:
+        self.assertEqual(validate_severity_hml("h"), "H")
+        with self.assertRaises(ValueError):
+            validate_severity_hml("CRITICAL")
+
+        with self.assertRaises(ValueError):
+            validate_residual_risk_change(
+                inherent_risk_score=9,
+                new_residual_risk_score=6,
+                has_failed_chk=True,
+                has_open_obs=False,
+            )
+        # Allowed when no failed CHK and no open OBS (RSK-2: 4 -> 2)
+        validate_residual_risk_change(
+            inherent_risk_score=4,
+            new_residual_risk_score=2,
+            has_failed_chk=False,
+            has_open_obs=False,
+        )
+
+        # 3 of 4 ACTs closed => must block
+        actions = [
+            {"status": "VERIFIED_CLOSED", "closure_workpaper_url": "/wp/1.pdf", "target_date": date(2026, 6, 1)},
+            {"status": "VERIFIED_CLOSED", "closure_workpaper_url": "/wp/2.pdf", "target_date": date(2026, 6, 2)},
+            {"status": "VERIFIED_CLOSED", "closure_workpaper_url": "/wp/3.pdf", "target_date": date(2026, 6, 3)},
+            {"status": "OPEN", "closure_workpaper_url": None, "target_date": date(2026, 7, 15)},
+        ]
+        self.assertEqual(calculate_parent_due_date(actions), date(2026, 7, 15))
+        with self.assertRaises(ValueError):
+            validate_observation_closure(actions)
+
+        # 4th ACT closes with workpaper => allowed
+        actions[3]["status"] = "VERIFIED_CLOSED"
+        actions[3]["closure_workpaper_url"] = "/wp/4.pdf"
+        validate_observation_closure(actions)
+
+    def test_100_point_audit_rating_decimal_math(self) -> None:
+        res = compute_100_point_audit_rating(
+            high_obs_count=1,
+            medium_obs_count=0,
+            low_obs_count=0,
+            repeat_obs_count=0,
+            chk_failure_rate_pct=Decimal("0.00"),
+        )
+        self.assertEqual(res["control_health_score"], Decimal("85.00"))
+        # Anti-dilution cap: >=1 High OBS prevents rating from being L
+        self.assertEqual(res["report_rating"], "M")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+================================================================================
+FILE: backend/tests/test_security_hardening.py
+================================================================================
+"""Standalone OWASP, upload defense, SSRF, and secrets-hygiene verification tests."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from app.core.security_headers import SECURITY_HEADERS  # noqa: E402
+from app.core.upload_guard import is_safe_llm_url, validate_upload  # noqa: E402
+
+
+class TestSecurityHardening(unittest.TestCase):
+    def test_required_security_headers_defined(self) -> None:
+        required = {
+            "Strict-Transport-Security",
+            "Content-Security-Policy",
+            "X-Content-Type-Options",
+            "X-Frame-Options",
+            "Referrer-Policy",
+            "Permissions-Policy",
+        }
+        self.assertTrue(required.issubset(set(SECURITY_HEADERS.keys())))
+        self.assertEqual(SECURITY_HEADERS["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(SECURITY_HEADERS["X-Frame-Options"], "DENY")
+
+    def test_upload_validation_blocks_traversal_and_bad_magic_bytes(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_upload("../etc/passwd.pdf", b"%PDF-1.7 test")
+        with self.assertRaises(ValueError):
+            validate_upload("malware.pdf.exe", b"MZ\x90\x00")
+        with self.assertRaises(ValueError):
+            validate_upload("fake.pdf", b"not actually a pdf")
+        with self.assertRaises(ValueError):
+            validate_upload("empty.pdf", b"")
+        with self.assertRaises(ValueError):
+            validate_upload("script.sh", b"#!/bin/sh\necho hi")
+
+        ok = validate_upload("minutes.pdf", b"%PDF-1.7 valid content")
+        self.assertTrue(ok["safe_filename"].endswith(".pdf"))
+        self.assertEqual(len(ok["sha256"]), 64)
+
+    def test_all_upload_endpoints_call_validate_upload(self) -> None:
+        api_dir = Path(__file__).resolve().parents[1] / "app" / "api" / "v1"
+        checked = 0
+        for py_file in api_dir.glob("*.py"):
+            src = py_file.read_text(encoding="utf-8")
+            if "UploadFile" in src:
+                checked += 1
+                self.assertIn("validate_upload(", src, f"{py_file.name} uses UploadFile without validate_upload")
+        self.assertGreaterEqual(checked, 2)
+
+    def test_ssrf_guardrail_blocks_cloud_metadata_ips(self) -> None:
+        self.assertFalse(is_safe_llm_url("http://169.254.169.254/latest/meta-data/"))
+        self.assertFalse(is_safe_llm_url("http://metadata.google.internal/computeMetadata/v1/"))
+        self.assertTrue(is_safe_llm_url("http://localhost:11434"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+================================================================================
+FILE: bundle_codebase.py
+================================================================================
+import os
+
+EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".json", ".sql", ".css", ".html", ".md"}
+NAMES = {"Dockerfile", ".env.example"}
+IGNORE_DIRS = {"node_modules", ".git", "dist", "build", ".next", "coverage"}
+OUTPUT_FILE = "full_codebase.txt"
+
+files = []
+for root, dirs, filenames in os.walk("."):
+    dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
+    for f in sorted(filenames):
+        if f == OUTPUT_FILE:
+            continue
+        if os.path.splitext(f)[1] in EXTS or f in NAMES:
+            files.append(os.path.join(root, f))
+
+with open(OUTPUT_FILE, "w", encoding="utf-8") as out:
+    out.write("=== PROJECT TREE ===\n" + "\n".join(files) + "\n\n")
+    for p in files:
+        out.write(f"\n{'=' * 80}\nFILE: {p}\n{'=' * 80}\n")
+        try:
+            with open(p, "r", encoding="utf-8", errors="ignore") as src:
+                out.write(src.read() + "\n")
+        except Exception as e:
+            out.write(f"[READ ERROR: {e}]\n")
+
+size_kb = os.path.getsize(OUTPUT_FILE) / 1024
+print(f"Done! Bundled {len(files)} files into {OUTPUT_FILE} ({size_kb:.1f} KB)")
+
+================================================================================
+FILE: desktop/electron-builder.yml
+================================================================================
+appId: com.sentinel.rbia
+productName: PRAMAAN
+copyright: Copyright © 2026 PRAMAAN
+directories:
+  output: dist
+files:
+  - main.js
+  - preload.js
+  - package.json
+mac:
+  category: public.app-category.finance
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+dmg:
+  title: PRAMAAN
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+
+================================================================================
+FILE: desktop/main.js
+================================================================================
+const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const fs = require("fs");
+const http = require("http");
+const https = require("https");
+const path = require("path");
+
+const DEFAULT_CONFIG = {
+  backendUrl: "http://localhost:8000",
+  frontendUrl: "http://localhost:3000",
+  lastRoute: "/",
+  windowBounds: { width: 1440, height: 900 },
+};
+
+function getConfigPath() {
+  return path.join(app.getUserDataPath ? app.getUserDataPath() : app.getPath("userData"), "config.json");
+}
+
+function loadConfig() {
+  try {
+    const raw = fs.readFileSync(getConfigPath(), "utf8");
+    return { ...DEFAULT_CONFIG, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+function saveConfig(cfg) {
+  const p = getConfigPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify(cfg, null, 2), "utf8");
+}
+
+function checkBackendHealth(url) {
+  return new Promise((resolve) => {
+    const target = `${url.replace(/\/$/, "")}/health`;
+    const mod = target.startsWith("https://") ? https : http;
+    const req = mod.get(target, { timeout: 3000 }, (res) => {
+      resolve(res.statusCode >= 200 && res.statusCode < 400);
+      res.resume();
+    });
+    req.on("error", () => resolve(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+  });
+}
+
+let mainWindow = null;
+
+async function createWindow() {
+  const cfg = loadConfig();
+  const bounds = cfg.windowBounds || DEFAULT_CONFIG.windowBounds;
+
+  mainWindow = new BrowserWindow({
+    width: Math.max(bounds.width || 1440, 1280),
+    height: Math.max(bounds.height || 900, 800),
+    x: typeof bounds.x === "number" ? bounds.x : undefined,
+    y: typeof bounds.y === "number" ? bounds.y : undefined,
+    minWidth: 1280,
+    minHeight: 800,
+    titleBarStyle: "hiddenInset",
+    backgroundColor: "#F8FAFC",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const healthy = await checkBackendHealth(cfg.backendUrl);
+  if (!healthy) {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title: "Backend Server Unreachable",
+      message: `Unable to reach PRAMAAN backend at ${cfg.backendUrl}.`,
+      detail: "Ensure the Docker/backend server is running, then click Retry.",
+      buttons: ["Retry", "Continue Anyway"],
+      defaultId: 0,
+    });
+    if (response === 0) {
+      await checkBackendHealth(cfg.backendUrl);
+    }
+  }
+
+  const startUrl = `${cfg.frontendUrl.replace(/\/$/, "")}${cfg.lastRoute || "/"}`;
+  mainWindow.loadURL(startUrl);
+
+  mainWindow.on("close", () => {
+    const current = loadConfig();
+    current.windowBounds = mainWindow.getBounds();
+    try {
+      const parsed = new URL(mainWindow.webContents.getURL());
+      current.lastRoute = parsed.pathname + parsed.search;
+    } catch {
+      // keep existing lastRoute
+    }
+    saveConfig(current);
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+ipcMain.handle("config:get", () => loadConfig());
+ipcMain.handle("config:set", (_event, patch) => {
+  const next = { ...loadConfig(), ...patch };
+  saveConfig(next);
+  return next;
+});
+ipcMain.handle("backend:health", async () => {
+  const cfg = loadConfig();
+  return { ok: await checkBackendHealth(cfg.backendUrl), backendUrl: cfg.backendUrl };
+});
+
+app.whenReady().then(createWindow);
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+app.on("activate", () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});

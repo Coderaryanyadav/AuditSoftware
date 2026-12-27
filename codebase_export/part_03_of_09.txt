@@ -1,0 +1,3052 @@
+=== PART 03 OF 09 (17 files) ===
+- backend/app/api/v1/governance.py
+- backend/app/api/v1/planning.py
+- backend/app/api/v1/remediation.py
+- backend/app/api/v1/search.py
+- backend/app/api/v1/universes.py
+- backend/app/api/v1/upgrades.py
+- backend/app/cli.py
+- backend/app/core/audit_logger.py
+- backend/app/core/config.py
+- backend/app/core/database.py
+- backend/app/core/email_service.py
+- backend/app/core/execution_engine.py
+- backend/app/core/ids.py
+- backend/app/core/llm_client.py
+- backend/app/core/rbia_engine.py
+- backend/app/core/remediation_engine.py
+- backend/app/core/report_builder.py
+
+================================================================================
+FILE: backend/app/api/v1/governance.py
+================================================================================
+from __future__ import annotations
+
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+from io import BytesIO
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.time_utils import utc_now
+from app.models.foundation import User
+from app.models.modules import ObservationRca
+from app.models.rbia import (
+    ActionPlan,
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    DashboardLayout,
+    EntityRiskAssessment,
+    Observation,
+    RbiaMethodology,
+)
+
+router = APIRouter(prefix="/governance", tags=["governance"])
+
+
+class LayoutSaveIn(BaseModel):
+    layout_json: list[dict]
+
+
+@router.get("/metrics/{tab}")
+async def governance_metrics(
+    tab: str,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    if key == "D1":
+        obs_rows = (await session.execute(select(Observation))).scalars().all()
+        open_obs = [o for o in obs_rows if o.status != "VERIFIED_CLOSED"]
+        today = date.today()
+        by_owner: dict[str, dict[str, int]] = {}
+        aging = {
+            "Not Due": {"H": 0, "M": 0, "L": 0},
+            "0-30 Days": {"H": 0, "M": 0, "L": 0},
+            "31-60 Days": {"H": 0, "M": 0, "L": 0},
+            ">60 Days": {"H": 0, "M": 0, "L": 0},
+        }
+        for o in open_obs:
+            owner_bucket = by_owner.setdefault(o.observation_owner_email, {"H": 0, "M": 0, "L": 0, "total": 0})
+            if o.severity in ("H", "M", "L"):
+                owner_bucket[o.severity] += 1
+                owner_bucket["total"] += 1
+            if not o.due_date or o.due_date >= today:
+                b = "Not Due"
+            else:
+                delta = (today - o.due_date).days
+                b = "0-30 Days" if delta <= 30 else ("31-60 Days" if delta <= 60 else ">60 Days")
+            if o.severity in ("H", "M", "L"):
+                aging[b][o.severity] += 1
+        return {
+            "tab": "D1",
+            "open_obs_total": len(open_obs),
+            "by_department_head": [{"owner": k, **v} for k, v in by_owner.items()],
+            "overdue_aging": [{"bucket": k, **v} for k, v in aging.items()],
+            "high_count": sum(1 for o in open_obs if o.severity == "H"),
+            "medium_count": sum(1 for o in open_obs if o.severity == "M"),
+            "low_count": sum(1 for o in open_obs if o.severity == "L"),
+        }
+
+    if key == "D2":
+        plans = (await session.execute(select(AnnualAuditPlan))).scalars().all()
+        audits = (await session.execute(select(Audit))).scalars().all()
+        entities = (await session.execute(select(AuditEntity))).scalars().all()
+        q_summary = []
+        for q in ("Q1", "Q2", "Q3", "Q4"):
+            planned = sum(1 for p in plans if p.planned_quarter == q)
+            actual = sum(1 for p in plans if p.planned_quarter == q and p.status == "COMPLETED")
+            q_summary.append({"quarter": q, "planned": planned, "actual": actual})
+        return {
+            "tab": "D2",
+            "plan_vs_actual": q_summary,
+            "mandatory_100_pct_count": sum(1 for p in plans if p.mandatory_100_pct_testing),
+            "surprise_checks": sum(1 for p in plans if p.is_surprise_check),
+            "outsourced_bc_entities": sum(1 for e in entities if e.is_outsourced),
+            "total_audits": len(audits),
+            "ceiling_36m_watchlist": sum(1 for p in plans if p.cycle_months >= 36),
+        }
+
+    if key == "D3":
+        eras = (await session.execute(select(EntityRiskAssessment))).scalars().all()
+        audits = (await session.execute(select(Audit).where(Audit.status == "FINALIZED"))).scalars().all()
+        cells = {c: 0 for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
+        for era in eras:
+            if era.matrix_cell in cells:
+                cells[era.matrix_cell] += 1
+        scores = [Decimal(str(a.control_health_score)) for a in audits if a.control_health_score is not None]
+        avg_score = (
+            (sum(scores, Decimal("0.00")) / Decimal(len(scores))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if scores
+            else Decimal("0.00")
+        )
+        return {
+            "tab": "D3",
+            "matrix_counts": cells,
+            "closed_audits_hml": {
+                "H": sum(1 for a in audits if a.report_rating == "H"),
+                "M": sum(1 for a in audits if a.report_rating == "M"),
+                "L": sum(1 for a in audits if a.report_rating == "L"),
+            },
+            "avg_control_health_score": str(avg_score),
+        }
+
+    if key == "D4":
+        rcas = (await session.execute(select(ObservationRca))).scalars().all()
+        obs_rows = (await session.execute(select(Observation))).scalars().all()
+        cats = {c: 0 for c in ("SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE")}
+        for r in rcas:
+            if r.category in cats:
+                cats[r.category] += 1
+        return {
+            "tab": "D4",
+            "rca_pareto": [{"category": k, "count": v} for k, v in cats.items()],
+            "repeat_findings": sum(1 for o in obs_rows if o.is_repeat_finding),
+            "extension_abuse_2x": sum(1 for o in obs_rows if o.extension_count >= 2),
+            "promoted_causes": sum(1 for r in rcas if r.promoted_cause_display_id is not None),
+        }
+
+    if key == "D5":
+        actions = (await session.execute(select(ActionPlan))).scalars().all()
+        closed_acts = sum(1 for a in actions if a.status == "VERIFIED_CLOSED")
+        closure_pct = (
+            ((Decimal(closed_acts) / Decimal(len(actions))) * Decimal("100.00")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            if actions
+            else Decimal("0.00")
+        )
+        users = (await session.execute(select(User).where(User.is_audit_function.is_(True)))).scalars().all()
+        today = date.today()
+        tenure_ok = sum(
+            1 for u in users if u.audit_tenure_start_date and (today - u.audit_tenure_start_date).days >= 3 * 365
+        )
+        mths = (await session.execute(select(RbiaMethodology))).scalars().all()
+        locked_mth = next((m for m in mths if m.status == "ACB_APPROVED_LOCKED"), None)
+        return {
+            "tab": "D5",
+            "map_closure_pct": str(closure_pct),
+            "total_action_plans": len(actions),
+            "audit_staff_count": len(users),
+            "tenure_3yr_compliant": tenure_ok,
+            "acb_methodology_locked": bool(locked_mth),
+            "locked_methodology_id": locked_mth.display_id if locked_mth else None,
+        }
+
+    raise HTTPException(status_code=400, detail="Tab must be one of D1, D2, D3, D4, D5.")
+
+
+@router.get("/layout/{tab}")
+async def get_layout(
+    tab: str,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    personal = (
+        await session.execute(
+            select(DashboardLayout)
+            .where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+            .order_by(DashboardLayout.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if personal:
+        return {"source": "PERSONAL", "layout_json": personal.layout_json}
+    official = (
+        await session.execute(
+            select(DashboardLayout)
+            .where(DashboardLayout.tab_key == key, DashboardLayout.is_official_default.is_(True))
+            .order_by(DashboardLayout.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return {"source": "OFFICIAL" if official else "DEFAULT", "layout_json": official.layout_json if official else []}
+
+
+@router.put("/layout/{tab}")
+async def save_personal_layout(
+    tab: str,
+    payload: LayoutSaveIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    existing = (
+        await session.execute(
+            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.layout_json = payload.layout_json
+        existing.updated_at_utc = utc_now()
+    else:
+        did = await generate_display_id(session, "DSH", year=utc_now().year)
+        session.add(
+            DashboardLayout(
+                display_id=did,
+                user_email=principal.email,
+                tab_key=key,
+                is_official_default=False,
+                layout_json=payload.layout_json,
+            )
+        )
+    await session.commit()
+    return {"ok": True}
+
+
+@router.delete("/layout/{tab}")
+async def reset_layout(
+    tab: str,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    key = tab.upper()
+    rows = (
+        await session.execute(
+            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+        )
+    ).scalars().all()
+    for r in rows:
+        await session.delete(r)
+    await session.commit()
+    return {"ok": True}
+
+
+@router.post("/layout/{tab}/lock-official")
+async def lock_official_layout(
+    tab: str,
+    payload: LayoutSaveIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may lock the Official ACB Default Layout.")
+    key = tab.upper()
+    existing = (
+        await session.execute(
+            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.is_official_default.is_(True))
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.layout_json = payload.layout_json
+        existing.updated_at_utc = utc_now()
+    else:
+        did = await generate_display_id(session, "DSH", year=utc_now().year)
+        session.add(
+            DashboardLayout(
+                display_id=did,
+                user_email=None,
+                tab_key=key,
+                is_official_default=True,
+                layout_json=payload.layout_json,
+            )
+        )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="DSH",
+        action_type="LOCK",
+        record_id=key,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True}
+
+
+@router.get("/export/pptx")
+async def export_acb_pack_pptx(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    from pptx import Presentation
+
+    prs = Presentation()
+    for tab in ("D1", "D2", "D3", "D4", "D5"):
+        data = await governance_metrics(tab, principal, session)
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = f"ACB Governance Pack — {tab}"
+        tf = slide.placeholders[1].text_frame
+        tf.text = f"Live PostgreSQL Metrics ({tab})"
+        for k, v in data.items():
+            if k == "tab":
+                continue
+            p = tf.add_paragraph()
+            p.text = f"{k}: {v}"
+    buf = BytesIO()
+    prs.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={"Content-Disposition": 'attachment; filename="ACB_Governance_5_Slide_Pack.pptx"'},
+    )
+
+
+@router.get("/export/pdf")
+async def export_acb_pack_pdf(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=landscape(A4))
+    for tab in ("D1", "D2", "D3", "D4", "D5"):
+        data = await governance_metrics(tab, principal, session)
+        c.setFont("Helvetica-Bold", 16)
+        c.drawString(40, 540, f"ACB Governance Pack — {tab}")
+        y = 500
+        c.setFont("Helvetica", 11)
+        for k, v in data.items():
+            if k == "tab":
+                continue
+            c.drawString(40, y, f"{k}: {v}"[:120])
+            y -= 20
+        c.showPage()
+    c.save()
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="ACB_Governance_5_Slide_Pack.pdf"'},
+    )
+
+================================================================================
+FILE: backend/app/api/v1/planning.py
+================================================================================
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.rbia_engine import (
+    RBI_PARA_22_PARAMETERS,
+    SFB_INDUSTRY_BENCHMARK_WEIGHTS,
+    evaluate_risk_exposure,
+    q2,
+    validate_methodology_weights,
+)
+from app.core.time_utils import utc_now
+from app.core.upload_guard import validate_upload
+from app.models.foundation import AuditLog, User
+from app.models.rbia import (
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    CustomFieldDefinition,
+    EntityRiskAssessment,
+    MethodologyParameter,
+    Observation,
+    RbiaMethodology,
+)
+
+router = APIRouter(tags=["planning"])
+
+
+class EntityCreateIn(BaseModel):
+    entity_name: str
+    entity_type: str
+    business_activity: str
+    department_head_email: EmailStr
+    is_fraud_prone: bool = False
+    is_aml_cft: bool = False
+    is_critical_it: bool = False
+    is_new_business_line: bool = False
+    is_outsourced: bool = False
+    last_closed_audit_date: date | None = None
+
+
+class MethodologyCreateIn(BaseModel):
+    name: str
+
+
+class ParamWeightUpdateIn(BaseModel):
+    param_number: int
+    axis: str
+    weightage_pct: Decimal
+
+
+@router.get("/overview")
+async def hub_overview(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    active_users = (await session.execute(select(func.count(User.id)).where(User.is_active.is_(True)))).scalar_one()
+    log_count = (await session.execute(select(func.count(AuditLog.id)))).scalar_one()
+    blocked_count = (await session.execute(select(func.count(AuditLog.id)).where(AuditLog.action_type == "LOGIN_FAIL"))).scalar_one()
+    custom_fields = (await session.execute(select(func.count(CustomFieldDefinition.id)).where(CustomFieldDefinition.is_active.is_(True)))).scalar_one()
+    entities = (await session.execute(select(func.count(AuditEntity.id)))).scalar_one()
+    audits = (await session.execute(select(func.count(Audit.id)))).scalar_one()
+    open_obs = (await session.execute(select(func.count(Observation.id)).where(Observation.status != "VERIFIED_CLOSED"))).scalar_one()
+    return {
+        "active_tier1_users": active_users,
+        "immutable_log_events": log_count,
+        "blocked_access_events": blocked_count,
+        "custom_fields_active": custom_fields,
+        "auditable_entities": entities,
+        "audit_engagements": audits,
+        "open_observations": open_obs,
+    }
+
+
+@router.get("/entities")
+async def list_entities(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(AuditEntity).order_by(AuditEntity.id.desc()))).scalars().all()
+    return [
+        {
+            "id": e.id,
+            "display_id": e.display_id,
+            "entity_name": e.entity_name,
+            "entity_type": e.entity_type,
+            "business_activity": e.business_activity,
+            "department_head_email": e.department_head_email,
+            "is_fraud_prone": e.is_fraud_prone,
+            "is_aml_cft": e.is_aml_cft,
+            "is_critical_it": e.is_critical_it,
+            "is_outsourced": e.is_outsourced,
+            "last_closed_audit_date": e.last_closed_audit_date.isoformat() if e.last_closed_audit_date else None,
+        }
+        for e in rows
+    ]
+
+
+@router.post("/entities", status_code=201)
+async def create_entity(
+    payload: EntityCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    did = await generate_display_id(session, "ENT", year=utc_now().year)
+    ent = AuditEntity(
+        display_id=did,
+        entity_name=payload.entity_name.strip(),
+        entity_type=payload.entity_type.upper(),
+        business_activity=payload.business_activity.strip(),
+        department_head_email=payload.department_head_email.strip().lower(),
+        is_fraud_prone=payload.is_fraud_prone,
+        is_aml_cft=payload.is_aml_cft,
+        is_critical_it=payload.is_critical_it,
+        is_new_business_line=payload.is_new_business_line,
+        is_outsourced=payload.is_outsourced,
+        last_closed_audit_date=payload.last_closed_audit_date,
+    )
+    session.add(ent)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ENT",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"entity_name": ent.entity_name, "entity_type": ent.entity_type},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": ent.id, "display_id": did}
+
+
+@router.post("/methodologies", status_code=201)
+async def create_methodology(
+    payload: MethodologyCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Creates a clean DRAFT methodology with the 9 RBI Para 22 params and BLANK (0.00) weightages."""
+    did = await generate_display_id(session, "MTH", year=utc_now().year)
+    mth = RbiaMethodology(display_id=did, name=payload.name.strip(), version=1, status="DRAFT")
+    session.add(mth)
+    await session.flush()
+    for p in RBI_PARA_22_PARAMETERS:
+        session.add(
+            MethodologyParameter(
+                methodology_id=mth.id,
+                param_number=p["param_number"],
+                parameter_name=p["parameter_name"],
+                rbi_reference=p["rbi_reference"],
+                axis=p["default_axis"],
+                scoring_mode=p["default_scoring_mode"],
+                weightage_pct=Decimal("0.00"),
+            )
+        )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"name": mth.name, "status": "DRAFT"},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": mth.id, "display_id": did, "status": "DRAFT"}
+
+
+@router.get("/methodologies")
+async def list_methodologies(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
+    out = []
+    for m in rows:
+        params = (
+            await session.execute(
+                select(MethodologyParameter)
+                .where(MethodologyParameter.methodology_id == m.id)
+                .order_by(MethodologyParameter.param_number)
+            )
+        ).scalars().all()
+        validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+        out.append(
+            {
+                "id": m.id,
+                "display_id": m.display_id,
+                "name": m.name,
+                "version": m.version,
+                "status": m.status,
+                "inherent_sum": str(validation["inherent_sum"]),
+                "control_sum": str(validation["control_sum"]),
+                "weights_valid": validation["is_valid"],
+                "parameters": [
+                    {
+                        "param_number": p.param_number,
+                        "parameter_name": p.parameter_name,
+                        "rbi_reference": p.rbi_reference,
+                        "axis": p.axis,
+                        "scoring_mode": p.scoring_mode,
+                        "weightage_pct": str(q2(p.weightage_pct)),
+                    }
+                    for p in params
+                ],
+            }
+        )
+    return out
+
+
+@router.post("/methodologies/{methodology_id}/load-sfb-benchmark")
+async def load_sfb_benchmark(
+    methodology_id: int,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology cannot be mutated. Clone to v2.0.")
+    params = (
+        await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
+    ).scalars().all()
+    for p in params:
+        if p.param_number in SFB_INDUSTRY_BENCHMARK_WEIGHTS:
+            axis, weight = SFB_INDUSTRY_BENCHMARK_WEIGHTS[p.param_number]
+            p.axis = axis
+            p.weightage_pct = weight
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="UPDATE",
+        record_id=mth.display_id,
+        new_value_json={"action": "LOAD_SFB_INDUSTRY_BENCHMARK"},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "display_id": mth.display_id}
+
+
+@router.patch("/methodologies/{methodology_id}/weights")
+async def update_methodology_weights(
+    methodology_id: int,
+    updates: list[ParamWeightUpdateIn],
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology cannot be mutated. Clone to v2.0.")
+    params = (
+        await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
+    ).scalars().all()
+    by_num = {p.param_number: p for p in params}
+    for u in updates:
+        if u.param_number in by_num:
+            by_num[u.param_number].axis = u.axis.upper()
+            by_num[u.param_number].weightage_pct = q2(u.weightage_pct)
+    await session.commit()
+    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    return {
+        "inherent_sum": str(validation["inherent_sum"]),
+        "control_sum": str(validation["control_sum"]),
+        "weights_valid": validation["is_valid"],
+    }
+
+
+@router.get("/planning/matrix")
+async def get_risk_exposure_matrix(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+    plans = (await session.execute(select(AnnualAuditPlan).order_by(AnnualAuditPlan.id.desc()))).scalars().all()
+    entities = {e.id: e for e in (await session.execute(select(AuditEntity))).scalars().all()}
+    cells: dict[str, list[dict]] = {c: [] for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
+    for era in eras:
+        ent = entities.get(era.entity_id)
+        cells[era.matrix_cell].append(
+            {
+                "era_display_id": era.display_id,
+                "entity_display_id": ent.display_id if ent else "",
+                "entity_name": ent.entity_name if ent else "",
+                "inherent_score": str(era.inherent_numeric_score),
+                "control_score": str(era.control_numeric_score),
+                "composite_rating": era.composite_rating,
+                "inherent_trend": era.inherent_trend,
+                "control_trend": era.control_trend,
+                "escalated_to_cell_c": era.escalated_to_cell_c,
+            }
+        )
+    return {
+        "cells": cells,
+        "plans": [
+            {
+                "id": p.id,
+                "display_id": p.display_id,
+                "financial_year": p.financial_year,
+                "entity_id": p.entity_id,
+                "entity_name": entities[p.entity_id].entity_name if p.entity_id in entities else "",
+                "cycle_months": p.cycle_months,
+                "planned_quarter": p.planned_quarter,
+                "plan_tier": p.plan_tier,
+                "mandatory_100_pct_testing": p.mandatory_100_pct_testing,
+                "is_surprise_check": p.is_surprise_check,
+                "status": p.status,
+            }
+            for p in plans
+        ],
+    }
+
+
+@router.post("/planning/auto-generate-plan", status_code=201)
+async def auto_generate_annual_plan(
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Auto-generate PLN-YYYY-000000001 rows from ERA records into Q1-Q4 tiers."""
+    eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+    existing_era_ids = set(
+        (await session.execute(select(AnnualAuditPlan.era_id))).scalars().all()
+    )
+    created: list[str] = []
+    for era in eras:
+        if era.id in existing_era_ids:
+            continue
+        if era.matrix_cell == "C" or era.escalated_to_cell_c:
+            tier, quarter, cycle = "TIER_1", "Q1", 12
+        elif era.matrix_cell in ("B", "F"):
+            tier, quarter, cycle = "TIER_2", "Q2", 12
+        elif era.matrix_cell in ("A", "E", "I"):
+            tier, quarter, cycle = "TIER_3", "Q3", 12
+        elif era.matrix_cell in ("D", "H"):
+            tier, quarter, cycle = "CYCLE_24M", "Q4", 24
+        else:
+            tier, quarter, cycle = "CYCLE_36M", "Q4", 36
+
+        did = await generate_display_id(session, "PLN", year=utc_now().year)
+        session.add(
+            AnnualAuditPlan(
+                display_id=did,
+                financial_year=era.financial_year,
+                entity_id=era.entity_id,
+                era_id=era.id,
+                cycle_months=cycle,
+                planned_quarter=quarter,
+                plan_tier=tier,
+                mandatory_100_pct_testing=era.mandatory_100_pct_testing,
+                is_surprise_check=(era.matrix_cell == "G"),
+                status="PLANNED",
+            )
+        )
+        created.append(did)
+
+    if created:
+        await write_audit_log(
+            session,
+            actor_email=principal.email,
+            actor_role=principal.role,
+            module_name="PLN",
+            action_type="CREATE",
+            new_value_json={"generated_count": len(created), "plan_ids": created},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+        await session.commit()
+    return {"created_count": len(created), "plan_ids": created}
+
+
+class MethodologyLockIn(BaseModel):
+    acb_resolution_date: date
+    acb_reference_number: str
+    acb_minutes_pdf_url: str
+
+
+class EraParamScoreIn(BaseModel):
+    param_number: int
+    score: int
+    raw_fact: str = ""
+
+
+class EraCreateIn(BaseModel):
+    entity_id: int
+    methodology_id: int
+    financial_year: str = "FY 2026-27"
+    scores: list[EraParamScoreIn]
+
+
+@router.post("/methodologies/{methodology_id}/lock")
+async def lock_methodology(
+    methodology_id: int,
+    payload: MethodologyLockIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may lock an RBIA Methodology.")
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Methodology is already locked.")
+    params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
+    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    if not validation["is_valid"]:
+        raise HTTPException(status_code=422, detail="Inherent and Control weights must each sum to exactly 100.00% before locking.")
+    mth.status = "ACB_APPROVED_LOCKED"
+    mth.acb_resolution_date = payload.acb_resolution_date
+    mth.acb_reference_number = payload.acb_reference_number.strip()
+    mth.acb_minutes_pdf_url = payload.acb_minutes_pdf_url.strip()
+    mth.locked_at_utc = utc_now()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="LOCK",
+        record_id=mth.display_id,
+        new_value_json={"acb_reference_number": mth.acb_reference_number},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "display_id": mth.display_id, "status": mth.status}
+
+
+@router.post("/methodologies/{methodology_id}/upload-minutes")
+async def upload_methodology_minutes(
+    methodology_id: int,
+    request: Request,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology minutes cannot be overwritten.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if meta["extension"] != ".pdf":
+        raise HTTPException(status_code=400, detail="ACB Minutes must be a valid PDF file.")
+
+    # Row-locked re-read prevents overwriting minutes if a concurrent lock committed during file.read()
+    mth_locked = (
+        await session.execute(
+            select(RbiaMethodology)
+            .where(RbiaMethodology.id == methodology_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if not mth_locked or mth_locked.status == "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="Locked methodology minutes cannot be overwritten.")
+
+    mth_locked.acb_minutes_pdf_url = f"upload://{meta['safe_filename']}"
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="UPDATE",
+        record_id=mth_locked.display_id,
+        new_value_json={"acb_minutes_file": meta["safe_filename"], "sha256": meta["sha256"]},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
+
+
+@router.post("/methodologies/{methodology_id}/clone", status_code=201)
+async def clone_methodology(
+    methodology_id: int,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    src = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    if not src:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    did = await generate_display_id(session, "MTH", year=utc_now().year)
+    cloned = RbiaMethodology(display_id=did, name=src.name, version=src.version + 1, status="DRAFT")
+    session.add(cloned)
+    await session.flush()
+    src_params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == src.id))).scalars().all()
+    for p in src_params:
+        session.add(
+            MethodologyParameter(
+                methodology_id=cloned.id,
+                param_number=p.param_number,
+                parameter_name=p.parameter_name,
+                rbi_reference=p.rbi_reference,
+                axis=p.axis,
+                scoring_mode=p.scoring_mode,
+                weightage_pct=p.weightage_pct,
+            )
+        )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"cloned_from": src.display_id, "version": cloned.version},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": cloned.id, "display_id": did, "version": cloned.version}
+
+
+@router.get("/eras")
+async def list_eras(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+    entities = {e.id: e.entity_name for e in (await session.execute(select(AuditEntity))).scalars().all()}
+    return [
+        {
+            "id": r.id,
+            "display_id": r.display_id,
+            "entity_id": r.entity_id,
+            "entity_name": entities.get(r.entity_id, ""),
+            "financial_year": r.financial_year,
+            "inherent_numeric_score": str(r.inherent_numeric_score),
+            "control_numeric_score": str(r.control_numeric_score),
+            "inherent_rating": r.inherent_rating,
+            "control_rating": r.control_rating,
+            "matrix_cell": r.matrix_cell,
+            "composite_rating": r.composite_rating,
+            "escalated_to_cell_c": r.escalated_to_cell_c,
+            "mandatory_100_pct_testing": r.mandatory_100_pct_testing,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/eras", status_code=201)
+async def create_era(
+    payload: EraCreateIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == payload.entity_id))).scalar_one_or_none()
+    if not ent:
+        raise HTTPException(status_code=404, detail="Entity not found.")
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == payload.methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
+    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    if not validation["is_valid"]:
+        raise HTTPException(status_code=422, detail="Methodology weights must sum to 100.00% / 100.00% before scoring an ERA.")
+
+    score_map = {s.param_number: s.score for s in payload.scores}
+    inh_entries: list[tuple[int, Decimal]] = []
+    ctl_entries: list[tuple[int, Decimal]] = []
+    inputs_log: list[dict] = []
+
+    for p in params:
+        raw_score = score_map.get(p.param_number, 1)
+        # Day-1 Unaudited Default Rule: Params (1) & (7) auto-default to 3
+        if ent.last_closed_audit_date is None and p.param_number in (1, 7):
+            raw_score = 3
+        if p.axis == "INHERENT":
+            inh_entries.append((raw_score, p.weightage_pct))
+        elif p.axis == "CONTROL":
+            ctl_entries.append((raw_score, p.weightage_pct))
+        inputs_log.append({"param_number": p.param_number, "score": raw_score, "axis": p.axis, "weight": str(p.weightage_pct)})
+
+    prior = (
+        await session.execute(
+            select(EntityRiskAssessment)
+            .where(EntityRiskAssessment.entity_id == ent.id)
+            .order_by(EntityRiskAssessment.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    res = evaluate_risk_exposure(
+        inh_entries,
+        ctl_entries,
+        prior_inherent_score=prior.inherent_numeric_score if prior else None,
+        prior_control_score=prior.control_numeric_score if prior else None,
+    )
+    did = await generate_display_id(session, "ERA", year=utc_now().year)
+    era = EntityRiskAssessment(
+        display_id=did,
+        entity_id=ent.id,
+        methodology_id=mth.id,
+        financial_year=payload.financial_year,
+        inherent_numeric_score=res.inherent_score,
+        control_numeric_score=res.control_score,
+        inherent_rating=res.inherent_rating,
+        control_rating=res.control_rating,
+        matrix_cell=res.matrix_cell,
+        composite_rating=res.composite_rating,
+        inherent_trend=res.inherent_trend,
+        control_trend=res.control_trend,
+        escalated_to_cell_c=res.escalated_to_cell_c,
+        mandatory_100_pct_testing=res.mandatory_100_pct_testing,
+        parameter_inputs_json=inputs_log,
+    )
+    session.add(era)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ERA",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"entity": ent.display_id, "cell": res.matrix_cell, "composite": res.composite_rating},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": era.id, "display_id": did, "matrix_cell": res.matrix_cell, "composite_rating": res.composite_rating}
+
+================================================================================
+FILE: backend/app/api/v1/remediation.py
+================================================================================
+"""Phase 5: Observations (OBS), Child Actions (ACT), RCA, 100-pt Finalization & Binary Reports."""
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, EmailStr
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, get_current_principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.execution_engine import check_p1_p5_manager_signoff
+from app.core.ids import generate_display_id
+from app.core.remediation_engine import (
+    calculate_parent_due_date,
+    compute_100_point_audit_rating,
+    validate_observation_closure,
+    validate_severity_hml,
+)
+from app.core.report_builder import (
+    build_audit_report_docx,
+    build_audit_report_pdf,
+    build_executive_summary_pptx,
+)
+from app.core.time_utils import utc_now
+from app.core.upload_guard import validate_upload
+from app.models.modules import AuditChecklist, MasterCause, MasterRisk, ObservationRca
+from app.models.rbia import ActionPlan, Audit, AuditEntity, AuditScopeRisk, Observation
+
+router = APIRouter(tags=["remediation"])
+
+
+class ObservationCreateIn(BaseModel):
+    audit_id: int
+    scope_risk_id: int | None = None
+    title: str
+    criteria_condition: str
+    recommendation: str
+    severity: str
+    is_repeat_finding: bool = False
+    observation_owner_email: EmailStr
+    raising_workpaper_url: str
+
+
+class ActionCreateIn(BaseModel):
+    action_description: str
+    action_owner_email: EmailStr
+    department: str
+    target_date: date
+
+
+class ActionUpdateIn(BaseModel):
+    status: str
+    management_comments: str | None = None
+    closure_evidence_url: str | None = None
+    closure_workpaper_url: str | None = None
+
+
+class RcaCreateIn(BaseModel):
+    category: str
+    why_summary: str
+
+
+@router.get("/observations")
+async def list_observations(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    obs_rows = (await session.execute(select(Observation).order_by(Observation.id.desc()))).scalars().all()
+    acts = (await session.execute(select(ActionPlan).order_by(ActionPlan.id))).scalars().all()
+    rcas = (await session.execute(select(ObservationRca))).scalars().all()
+    scope_risks = {sr.id: sr for sr in (await session.execute(select(AuditScopeRisk))).scalars().all()}
+    master_risks = {mr.display_id: mr for mr in (await session.execute(select(MasterRisk))).scalars().all()}
+    acts_by_obs: dict[int, list[dict]] = {}
+    for a in acts:
+        acts_by_obs.setdefault(a.observation_id, []).append(
+            {
+                "id": a.id,
+                "display_id": a.display_id,
+                "action_description": a.action_description,
+                "action_owner_email": a.action_owner_email,
+                "department": a.department,
+                "target_date": a.target_date.isoformat(),
+                "status": a.status,
+                "closure_workpaper_url": a.closure_workpaper_url,
+            }
+        )
+    rcas_by_obs: dict[int, list[dict]] = {}
+    for r in rcas:
+        rcas_by_obs.setdefault(r.observation_id, []).append(
+            {
+                "id": r.id,
+                "display_id": r.display_id,
+                "category": r.category,
+                "why_summary": r.why_summary,
+                "promoted_cause_display_id": r.promoted_cause_display_id,
+            }
+        )
+    result = []
+    for o in obs_rows:
+        sr = scope_risks.get(o.scope_risk_id) if o.scope_risk_id else None
+        mr = master_risks.get(sr.risk_display_id) if sr else None
+        result.append(
+            {
+                "id": o.id,
+                "display_id": o.display_id,
+                "audit_id": o.audit_id,
+                "title": o.title,
+                "criteria_condition": o.criteria_condition,
+                "recommendation": o.recommendation,
+                "severity": o.severity,
+                "status": o.status,
+                "observation_owner_email": o.observation_owner_email,
+                "due_date": o.due_date.isoformat() if o.due_date else None,
+                "extension_count": o.extension_count,
+                "is_repeat_finding": o.is_repeat_finding,
+                "scope_risk_display_id": sr.risk_display_id if sr else None,
+                "risk_statement": (mr.risk_statement if mr else sr.risk_title) if sr else None,
+                "potential_consequence": mr.potential_consequence if mr else None,
+                "inherent_matrix_cell": sr.inherent_matrix_cell if sr else None,
+                "residual_matrix_cell": sr.residual_matrix_cell if sr else None,
+                "actions": acts_by_obs.get(o.id, []),
+                "rcas": rcas_by_obs.get(o.id, []),
+            }
+        )
+    return result
+
+
+@router.post("/observations", status_code=201)
+async def create_observation(payload: ObservationCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    try:
+        sev = validate_severity_hml(payload.severity)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not payload.raising_workpaper_url.strip():
+        raise HTTPException(status_code=422, detail="Raising Workpaper URL is mandatory to raise an OBS.")
+    did = await generate_display_id(session, "OBS", year=utc_now().year)
+    obs = Observation(
+        display_id=did,
+        audit_id=payload.audit_id,
+        scope_risk_id=payload.scope_risk_id,
+        title=payload.title.strip(),
+        criteria_condition=payload.criteria_condition.strip(),
+        recommendation=payload.recommendation.strip(),
+        severity=sev,
+        is_repeat_finding=payload.is_repeat_finding,
+        observation_owner_email=payload.observation_owner_email.strip().lower(),
+        raising_workpaper_url=payload.raising_workpaper_url.strip(),
+        status="OPEN",
+    )
+    session.add(obs)
+    await session.commit()
+    return {"id": obs.id, "display_id": did, "severity": sev}
+
+
+@router.patch("/observations/{obs_id}/status")
+async def update_observation_status(obs_id: int, status_value: str, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    target = status_value.strip().upper()
+    if target == "VERIFIED_CLOSED":
+        if principal.email.lower() == (obs.observation_owner_email or "").lower():
+            raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Observation owner cannot verify-close their own observation.")
+        acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
+        try:
+            validate_observation_closure([{"status": a.status, "closure_workpaper_url": a.closure_workpaper_url} for a in acts])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    obs.status = target
+    await session.commit()
+    return {"ok": True, "status": obs.status}
+
+
+@router.post("/observations/{obs_id}/raising-workpaper")
+async def upload_raising_workpaper(
+    obs_id: int,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    obs.raising_workpaper_url = f"upload://{meta['safe_filename']}"
+    await session.commit()
+    return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
+
+
+class OwnershipDecisionIn(BaseModel):
+    decision: str
+    reason: str | None = None
+
+
+@router.post("/observations/{obs_id}/ownership")
+async def decide_observation_ownership(
+    obs_id: int,
+    payload: OwnershipDecisionIn,
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    session: AsyncSession = Depends(get_db),
+):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    if not principal.is_audit_function and principal.scoped_target_record_id != obs.display_id:
+        raise HTTPException(status_code=403, detail="Forbidden: scoped session cannot modify this observation.")
+    dec = payload.decision.strip().upper()
+    if dec not in ("ACCEPTED", "DENIED"):
+        raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
+    if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
+        raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
+    obs.ownership_status = dec
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="OBS",
+        action_type="STATUS_CHANGE",
+        record_id=obs.display_id,
+        new_value_json={"ownership_status": dec, "reason": payload.reason},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "ownership_status": obs.ownership_status}
+
+
+@router.post("/observations/{obs_id}/actions", status_code=201)
+async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    did = await generate_display_id(session, "ACT", year=utc_now().year)
+    act = ActionPlan(
+        display_id=did,
+        observation_id=obs_id,
+        action_description=payload.action_description.strip(),
+        action_owner_email=payload.action_owner_email.strip().lower(),
+        department=payload.department.strip(),
+        target_date=payload.target_date,
+        status="OPEN",
+    )
+    session.add(act)
+    await session.flush()
+    all_acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
+    obs.due_date = calculate_parent_due_date([{"status": a.status, "target_date": a.target_date} for a in all_acts])
+    await session.commit()
+    return {"id": act.id, "display_id": did, "parent_due_date": obs.due_date.isoformat() if obs.due_date else None}
+
+
+@router.patch("/actions/{act_id}")
+async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id))).scalar_one_or_none()
+    if not act:
+        raise HTTPException(status_code=404, detail="Action plan not found.")
+    new_status = payload.status.strip().upper()
+    if new_status == "VERIFIED_CLOSED":
+        if principal.email.lower() == (act.action_owner_email or "").lower():
+            raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Action owner cannot verify-close their own action plan.")
+        if not (payload.closure_workpaper_url or act.closure_workpaper_url):
+            raise HTTPException(status_code=422, detail="Closure Workpaper URL is mandatory to verify/close an ACT.")
+    act.status = new_status
+    if payload.management_comments is not None:
+        act.management_comments = payload.management_comments
+    if payload.closure_evidence_url is not None:
+        act.closure_evidence_url = payload.closure_evidence_url
+    if payload.closure_workpaper_url is not None:
+        act.closure_workpaper_url = payload.closure_workpaper_url
+    await session.commit()
+    return {"ok": True, "status": act.status}
+
+
+@router.post("/actions/{act_id}/closure-workpaper")
+async def upload_closure_workpaper(
+    act_id: int,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id))).scalar_one_or_none()
+    if not act:
+        raise HTTPException(status_code=404, detail="Action plan not found.")
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    act.closure_workpaper_url = f"upload://{meta['safe_filename']}"
+    await session.commit()
+    return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
+
+
+@router.post("/observations/{obs_id}/rcas", status_code=201)
+async def add_rca(obs_id: int, payload: RcaCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "RCA", year=utc_now().year)
+    rca = ObservationRca(display_id=did, observation_id=obs_id, category=payload.category.upper(), why_summary=payload.why_summary.strip())
+    session.add(rca)
+    await session.commit()
+    return {"id": rca.id, "display_id": did}
+
+
+@router.post("/rcas/{rca_id}/promote-cau")
+async def promote_rca_to_cau(rca_id: int, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    rca = (await session.execute(select(ObservationRca).where(ObservationRca.id == rca_id))).scalar_one_or_none()
+    if not rca:
+        raise HTTPException(status_code=404, detail="RCA not found.")
+    cau_did = await generate_display_id(session, "CAU", year=utc_now().year)
+    session.add(MasterCause(display_id=cau_did, title=rca.why_summary[:200], description=rca.why_summary, category=rca.category))
+    rca.promoted_cause_display_id = cau_did
+    await session.commit()
+    return {"ok": True, "cause_display_id": cau_did}
+
+
+@router.post("/audits/{audit_id}/finalize")
+async def finalize_audit(audit_id: int, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    risks = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id))).scalars().all()
+    unsigned = check_p1_p5_manager_signoff([{"risk_display_id": r.risk_display_id, "inherent_matrix_cell": r.inherent_matrix_cell, "manager_signed_off": r.manager_signed_off} for r in risks])
+    if unsigned:
+        raise HTTPException(status_code=422, detail=f"P1-P5 risks missing Audit_Manager sign-off: {', '.join(unsigned)}")
+
+    obs_rows = (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all()
+    chk_rows = (await session.execute(select(AuditChecklist).where(AuditChecklist.audit_id == audit_id))).scalars().all()
+    fail_rate = Decimal("0.00")
+    if chk_rows:
+        fails = sum(1 for c in chk_rows if c.result == "FAIL")
+        fail_rate = (Decimal(fails) / Decimal(len(chk_rows))) * Decimal("100.00")
+
+    rating = compute_100_point_audit_rating(
+        high_obs_count=sum(1 for o in obs_rows if o.severity == "H"),
+        medium_obs_count=sum(1 for o in obs_rows if o.severity == "M"),
+        low_obs_count=sum(1 for o in obs_rows if o.severity == "L"),
+        repeat_obs_count=sum(1 for o in obs_rows if o.is_repeat_finding),
+        chk_failure_rate_pct=fail_rate,
+    )
+    aud.control_health_score = rating["control_health_score"]
+    aud.report_rating = rating["report_rating"]
+    aud.status = "FINALIZED"
+    aud.finalized_at_utc = utc_now()
+
+    # Closed-loop feedback to Entity
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
+    if ent:
+        ent.last_closed_audit_date = date.today()
+
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="AUD", action_type="LOCK", record_id=aud.display_id, audit_id_context=aud.display_id, new_value_json={"score": str(aud.control_health_score), "rating": aud.report_rating}, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"ok": True, "control_health_score": str(aud.control_health_score), "report_rating": aud.report_rating}
+
+
+@router.get("/audits/{audit_id}/report/{fmt}")
+async def download_audit_report(audit_id: int, fmt: str, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
+    obs_rows = (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all()
+    data = {
+        "display_id": aud.display_id,
+        "entity_name": ent.entity_name if ent else "N/A",
+        "audit_title": aud.audit_title,
+        "control_health_score": str(aud.control_health_score or "100.00"),
+        "report_rating": aud.report_rating or "L",
+        "observations": [
+            {
+                "display_id": o.display_id,
+                "title": o.title,
+                "severity": o.severity,
+                "criteria_condition": o.criteria_condition,
+                "recommendation": o.recommendation,
+                "risk_statement": "",
+                "impact_summary": "",
+                "rca_summary": "",
+            }
+            for o in obs_rows
+        ],
+    }
+    f = fmt.lower()
+    if f == "pptx":
+        return Response(content=build_executive_summary_pptx(data), media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Executive_Summary.pptx"'})
+    if f == "docx":
+        return Response(content=build_audit_report_docx(data), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.docx"'})
+    if f == "pdf":
+        return Response(content=build_audit_report_pdf(data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.pdf"'})
+    raise HTTPException(status_code=400, detail="Format must be pptx, docx, or pdf.")
+
+================================================================================
+FILE: backend/app/api/v1/search.py
+================================================================================
+from __future__ import annotations
+
+import re
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.database import get_db
+from app.core.time_utils import utc_now
+from app.models.rbia import Audit, AuditEntity, EntityRiskAssessment, Observation, RbiaMethodology
+
+router = APIRouter(tags=["search"])
+
+
+def normalize_smart_query(raw: str) -> tuple[str | None, str]:
+    """Resolves 'OBS 14' -> ('OBS', 'OBS-2026-000000014') or '14' -> (None, '-000000014')."""
+    text = raw.strip().upper()
+    m = re.match(r"^([A-Z]{3})\s+(\d+)$", text)
+    if m:
+        prefix, num = m.group(1), int(m.group(2))
+        return prefix, f"{prefix}-{utc_now().year}-{num:09d}"
+    if text.isdigit():
+        return None, f"{int(text):09d}"
+    return None, text
+
+
+@router.get("/search")
+async def smart_search(
+    q: str = Query(min_length=1, max_length=64),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    prefix, normalized = normalize_smart_query(q)
+    results: list[dict] = []
+    targets = [
+        ("ENT", AuditEntity, AuditEntity.entity_name),
+        ("MTH", RbiaMethodology, RbiaMethodology.name),
+        ("ERA", EntityRiskAssessment, EntityRiskAssessment.financial_year),
+        ("AUD", Audit, Audit.audit_title),
+        ("OBS", Observation, Observation.title),
+    ]
+    for mod, model, label_col in targets:
+        if prefix and prefix != mod:
+            continue
+        rows = (
+            await session.execute(
+                select(model.display_id, label_col)
+                .where(model.display_id.ilike(f"%{normalized}%") | label_col.ilike(f"%{q.strip()}%"))
+                .limit(10)
+            )
+        ).all()
+        for did, label in rows:
+            results.append({"module": mod, "display_id": did, "label": str(label)})
+    return {"query": q, "normalized": normalized, "results": results}
+
+================================================================================
+FILE: backend/app/api/v1/universes.py
+================================================================================
+"""Phase 3: 5 Master Universes (CAU, RSK, CTR, IND, CHK), Standards Crosswalk (STD, CSM), and AI Ingestion (ING)."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.time_utils import utc_now
+from app.core.upload_guard import validate_upload
+from app.models.modules import (
+    ControlStandardMapping,
+    IngestionStagingItem,
+    MasterCause,
+    MasterChecklistTemplate,
+    MasterControl,
+    MasterIndentTemplate,
+    MasterRisk,
+    RegulatoryIngestion,
+    StandardClause,
+)
+
+router = APIRouter(tags=["universes"])
+
+
+class CauseIn(BaseModel):
+    title: str
+    description: str | None = None
+    category: str
+
+
+class RiskIn(BaseModel):
+    cause_id: int | None = None
+    risk_event: str
+    potential_consequence: str
+
+
+class ControlIn(BaseModel):
+    risk_id: int | None = None
+    control_title: str
+    control_description: str
+    control_type: str = "PREVENTIVE"
+    automation_level: str = "MANUAL"
+    default_control_owner_email: str | None = None
+
+
+class IndentTemplateIn(BaseModel):
+    control_id: int | None = None
+    title: str
+    request_description: str
+
+
+class ChecklistTemplateIn(BaseModel):
+    control_id: int | None = None
+    step_title: str
+    test_procedure: str
+    test_type: str = "TOE"
+
+
+class StandardClauseIn(BaseModel):
+    framework_name: str
+    version: str = "2026"
+    clause_number: str
+    clause_title: str
+    requirement_text: str
+
+
+class MappingIn(BaseModel):
+    control_id: int
+    standard_clause_id: int
+
+
+@router.get("/universes")
+async def get_all_universes(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    causes = (await session.execute(select(MasterCause).order_by(MasterCause.id.desc()))).scalars().all()
+    risks = (await session.execute(select(MasterRisk).order_by(MasterRisk.id.desc()))).scalars().all()
+    controls = (await session.execute(select(MasterControl).order_by(MasterControl.id.desc()))).scalars().all()
+    ind_tpls = (await session.execute(select(MasterIndentTemplate).order_by(MasterIndentTemplate.id.desc()))).scalars().all()
+    chk_tpls = (await session.execute(select(MasterChecklistTemplate).order_by(MasterChecklistTemplate.id.desc()))).scalars().all()
+    return {
+        "causes": [{"id": c.id, "display_id": c.display_id, "title": c.title, "category": c.category, "status": c.status} for c in causes],
+        "risks": [{"id": r.id, "display_id": r.display_id, "risk_event": r.risk_event, "potential_consequence": r.potential_consequence, "risk_statement": r.risk_statement, "cause_id": r.cause_id} for r in risks],
+        "controls": [{"id": c.id, "display_id": c.display_id, "control_title": c.control_title, "control_type": c.control_type, "automation_level": c.automation_level, "risk_id": c.risk_id} for c in controls],
+        "indent_templates": [{"id": i.id, "display_id": i.display_id, "title": i.title, "request_description": i.request_description, "control_id": i.control_id} for i in ind_tpls],
+        "checklist_templates": [{"id": c.id, "display_id": c.display_id, "step_title": c.step_title, "test_type": c.test_type, "control_id": c.control_id} for c in chk_tpls],
+    }
+
+
+@router.post("/universes/causes", status_code=201)
+async def create_cause(payload: CauseIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CAU", year=utc_now().year)
+    row = MasterCause(display_id=did, title=payload.title.strip(), description=payload.description, category=payload.category.upper())
+    session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CAU", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/universes/risks", status_code=201)
+async def create_risk(payload: RiskIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "RSK", year=utc_now().year)
+    stmt = f"Risk of {payload.potential_consequence.strip()} due to {payload.risk_event.strip()}"
+    row = MasterRisk(display_id=did, cause_id=payload.cause_id, risk_event=payload.risk_event.strip(), potential_consequence=payload.potential_consequence.strip(), risk_statement=stmt)
+    session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="RSK", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"id": row.id, "display_id": did, "risk_statement": stmt}
+
+
+@router.post("/universes/controls", status_code=201)
+async def create_control(payload: ControlIn, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CTR", year=utc_now().year)
+    row = MasterControl(
+        display_id=did,
+        risk_id=payload.risk_id,
+        control_title=payload.control_title.strip(),
+        control_description=payload.control_description.strip(),
+        control_type=payload.control_type.upper(),
+        automation_level=payload.automation_level.upper(),
+        default_control_owner_email=payload.default_control_owner_email,
+    )
+    session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CTR", action_type="CREATE", record_id=did, ip_address=request.client.host if request.client else None)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/universes/indents", status_code=201)
+async def create_indent_template(payload: IndentTemplateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "IND", year=utc_now().year)
+    row = MasterIndentTemplate(display_id=did, control_id=payload.control_id, title=payload.title.strip(), request_description=payload.request_description.strip())
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/universes/checklists", status_code=201)
+async def create_checklist_template(payload: ChecklistTemplateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CHK", year=utc_now().year)
+    row = MasterChecklistTemplate(display_id=did, control_id=payload.control_id, step_title=payload.step_title.strip(), test_procedure=payload.test_procedure.strip(), test_type=payload.test_type.upper())
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.get("/crosswalk")
+async def list_crosswalk(
+    framework: str | None = None,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    stmt = select(StandardClause).order_by(StandardClause.framework_name, StandardClause.clause_number)
+    if framework:
+        stmt = stmt.where(StandardClause.framework_name == framework)
+    clauses = (await session.execute(stmt)).scalars().all()
+    mappings = (await session.execute(select(ControlStandardMapping))).scalars().all()
+    controls = {c.id: c for c in (await session.execute(select(MasterControl))).scalars().all()}
+    map_by_clause: dict[int, list[dict]] = {}
+    for m in mappings:
+        ctr = controls.get(m.control_id)
+        if ctr:
+            map_by_clause.setdefault(m.standard_clause_id, []).append(
+                {"mapping_id": m.display_id, "control_display_id": ctr.display_id, "control_title": ctr.control_title}
+            )
+    frameworks = sorted({c.framework_name for c in (await session.execute(select(StandardClause))).scalars().all()})
+    return {
+        "frameworks": frameworks,
+        "clauses": [
+            {
+                "id": c.id,
+                "display_id": c.display_id,
+                "framework_name": c.framework_name,
+                "version": c.version,
+                "clause_number": c.clause_number,
+                "clause_title": c.clause_title,
+                "requirement_text": c.requirement_text,
+                "mapped_controls": map_by_clause.get(c.id, []),
+            }
+            for c in clauses
+        ],
+    }
+
+
+@router.post("/crosswalk/clauses", status_code=201)
+async def create_standard_clause(payload: StandardClauseIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "STD", year=utc_now().year)
+    row = StandardClause(
+        display_id=did,
+        framework_name=payload.framework_name.strip(),
+        version=payload.version.strip(),
+        clause_number=payload.clause_number.strip(),
+        clause_title=payload.clause_title.strip(),
+        requirement_text=payload.requirement_text.strip(),
+    )
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.post("/crosswalk/mappings", status_code=201)
+async def create_mapping(payload: MappingIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    did = await generate_display_id(session, "CSM", year=utc_now().year)
+    row = ControlStandardMapping(display_id=did, control_id=payload.control_id, standard_clause_id=payload.standard_clause_id)
+    session.add(row)
+    await session.commit()
+    return {"id": row.id, "display_id": did}
+
+
+@router.get("/ingestions")
+async def list_ingestions(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    ings = (await session.execute(select(RegulatoryIngestion).order_by(RegulatoryIngestion.id.desc()))).scalars().all()
+    items = (await session.execute(select(IngestionStagingItem).order_by(IngestionStagingItem.id))).scalars().all()
+    by_ing: dict[int, list[dict]] = {}
+    for it in items:
+        by_ing.setdefault(it.ingestion_id, []).append(
+            {
+                "id": it.id,
+                "clause_number": it.clause_number,
+                "requirement_text": it.requirement_text,
+                "status": it.status,
+                "similarity_score": it.similarity_score,
+                "draft_crcic_json": it.draft_crcic_json,
+                "committed_ids_json": it.committed_ids_json,
+            }
+        )
+    return [
+        {
+            "id": i.id,
+            "display_id": i.display_id,
+            "framework_name": i.framework_name,
+            "source_filename": i.source_filename,
+            "source_sha256": i.source_sha256,
+            "status": i.status,
+            "uploaded_by_email": i.uploaded_by_email,
+            "staging_items": by_ing.get(i.id, []),
+        }
+        for i in ings
+    ]
+
+
+@router.post("/ingestions/upload", status_code=201)
+async def upload_circular(
+    framework_name: str = Form(...),
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    raw = await file.read()
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    did = await generate_display_id(session, "ING", year=utc_now().year)
+    ing = RegulatoryIngestion(
+        display_id=did,
+        framework_name=framework_name.strip(),
+        source_filename=meta["safe_filename"],
+        source_sha256=meta["sha256"],
+        status="AI_DRAFT",
+        uploaded_by_email=principal.email,
+    )
+    session.add(ing)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ING",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"filename": ing.source_filename, "sha256": meta["sha256"]},
+    )
+    await session.commit()
+    return {"id": ing.id, "display_id": did, "sha256": meta["sha256"], "safe_filename": meta["safe_filename"]}
+
+
+@router.post("/ingestions/staging/{item_id}/commit")
+async def commit_staging_item(
+    item_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Maker-Checker: Only Audit_Manager or HIA_CAE may commit.")
+    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id))).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Staging item not found.")
+    std_did = await generate_display_id(session, "STD", year=utc_now().year)
+    item.status = "APPROVED"
+    item.committed_ids_json = {"std_display_id": std_did}
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ING",
+        action_type="APPROVE",
+        record_id=std_did,
+    )
+    await session.commit()
+    return {"ok": True, "committed_ids": item.committed_ids_json}
+
+================================================================================
+FILE: backend/app/api/v1/upgrades.py
+================================================================================
+"""Top 5 competitive upgrades: Carry-Forward, Extension Approvals, Review Notes, Timesheets, STD Lineage."""
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.time_utils import utc_now
+
+router = APIRouter(tags=["upgrades"])
+
+
+# --- #1: Auto Carry-Forward of Unresolved Observations ---
+@router.get("/audits/{audit_id}/carried-forward")
+async def list_carried_forward_observations(
+    audit_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    aud = (await session.execute(text("SELECT id, entity_id FROM audits WHERE id = :id"), {"id": audit_id})).mappings().first()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    rows = (
+        await session.execute(
+            text(
+                """
+                SELECT o.id, o.display_id, o.title, o.severity, o.status, o.due_date, o.extension_count, a.display_id AS origin_audit_display_id
+                FROM observations o
+                JOIN audits a ON a.id = o.audit_id
+                WHERE a.entity_id = :entity_id AND a.id != :audit_id AND o.status != 'VERIFIED_CLOSED'
+                ORDER BY o.id DESC
+                """
+            ),
+            {"entity_id": aud["entity_id"], "audit_id": audit_id},
+        )
+    ).mappings().all()
+    return [
+        {
+            "id": r["id"],
+            "display_id": r["display_id"],
+            "title": r["title"],
+            "severity": r["severity"],
+            "status": r["status"],
+            "due_date": r["due_date"].isoformat() if r["due_date"] else None,
+            "extension_count": r["extension_count"],
+            "origin_audit_display_id": r["origin_audit_display_id"],
+        }
+        for r in rows
+    ]
+
+
+# --- #2: Formal Due-Date Extension Approval Workflow (Maker-Checker) ---
+class ExtensionRequestIn(BaseModel):
+    new_target_date: date
+    justification: str
+
+
+class ExtensionDecisionIn(BaseModel):
+    decision: str
+    decision_note: str | None = None
+
+
+@router.post("/actions/{act_id}/request-extension", status_code=201)
+async def request_extension(
+    act_id: int,
+    payload: ExtensionRequestIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    act = (
+        await session.execute(
+            text("SELECT id, display_id, target_date FROM action_plans WHERE id = :id"),
+            {"id": act_id},
+        )
+    ).mappings().first()
+    if not act:
+        raise HTTPException(status_code=404, detail="Action plan not found.")
+    if payload.new_target_date <= act["target_date"]:
+        raise HTTPException(status_code=422, detail="new_target_date must be after current target_date.")
+    if not payload.justification.strip():
+        raise HTTPException(status_code=422, detail="Justification is mandatory.")
+
+    did = await generate_display_id(session, "ACT", year=utc_now().year)
+    res = await session.execute(
+        text(
+            """
+            INSERT INTO extension_requests (display_id, action_plan_id, requested_by_email, old_target_date, new_target_date, justification, status)
+            VALUES (:did, :act_id, :email, :old_d, :new_d, :just, 'PENDING')
+            RETURNING id
+            """
+        ),
+        {
+            "did": did,
+            "act_id": act_id,
+            "email": principal.email,
+            "old_d": act["target_date"],
+            "new_d": payload.new_target_date,
+            "just": payload.justification.strip(),
+        },
+    )
+    ext_id = res.scalar_one()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"action_plan_id": act_id, "new_target_date": payload.new_target_date.isoformat()},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": ext_id, "display_id": did, "status": "PENDING"}
+
+
+@router.get("/extensions/pending")
+async def list_pending_extensions(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await session.execute(
+            text(
+                """
+                SELECT e.id, e.display_id, e.requested_by_email, e.old_target_date, e.new_target_date, e.justification,
+                       a.display_id AS action_display_id, o.display_id AS observation_display_id
+                FROM extension_requests e
+                JOIN action_plans a ON a.id = e.action_plan_id
+                JOIN observations o ON o.id = a.observation_id
+                WHERE e.status = 'PENDING'
+                ORDER BY e.id DESC
+                """
+            )
+        )
+    ).mappings().all()
+    return [
+        {
+            "id": r["id"],
+            "display_id": r["display_id"],
+            "action_display_id": r["action_display_id"],
+            "observation_display_id": r["observation_display_id"],
+            "requested_by_email": r["requested_by_email"],
+            "old_target_date": r["old_target_date"].isoformat(),
+            "new_target_date": r["new_target_date"].isoformat(),
+            "justification": r["justification"],
+        }
+        for r in rows
+    ]
+
+
+@router.post("/extensions/{ext_id}/decide")
+async def decide_extension(
+    ext_id: int,
+    payload: ExtensionDecisionIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    ext = (
+        await session.execute(
+            text(
+                """
+                SELECT e.id, e.display_id, e.action_plan_id, e.requested_by_email, e.new_target_date, e.status, a.observation_id
+                FROM extension_requests e
+                JOIN action_plans a ON a.id = e.action_plan_id
+                WHERE e.id = :id
+                FOR UPDATE
+                """
+            ),
+            {"id": ext_id},
+        )
+    ).mappings().first()
+    if not ext:
+        raise HTTPException(status_code=404, detail="Extension request not found.")
+    if ext["status"] != "PENDING":
+        raise HTTPException(status_code=409, detail="Extension request already decided.")
+    if principal.email.lower() == ext["requested_by_email"].lower():
+        raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Requester cannot approve their own extension.")
+    dec = payload.decision.strip().upper()
+    if dec not in ("APPROVED", "REJECTED"):
+        raise HTTPException(status_code=422, detail="Decision must be APPROVED or REJECTED.")
+
+    await session.execute(
+        text(
+            """
+            UPDATE extension_requests
+            SET status = :dec, decided_by_email = :email, decision_note = :note, decided_at_utc = :now
+            WHERE id = :id
+            """
+        ),
+        {"dec": dec, "email": principal.email, "note": payload.decision_note, "now": utc_now(), "id": ext_id},
+    )
+    if dec == "APPROVED":
+        await session.execute(
+            text("UPDATE action_plans SET target_date = :d WHERE id = :id"),
+            {"d": ext["new_target_date"], "id": ext["action_plan_id"]},
+        )
+        await session.execute(
+            text(
+                """
+                UPDATE observations
+                SET extension_count = extension_count + 1,
+                    due_date = (SELECT MAX(target_date) FROM action_plans WHERE observation_id = :obs_id AND status != 'VERIFIED_CLOSED')
+                WHERE id = :obs_id
+                """
+            ),
+            {"obs_id": ext["observation_id"]},
+        )
+
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="APPROVE" if dec == "APPROVED" else "OVERRIDE",
+        record_id=ext["display_id"],
+        new_value_json={"decision": dec, "new_target_date": ext["new_target_date"].isoformat()},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "status": dec}
+
+
+# --- #3: Inline Workpaper Review Notes ---
+class ReviewNoteIn(BaseModel):
+    target_module: str
+    target_id: str
+    note_text: str
+
+
+@router.get("/audits/{audit_id}/review-notes")
+async def list_review_notes(
+    audit_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await session.execute(
+            text("SELECT id, target_module, target_id, author_email, note_text, status, resolved_by_email, created_at_utc FROM workpaper_review_notes WHERE audit_id = :aid ORDER BY id DESC"),
+            {"aid": audit_id},
+        )
+    ).mappings().all()
+    return [dict(r, created_at_utc=r["created_at_utc"].isoformat()) for r in rows]
+
+
+@router.post("/audits/{audit_id}/review-notes", status_code=201)
+async def create_review_note(
+    audit_id: int,
+    payload: ReviewNoteIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    res = await session.execute(
+        text(
+            """
+            INSERT INTO workpaper_review_notes (audit_id, target_module, target_id, author_email, note_text, status)
+            VALUES (:aid, :mod, :tid, :email, :txt, 'OPEN')
+            RETURNING id
+            """
+        ),
+        {"aid": audit_id, "mod": payload.target_module.upper(), "tid": payload.target_id, "email": principal.email, "txt": payload.note_text.strip()},
+    )
+    note_id = res.scalar_one()
+    await session.commit()
+    return {"id": note_id, "status": "OPEN"}
+
+
+@router.patch("/review-notes/{note_id}/resolve")
+async def resolve_review_note(
+    note_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    res = await session.execute(
+        text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id RETURNING id"),
+        {"email": principal.email, "id": note_id},
+    )
+    if not res.first():
+        raise HTTPException(status_code=404, detail="Review note not found.")
+    await session.commit()
+    return {"ok": True, "status": "RESOLVED"}
+
+
+# --- #4: Auditor Man-Days Budgeting & Timesheets ---
+class TimesheetIn(BaseModel):
+    work_date: date
+    man_days: Decimal
+    notes: str | None = None
+
+
+@router.get("/audits/{audit_id}/timesheets")
+async def list_timesheets(
+    audit_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await session.execute(
+            text("SELECT id, auditor_email, work_date, man_days, notes FROM audit_timesheets WHERE audit_id = :aid ORDER BY work_date DESC"),
+            {"aid": audit_id},
+        )
+    ).mappings().all()
+    return [
+        {"id": r["id"], "auditor_email": r["auditor_email"], "work_date": r["work_date"].isoformat(), "man_days": str(r["man_days"]), "notes": r["notes"]}
+        for r in rows
+    ]
+
+
+@router.post("/audits/{audit_id}/timesheets", status_code=201)
+async def add_timesheet(
+    audit_id: int,
+    payload: TimesheetIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if payload.man_days <= Decimal("0") or payload.man_days > Decimal("2"):
+        raise HTTPException(status_code=422, detail="man_days must be between 0.01 and 2.00.")
+    await session.execute(
+        text("INSERT INTO audit_timesheets (audit_id, auditor_email, work_date, man_days, notes) VALUES (:aid, :email, :wd, :md, :notes)"),
+        {"aid": audit_id, "email": principal.email, "wd": payload.work_date, "md": payload.man_days, "notes": payload.notes},
+    )
+    total = (
+        await session.execute(
+            text("UPDATE audits SET actual_man_days = (SELECT COALESCE(SUM(man_days), 0) FROM audit_timesheets WHERE audit_id = :aid) WHERE id = :aid RETURNING actual_man_days"),
+            {"aid": audit_id},
+        )
+    ).scalar_one()
+    await session.commit()
+    return {"ok": True, "actual_man_days": str(total)}
+
+
+# --- #5: RBI Circular Supersession Lineage ---
+@router.get("/crosswalk/{clause_id}/lineage")
+async def get_clause_lineage(
+    clause_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    cur = (
+        await session.execute(
+            text("SELECT id, display_id, framework_name, clause_number, clause_title, supersedes_clause_id, superseded_at FROM standards_library WHERE id = :id"),
+            {"id": clause_id},
+        )
+    ).mappings().first()
+    if not cur:
+        raise HTTPException(status_code=404, detail="Standard clause not found.")
+    superseded = None
+    if cur["supersedes_clause_id"]:
+        prev = (
+            await session.execute(
+                text("SELECT id, display_id, framework_name, clause_number, clause_title FROM standards_library WHERE id = :id"),
+                {"id": cur["supersedes_clause_id"]},
+            )
+        ).mappings().first()
+        superseded = dict(prev) if prev else None
+    replaced_by = (
+        await session.execute(
+            text("SELECT id, display_id, framework_name, clause_number, clause_title FROM standards_library WHERE supersedes_clause_id = :id"),
+            {"id": clause_id},
+        )
+    ).mappings().first()
+    return {
+        "current": {**dict(cur), "superseded_at": cur["superseded_at"].isoformat() if cur["superseded_at"] else None},
+        "supersedes": superseded,
+        "replaced_by": dict(replaced_by) if replaced_by else None,
+    }
+
+================================================================================
+FILE: backend/app/cli.py
+================================================================================
+"""Production CLI bootstrap script (Day-1 zero demo data).
+
+Usage:
+  python -m app.cli bootstrap-hia --email hia@yourbank.com --domain yourbank.com --name "Head of Internal Audit"
+"""
+import argparse
+import asyncio
+from datetime import date
+
+from sqlalchemy import select
+
+from app.core.database import AsyncSessionLocal
+from app.core.ids import generate_display_id
+from app.models.foundation import DomainWhitelist, User
+
+
+async def bootstrap_hia(email: str, domain: str, full_name: str) -> None:
+    clean_email = email.strip().lower()
+    clean_domain = domain.strip().lower().lstrip("@")
+
+    async with AsyncSessionLocal() as session:
+        dom = (
+            await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == clean_domain))
+        ).scalar_one_or_none()
+        if not dom:
+            session.add(
+                DomainWhitelist(
+                    domain=clean_domain,
+                    is_external_vendor_override=False,
+                    updated_by_email=clean_email,
+                )
+            )
+            print(f"[OK] Whitelisted bank domain: @{clean_domain}")
+        else:
+            print(f"[SKIP] Domain already whitelisted: @{clean_domain}")
+
+        existing = (await session.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
+        if existing:
+            print(f"[SKIP] User already exists: {existing.display_id} ({existing.email})")
+            await session.commit()
+            return
+
+        display_id = await generate_display_id(session, "USR")
+        user = User(
+            display_id=display_id,
+            email=clean_email,
+            full_name=full_name.strip(),
+            role="HIA_CAE",
+            department="Internal Audit",
+            is_audit_function=True,
+            audit_tenure_start_date=date.today(),
+            is_active=True,
+        )
+        session.add(user)
+        await session.commit()
+        print(f"[OK] Bootstrapped first HIA_CAE user: {display_id} ({clean_email})")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="SFB RBIA Administrative CLI")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    b = sub.add_parser("bootstrap-hia", help="Register the bank's first HIA_CAE user and official domain")
+    b.add_argument("--email", required=True, help="Official HIA_CAE email address")
+    b.add_argument("--domain", required=True, help="Official bank email domain (e.g. yourbank.com)")
+    b.add_argument("--name", default="Head of Internal Audit", help="Full name of HIA_CAE")
+
+    s = sub.add_parser("seed-jana-demo", help="Opt-in seed of Jana Small Finance Bank demo data")
+    s.add_argument("--confirm-demo", action="store_true", required=True, help="Explicitly confirm loading demo data")
+
+    r = sub.add_parser("reset-demo", help="Clear demo records while keeping primary HIA user")
+    r.add_argument("--confirm-reset", action="store_true", required=True, help="Explicitly confirm clearing demo data")
+    r.add_argument("--keep-email", default="hia@yourbank.com", help="Primary HIA email to retain")
+
+    args = parser.parse_args()
+    if args.command == "bootstrap-hia":
+        asyncio.run(bootstrap_hia(args.email, args.domain, args.name))
+    elif args.command == "seed-jana-demo":
+        from app.demo_seed import seed_jana_demo
+        asyncio.run(seed_jana_demo())
+    elif args.command == "reset-demo":
+        from app.demo_seed import reset_demo_data
+        asyncio.run(reset_demo_data(args.keep_email))
+
+
+if __name__ == "__main__":
+    main()
+
+================================================================================
+FILE: backend/app/core/audit_logger.py
+================================================================================
+from __future__ import annotations
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.ids import generate_display_id
+from app.core.time_utils import utc_now
+from app.models.foundation import AuditLog
+
+
+async def write_audit_log(
+    session: AsyncSession,
+    *,
+    actor_email: str,
+    actor_role: str,
+    module_name: str,
+    action_type: str,
+    record_id: str | None = None,
+    audit_id_context: str | None = None,
+    old_value_json: dict | None = None,
+    new_value_json: dict | None = None,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> str:
+    """Append an immutable LOG-YYYY-000000001 record inside the caller's transaction."""
+    ts = utc_now()
+    display_id = await generate_display_id(session, "LOG", year=ts.year)
+    session.add(
+        AuditLog(
+            display_id=display_id,
+            timestamp_utc=ts,
+            actor_email=actor_email,
+            actor_role=actor_role,
+            audit_id_context=audit_id_context,
+            module_name=module_name,
+            record_id=record_id,
+            action_type=action_type,
+            old_value_json=old_value_json,
+            new_value_json=new_value_json,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+    )
+    return display_id
+
+================================================================================
+FILE: backend/app/core/config.py
+================================================================================
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    app_env: str = "production"
+    database_url: str = "postgresql+asyncpg://rbia_app:change_me_in_prod@localhost:5432/sfb_rbia"
+    secret_key: str = "replace-with-64-byte-csprng-secret"
+
+    otp_ttl_minutes: int = 5
+    otp_max_attempts: int = 3
+    otp_rate_limit_max: int = 3
+    otp_rate_limit_window_minutes: int = 15
+
+    session_timeout_minutes: int = 30
+    session_cookie_name: str = "rbia_session"
+    cookie_secure: bool = False
+
+    magic_link_ttl_days: int = 7
+    magic_session_ttl_minutes: int = 30
+    frontend_origin: str = "http://localhost:3000"
+
+    # Real production SMTP via aiosmtplib
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_from: str = "rbia-noreply@yourbank.com"
+
+    # Private / On-Prem Zero-Data-Retention LLM endpoint (never public training endpoints)
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = "llama3.1:8b"
+    llm_timeout_seconds: int = 30
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+================================================================================
+FILE: backend/app/core/database.py
+================================================================================
+from collections.abc import AsyncGenerator
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+engine = create_async_engine(
+    settings.database_url,
+    echo=False,
+    pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+)
+
+AsyncSessionLocal = async_sessionmaker(
+    bind=engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autoflush=False,
+)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    async with AsyncSessionLocal() as session:
+        try:
+            yield session
+        finally:
+            await session.close()
+
+================================================================================
+FILE: backend/app/core/email_service.py
+================================================================================
+"""Production async SMTP email transport via aiosmtplib (Zero simulated inbox)."""
+from email.message import EmailMessage
+
+import aiosmtplib
+from fastapi import HTTPException, status
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+
+async def send_smtp_email(recipient: str, subject: str, body_text: str) -> None:
+    """
+    Send transactional email (Tier 1 OTP / Tier 2 Magic Link) via configured bank SMTP relay.
+    Never logs plaintext OTP values and never falls back to a simulated inbox.
+    """
+    if not settings.smtp_host:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SMTP transport not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in .env.",
+        )
+
+    msg = EmailMessage()
+    msg["From"] = settings.smtp_from
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.set_content(body_text)
+
+    try:
+        await aiosmtplib.send(
+            msg,
+            hostname=settings.smtp_host,
+            port=settings.smtp_port,
+            username=settings.smtp_user or None,
+            password=settings.smtp_pass or None,
+            start_tls=(settings.smtp_port == 587),
+            timeout=15,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to deliver email via SMTP relay: {type(exc).__name__}",
+        ) from exc
+
+================================================================================
+FILE: backend/app/core/execution_engine.py
+================================================================================
+"""Per-Audit Risk Prioritisation Matrix (Magnitude M x Frequency F = 1-9, P1-S4)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+# Exact RBI Matrix cells + Score=3 tie-breaker: (3,1) -> P4 Pink, (1,3) -> S2 White
+MF_MATRIX: dict[tuple[int, int], tuple[str, str, str, str, int]] = {
+    # (M, F): (cell, zone, label, rating_hml, queue_order)
+    (3, 3): ("P1", "PINK", "100% Testing / Day-1 Indent", "H", 1),
+    (3, 2): ("P2", "PINK", "50-75% High Sample", "H", 2),
+    (2, 3): ("P3", "PINK", "Full-Population CAATs / Log Analytics", "H", 3),
+    (3, 1): ("P4", "PINK", "100% Targeted Event / Tail-Risk Testing", "M", 4),
+    (2, 2): ("P5", "PINK", "25-40% Standard Sample", "M", 5),
+    (2, 1): ("S1", "WHITE", "10-15% Reduced Sample", "L", 6),
+    (1, 3): ("S2", "WHITE", "Quick Hygiene Spot-Check", "L", 7),
+    (1, 2): ("S3", "WHITE", "5-Item Walkthrough", "L", 8),
+    (1, 1): ("S4", "WHITE", "Rotational / Design Check (Never Excluded)", "L", 9),
+}
+
+
+@dataclass(frozen=True)
+class MatrixPlacement:
+    magnitude: int
+    frequency: int
+    risk_score: int
+    matrix_cell: str
+    zone: str
+    recommended_approach: str
+    severity_hml: str
+    queue_order: int
+    requires_manager_signoff: bool
+
+
+def compute_inherent_magnitude(p1_fin: int, p2_reg: int, p3_ops: int, p4_rep: int, p5_cust: int) -> int:
+    values = [p1_fin, p2_reg, p3_ops, p4_rep, p5_cust]
+    if any(v not in (1, 2, 3) for v in values):
+        raise ValueError("All 5 magnitude parameters must be strictly 1, 2, or 3.")
+    return max(values)
+
+
+def place_on_mf_matrix(magnitude: int, frequency: int) -> MatrixPlacement:
+    if magnitude not in (1, 2, 3) or frequency not in (1, 2, 3):
+        raise ValueError("Magnitude and Frequency must be strictly 1, 2, or 3.")
+    cell, zone, approach, rating, order = MF_MATRIX[(magnitude, frequency)]
+    return MatrixPlacement(
+        magnitude=magnitude,
+        frequency=frequency,
+        risk_score=magnitude * frequency,
+        matrix_cell=cell,
+        zone=zone,
+        recommended_approach=approach,
+        severity_hml=rating,
+        queue_order=order,
+        requires_manager_signoff=(zone == "PINK"),
+    )
+
+
+def check_p1_p5_manager_signoff(scope_risks: list[dict]) -> list[str]:
+    """Return display IDs of Pink-Zone (P1-P5) risks missing Audit_Manager sign-off."""
+    unsigned: list[str] = []
+    for r in scope_risks:
+        cell = str(r.get("inherent_matrix_cell", ""))
+        if cell in ("P1", "P2", "P3", "P4", "P5") and not r.get("manager_signed_off"):
+            unsigned.append(str(r.get("risk_display_id") or r.get("id") or "UNKNOWN"))
+    return unsigned
+
+================================================================================
+FILE: backend/app/core/ids.py
+================================================================================
+import re
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.time_utils import utc_now
+from app.models.foundation import IdSequence
+
+DISPLAY_ID_REGEX = re.compile(r"^[A-Z]{3}-\d{4}-\d{9}$")
+
+ALLOWED_PREFIXES: tuple[str, ...] = (
+    "ENT", "MTH", "ERA", "PLN", "AUD", "CAU", "RSK", "CTR", "STD",
+    "CSM", "ING", "IND", "CHK", "OBS", "ACT", "RCA", "USR", "DSH", "LOG",
+)
+
+
+async def generate_display_id(session: AsyncSession, prefix: str, year: int | None = None) -> str:
+    clean_prefix = prefix.strip().upper()
+    if clean_prefix not in ALLOWED_PREFIXES:
+        raise ValueError(f"Unsupported ID prefix '{prefix}'.")
+    target_year = year if year is not None else utc_now().year
+
+    await session.execute(
+        pg_insert(IdSequence)
+        .values(prefix=clean_prefix, year=target_year, last_val=0)
+        .on_conflict_do_nothing(index_elements=["prefix", "year"])
+    )
+    seq_row = (
+        await session.execute(
+            select(IdSequence)
+            .where(IdSequence.prefix == clean_prefix, IdSequence.year == target_year)
+            .with_for_update()
+        )
+    ).scalar_one()
+
+    seq_row.last_val += 1
+    await session.flush()
+    display_id = f"{clean_prefix}-{target_year:04d}-{seq_row.last_val:09d}"
+    if not DISPLAY_ID_REGEX.match(display_id):
+        raise ValueError(f"Invalid Display ID generated: {display_id}")
+    return display_id
+
+================================================================================
+FILE: backend/app/core/llm_client.py
+================================================================================
+"""Real OpenAI-compatible HTTP client for on-prem / zero-data-retention LLMs.
+
+Supports Ollama, vLLM, LM Studio, or Enterprise Zero-Data-Retention APIs via LLM_BASE_URL.
+If LLM_BASE_URL is unset or unreachable, strictly raises HTTP 503 AI Service Unavailable.
+NEVER emits fake, mocked, or stubbed AI output.
+"""
+import json
+
+import httpx
+from fastapi import HTTPException, status
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+
+async def invoke_llm_json(system_prompt: str, user_prompt: str) -> dict:
+    base_url = (settings.llm_base_url or "").rstrip("/")
+    if not base_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI Service Unavailable: LLM_BASE_URL is not configured in environment.",
+        )
+
+    headers = {"Content-Type": "application/json"}
+    if settings.llm_api_key:
+        headers["Authorization"] = f"Bearer {settings.llm_api_key}"
+
+    payload = {
+        "model": settings.llm_model,
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
+            resp = await client.post(
+                f"{base_url}/v1/chat/completions",
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            content = data["choices"][0]["message"]["content"]
+            return json.loads(content)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"AI Service Unavailable: Unable to reach LLM_BASE_URL ({type(exc).__name__}).",
+        ) from exc
+
+================================================================================
+FILE: backend/app/core/rbia_engine.py
+================================================================================
+"""Pure-Decimal RBI SFB Directions 2026 RBIA Risk Exposure Engine (Para 51J, 51K, 18(3), 22)."""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+
+TWO_DP = Decimal("0.01")
+HUNDRED = Decimal("100.00")
+
+# Axis cutoff boundaries (strictly inclusive Decimal bands)
+AXIS_CUTOFFS = (
+    (Decimal("1.00"), Decimal("1.66"), "L"),
+    (Decimal("1.67"), Decimal("2.33"), "M"),
+    (Decimal("2.34"), Decimal("3.00"), "H"),
+)
+
+# 9 mandatory RBI Paragraph 22 parameter definitions (BLANK weightages on Day 1)
+RBI_PARA_22_PARAMETERS: list[dict] = [
+    {
+        "param_number": 1,
+        "parameter_name": "Previous internal audit reports & compliance",
+        "rbi_reference": "Para 22(1)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+    {
+        "param_number": 2,
+        "parameter_name": "Proposed changes in business lines / focus",
+        "rbi_reference": "Para 22(2)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 3,
+        "parameter_name": "Significant change in management / key personnel",
+        "rbi_reference": "Para 22(3)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 4,
+        "parameter_name": "Results of latest regulatory examination report",
+        "rbi_reference": "Para 22(4)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 5,
+        "parameter_name": "Reports of external auditors",
+        "rbi_reference": "Para 22(5)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 6,
+        "parameter_name": "Industry trends & environmental factors",
+        "rbi_reference": "Para 22(6)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "BINARY_CHECKLIST",
+    },
+    {
+        "param_number": 7,
+        "parameter_name": "Time elapsed since last audit",
+        "rbi_reference": "Para 22(7)",
+        "default_axis": "CONTROL",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+    {
+        "param_number": 8,
+        "parameter_name": "Volume of business & complexity of activities",
+        "rbi_reference": "Para 22(8)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+    {
+        "param_number": 9,
+        "parameter_name": "Substantial performance variations from budget",
+        "rbi_reference": "Para 22(9)",
+        "default_axis": "INHERENT",
+        "default_scoring_mode": "QUANTITATIVE_BAND",
+    },
+]
+
+# Explicit user-triggered "Load SFB Industry Benchmark" weights (Decimal strings)
+SFB_INDUSTRY_BENCHMARK_WEIGHTS: dict[int, tuple[str, Decimal]] = {
+    8: ("INHERENT", Decimal("35.00")),
+    2: ("INHERENT", Decimal("25.00")),
+    6: ("INHERENT", Decimal("15.00")),
+    3: ("INHERENT", Decimal("15.00")),
+    9: ("INHERENT", Decimal("10.00")),
+    1: ("CONTROL", Decimal("35.00")),
+    4: ("CONTROL", Decimal("30.00")),
+    5: ("CONTROL", Decimal("20.00")),
+    7: ("CONTROL", Decimal("15.00")),
+}
+
+# 3x3 Risk Exposure Matrix: (inherent_rating, control_rating) -> (cell, composite_rating, cycle_months)
+RISK_EXPOSURE_MATRIX: dict[tuple[str, str], tuple[str, str, int]] = {
+    ("H", "H"): ("C", "EH", 12),
+    ("H", "M"): ("B", "VH", 12),
+    ("M", "H"): ("F", "VH", 12),
+    ("H", "L"): ("A", "H", 12),
+    ("M", "M"): ("E", "H", 12),
+    ("L", "H"): ("I", "H", 12),
+    ("M", "L"): ("D", "M", 24),
+    ("L", "M"): ("H", "M", 24),
+    ("L", "L"): ("G", "L", 36),
+}
+
+
+def q2(value: Decimal | int | str) -> Decimal:
+    return Decimal(str(value)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+
+def validate_methodology_weights(params: Iterable[tuple[str, Decimal]]) -> dict:
+    """Hard validation: Inherent sum == 100.00 AND Control sum == 100.00."""
+    inherent_sum = Decimal("0.00")
+    control_sum = Decimal("0.00")
+    for axis, weight in params:
+        w = q2(weight)
+        if axis == "INHERENT":
+            inherent_sum += w
+        elif axis == "CONTROL":
+            control_sum += w
+        elif axis == "SPLIT":
+            half = (w / Decimal(2)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+            inherent_sum += half
+            control_sum += w - half
+    inherent_sum = q2(inherent_sum)
+    control_sum = q2(control_sum)
+    valid = (inherent_sum == HUNDRED) and (control_sum == HUNDRED)
+    return {
+        "inherent_sum": inherent_sum,
+        "control_sum": control_sum,
+        "is_valid": valid,
+    }
+
+
+def score_binary_checklist(answers: Iterable[bool]) -> int:
+    """0 Yes = 1, 1 Yes = 2, >=2 Yes = 3."""
+    yes_count = sum(1 for a in answers if bool(a))
+    if yes_count == 0:
+        return 1
+    if yes_count == 1:
+        return 2
+    return 3
+
+
+def rating_from_numeric_score(score: Decimal) -> str:
+    s = q2(score)
+    for lo, hi, rating in AXIS_CUTOFFS:
+        if lo <= s <= hi:
+            return rating
+    raise ValueError(f"Numeric risk score {s} is outside valid range [1.00, 3.00].")
+
+
+def compute_weighted_axis_score(entries: Iterable[tuple[int, Decimal]]) -> Decimal:
+    total = Decimal("0.00")
+    for score, weight_pct in entries:
+        if score not in (1, 2, 3):
+            raise ValueError(f"Parameter score must be 1, 2, or 3; got {score}.")
+        total += Decimal(score) * (q2(weight_pct) / HUNDRED)
+    return q2(total)
+
+
+def compute_trend(current_score: Decimal, prior_score: Decimal | None) -> str:
+    if prior_score is None:
+        return "STABLE"
+    curr = q2(current_score)
+    prev = q2(prior_score)
+    if curr > prev:
+        return "INCREASING"
+    if curr < prev:
+        return "DECREASING"
+    return "STABLE"
+
+
+@dataclass(frozen=True)
+class ExposureResult:
+    inherent_score: Decimal
+    control_score: Decimal
+    inherent_rating: str
+    control_rating: str
+    matrix_cell: str
+    composite_rating: str
+    cycle_months: int
+    inherent_trend: str
+    control_trend: str
+    escalated_to_cell_c: bool
+    mandatory_100_pct_testing: bool
+    plan_tier: str
+
+
+def evaluate_risk_exposure(
+    inherent_entries: Iterable[tuple[int, Decimal]],
+    control_entries: Iterable[tuple[int, Decimal]],
+    *,
+    prior_inherent_score: Decimal | None = None,
+    prior_control_score: Decimal | None = None,
+) -> ExposureResult:
+    inh_score = compute_weighted_axis_score(inherent_entries)
+    ctl_score = compute_weighted_axis_score(control_entries)
+    inh_rating = rating_from_numeric_score(inh_score)
+    ctl_rating = rating_from_numeric_score(ctl_score)
+    cell, composite, cycle = RISK_EXPOSURE_MATRIX[(inh_rating, ctl_rating)]
+
+    inh_trend = compute_trend(inh_score, prior_inherent_score)
+    ctl_trend = compute_trend(ctl_score, prior_control_score)
+
+    escalated = cell in ("B", "F") and (inh_trend == "INCREASING" or ctl_trend == "INCREASING")
+    mandatory_100 = (cell == "C") or escalated
+
+    if cell == "C" or escalated:
+        tier = "TIER_1"
+    elif cell in ("B", "F"):
+        tier = "TIER_2"
+    elif cell in ("A", "E", "I"):
+        tier = "TIER_3"
+    elif cell in ("D", "H"):
+        tier = "CYCLE_24M"
+    else:
+        tier = "CYCLE_36M"
+
+    return ExposureResult(
+        inherent_score=inh_score,
+        control_score=ctl_score,
+        inherent_rating=inh_rating,
+        control_rating=ctl_rating,
+        matrix_cell=cell,
+        composite_rating=composite,
+        cycle_months=cycle,
+        inherent_trend=inh_trend,
+        control_trend=ctl_trend,
+        escalated_to_cell_c=escalated,
+        mandatory_100_pct_testing=mandatory_100,
+        plan_tier=tier,
+    )
+
+================================================================================
+FILE: backend/app/core/remediation_engine.py
+================================================================================
+"""Phase 5 Residual Risk Lock, Strictly H/M/L Ratings, Parent-Child Roll-Up & 100-Point Rating."""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+
+TWO_DP = Decimal("0.01")
+VALID_RATINGS = frozenset({"H", "M", "L"})
+
+
+def validate_severity_hml(severity: str) -> str:
+    """Strictly 3-level ratings: H, M, L. Zero 'Critical' tier allowed."""
+    val = severity.strip().upper()
+    if val not in VALID_RATINGS:
+        raise ValueError(f"Invalid rating '{severity}'. Strictly H, M, or L are permitted (no Critical tier).")
+    return val
+
+
+def validate_residual_risk_change(
+    *,
+    inherent_risk_score: int,
+    new_residual_risk_score: int,
+    has_failed_chk: bool,
+    has_open_obs: bool,
+) -> None:
+    """Hard Anti-Override Lock: cannot lower residual below inherent while CHK FAIL or OBS open."""
+    if new_residual_risk_score < inherent_risk_score and (has_failed_chk or has_open_obs):
+        raise ValueError(
+            "Residual risk cannot be lowered below inherent risk while a linked CHK is FAIL or an OBS is open."
+        )
+
+
+def validate_observation_closure(child_actions: Iterable[dict]) -> None:
+    """100% Roll-Up Lock: Parent OBS cannot close until every child ACT is VERIFIED_CLOSED with workpaper."""
+    actions = list(child_actions)
+    for act in actions:
+        status = str(act.get("status", ""))
+        wp = act.get("closure_workpaper_url")
+        if status != "VERIFIED_CLOSED" or not wp:
+            raise ValueError(
+                "Parent OBS cannot move to VERIFIED_CLOSED until 100% of child ACT records are VERIFIED_CLOSED with closure_workpaper_url."
+            )
+
+
+def calculate_parent_due_date(child_actions: Iterable[dict]) -> date | None:
+    open_dates = [
+        act["target_date"]
+        for act in child_actions
+        if act.get("status") != "VERIFIED_CLOSED" and act.get("target_date") is not None
+    ]
+    return max(open_dates) if open_dates else None
+
+
+def compute_100_point_audit_rating(
+    *,
+    high_obs_count: int = 0,
+    medium_obs_count: int = 0,
+    low_obs_count: int = 0,
+    repeat_obs_count: int = 0,
+    chk_failure_rate_pct: Decimal = Decimal("0.00"),
+) -> dict:
+    """Pure-Decimal 100.00-point Control Health Score with anti-dilution guardrail caps."""
+    score = Decimal("100.00")
+    score -= Decimal(high_obs_count) * Decimal("15.00")
+    score -= Decimal(medium_obs_count) * Decimal("5.00")
+    score -= Decimal(low_obs_count) * Decimal("1.00")
+    score -= Decimal(repeat_obs_count) * Decimal("5.00")
+    score -= Decimal(str(chk_failure_rate_pct)) * Decimal("0.50")
+
+    score = max(score, Decimal("0.00"))
+    score = score.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+
+    if score >= Decimal("80.00"):
+        rating = "L"  # Low Risk / Satisfactory
+    elif score >= Decimal("60.00"):
+        rating = "M"  # Medium Risk / Needs Improvement
+    else:
+        rating = "H"  # High Risk / Unsatisfactory
+
+    # Anti-dilution guardrail: >=1 High OBS prevents rating from being L (Low Risk)
+    if high_obs_count >= 1 and rating == "L":
+        rating = "M"
+    if high_obs_count >= 2:
+        rating = "H"
+
+    return {
+        "control_health_score": score,
+        "report_rating": rating,
+    }
+
+================================================================================
+FILE: backend/app/core/report_builder.py
+================================================================================
+"""Real binary report generator: PPTX, DOCX, and PDF numbered strictly as AUD-YYYY-000000001."""
+from __future__ import annotations
+
+from io import BytesIO
+
+
+def build_executive_summary_pptx(audit_data: dict) -> bytes:
+    from pptx import Presentation
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = f"{audit_data['display_id']} — Executive Summary"
+    body = slide.placeholders[1].text_frame
+    body.text = f"Entity: {audit_data.get('entity_name', 'N/A')}"
+    for line in [
+        f"Title: {audit_data.get('audit_title', '')}",
+        f"Control Health Score: {audit_data.get('control_health_score', 'N/A')} / 100.00",
+        f"Report Rating (H/M/L): {audit_data.get('report_rating', 'N/A')}",
+        f"Open Observations: {len(audit_data.get('observations', []))}",
+    ]:
+        p = body.add_paragraph()
+        p.text = line
+
+    buf = BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
+
+def build_audit_report_docx(audit_data: dict) -> bytes:
+    from docx import Document
+
+    doc = Document()
+    doc.add_heading(f"{audit_data['display_id']} — Internal Audit Report", level=0)
+    doc.add_paragraph(f"Entity: {audit_data.get('entity_name', 'N/A')}")
+    doc.add_paragraph(f"Audit Title: {audit_data.get('audit_title', '')}")
+    doc.add_paragraph(
+        f"Control Health Score: {audit_data.get('control_health_score', 'N/A')} / 100.00 | "
+        f"Rating: {audit_data.get('report_rating', 'N/A')}"
+    )
+
+    for obs in audit_data.get("observations", []):
+        doc.add_heading(f"{obs.get('display_id', '')} — {obs.get('title', '')} [{obs.get('severity', '')}]", level=2)
+        doc.add_paragraph(f"1. Observation: {obs.get('criteria_condition', '')}")
+        doc.add_paragraph(f"2. Risk: {obs.get('risk_statement', '')}")
+        doc.add_paragraph(f"3. Impact: {obs.get('impact_summary', '')}")
+        doc.add_paragraph(f"4. RCA: {obs.get('rca_summary', '')}")
+        doc.add_paragraph(f"Recommendation: {obs.get('recommendation', '')}")
+
+    buf = BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def build_audit_report_pdf(audit_data: dict) -> bytes:
+    from reportlab.lib.pagesizes import A4
+    from reportlab.pdfgen import canvas
+
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    y = 800
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(40, y, f"{audit_data['display_id']} — Internal Audit Report")
+    y -= 24
+    c.setFont("Helvetica", 10)
+    for line in [
+        f"Entity: {audit_data.get('entity_name', 'N/A')}",
+        f"Title: {audit_data.get('audit_title', '')}",
+        f"Control Health Score: {audit_data.get('control_health_score', 'N/A')} / 100.00",
+        f"Report Rating (H/M/L): {audit_data.get('report_rating', 'N/A')}",
+    ]:
+        c.drawString(40, y, line)
+        y -= 16
+
+    for obs in audit_data.get("observations", []):
+        y -= 10
+        if y < 100:
+            c.showPage()
+            y = 800
+            c.setFont("Helvetica", 10)
+        c.setFont("Helvetica-Bold", 10)
+        c.drawString(40, y, f"{obs.get('display_id', '')} [{obs.get('severity', '')}] {obs.get('title', '')}"[:95])
+        y -= 14
+        c.setFont("Helvetica", 9)
+        c.drawString(50, y, f"Observation: {obs.get('criteria_condition', '')}"[:100])
+        y -= 12
+        c.drawString(50, y, f"Recommendation: {obs.get('recommendation', '')}"[:100])
+        y -= 12
+
+    c.showPage()
+    c.save()
+    return buf.getvalue()

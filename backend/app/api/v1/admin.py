@@ -32,7 +32,11 @@ async def foundation_summary(
         await session.execute(select(func.count(CustomFieldDefinition.id)).where(CustomFieldDefinition.is_active.is_(True)))
     ).scalar_one()
     seq_rows = (
-        await session.execute(select(IdSequence).order_by(IdSequence.prefix, IdSequence.year.desc()))
+        await session.execute(
+            select(IdSequence)
+            .where(IdSequence.year == utc_now().year)
+            .order_by(IdSequence.prefix)
+        )
     ).scalars().all()
     return {
         "active_tier1_users": int(active_users),
@@ -106,14 +110,21 @@ async def create_user(
 ):
     if principal.role not in ("HIA_CAE", "Sys_Admin"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may register users.")
+    valid_roles = {"HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly", "Sys_Admin"}
+    if payload.role not in valid_roles:
+        raise HTTPException(status_code=422, detail=f"Invalid role '{payload.role}'. Must be one of: {', '.join(sorted(valid_roles))}.")
+    clean_email = payload.email.strip().lower()
+    existing_user = (await session.execute(select(User).where(User.email == clean_email))).scalar_one_or_none()
+    if existing_user:
+        raise HTTPException(status_code=409, detail="A user with this email already exists.")
     display_id = await generate_display_id(session, "USR", year=utc_now().year)
     user = User(
         display_id=display_id,
-        email=payload.email.strip().lower(),
+        email=clean_email,
         full_name=payload.full_name.strip(),
         role=payload.role,
         department=payload.department.strip(),
-        is_audit_function=payload.is_audit_function,
+        is_audit_function=False if payload.role == "Sys_Admin" else payload.is_audit_function,
         audit_tenure_start_date=payload.audit_tenure_start_date,
         is_active=True,
     )
@@ -161,8 +172,16 @@ async def add_domain(
         raise HTTPException(status_code=403, detail="Only HIA_CAE may enable external vendor domain overrides.")
     if principal.role not in ("HIA_CAE", "Sys_Admin"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may manage domain whitelist.")
+    clean_domain = payload.domain.strip().lower().lstrip("@")
+    if not clean_domain:
+        raise HTTPException(status_code=422, detail="Domain cannot be empty.")
+    existing_domain = (
+        await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == clean_domain))
+    ).scalar_one_or_none()
+    if existing_domain:
+        raise HTTPException(status_code=409, detail="This domain is already whitelisted.")
     dom = DomainWhitelist(
-        domain=payload.domain.strip().lower().lstrip("@"),
+        domain=clean_domain,
         is_external_vendor_override=payload.is_external_vendor_override,
         updated_by_email=principal.email,
     )
@@ -215,9 +234,21 @@ async def create_custom_field(
 ):
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may add custom field definitions.")
+    clean_module = payload.target_module.upper()
+    clean_field_key = payload.field_key.strip().lower()
+    existing_field = (
+        await session.execute(
+            select(CustomFieldDefinition).where(
+                CustomFieldDefinition.target_module == clean_module,
+                CustomFieldDefinition.field_key == clean_field_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_field:
+        raise HTTPException(status_code=409, detail="This custom field key already exists for the selected module.")
     field = CustomFieldDefinition(
-        target_module=payload.target_module.upper(),
-        field_key=payload.field_key.strip().lower(),
+        target_module=clean_module,
+        field_key=clean_field_key,
         label=payload.label.strip(),
         field_type=payload.field_type.upper(),
         options_json=payload.options_json,
@@ -257,8 +288,8 @@ async def full_bank_export(
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may execute full bank data export.")
 
-    # Exclude ephemeral auth secrets (session token hashes & OTP challenges) from clean-exit export
-    excluded_tables = {"auth_sessions", "otp_challenges", "alembic_version"}
+    # Exclude ephemeral auth secrets (session token hashes, magic link hashes & OTP challenges) from clean-exit export
+    excluded_tables = {"auth_sessions", "otp_challenges", "magic_links", "alembic_version"}
     ident_re = re.compile(r"^[a-z_][a-z0-9_]*$")
 
     tables_res = await session.execute(
@@ -274,9 +305,9 @@ async def full_bank_export(
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for tbl in table_names:
             rows = (await session.execute(text(f'SELECT * FROM "{tbl}"'))).mappings().all()
-            data = [{k: str(v) if v is not None else None for k, v in dict(r).items()} for r in rows]
+            data = [dict(r) for r in rows]
             manifest[tbl] = len(data)
-            zf.writestr(f"tables/{tbl}.json", json.dumps(data, indent=2))
+            zf.writestr(f"tables/{tbl}.json", json.dumps(data, indent=2, default=str))
         zf.writestr("manifest.json", json.dumps({"exported_by": principal.email, "excluded_ephemeral": sorted(excluded_tables), "tables": manifest}, indent=2))
 
     await write_audit_log(
@@ -295,7 +326,7 @@ async def full_bank_export(
     return StreamingResponse(
         buf,
         media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="sentinel_rbia_full_bank_export.zip"'},
+        headers={"Content-Disposition": 'attachment; filename="pramaan_full_bank_export.zip"'},
     )
 
 
@@ -389,11 +420,42 @@ async def save_policy_config(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    from decimal import Decimal
+    from decimal import Decimal, InvalidOperation
     from sqlalchemy import text
 
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may modify Bank Policy configuration.")
+    try:
+        d_low_max = Decimal(payload.low_max)
+        d_med_max = Decimal(payload.medium_max)
+        d_high_max = Decimal(payload.high_max)
+        d_fin_l = Decimal(payload.fin_low_max_inr)
+        d_fin_m = Decimal(payload.fin_med_max_inr)
+        d_fmr = Decimal(payload.rbi_fmr_threshold_inr)
+        d_h = Decimal(payload.deduct_high_obs)
+        d_m = Decimal(payload.deduct_med_obs)
+        d_l = Decimal(payload.deduct_low_obs)
+        d_rep = Decimal(payload.deduct_repeat_obs)
+        d_chk = Decimal(payload.deduct_chk_fail_per_pct)
+        d_cap = Decimal(payload.high_obs_anti_dilution_cap)
+    except InvalidOperation as exc:
+        raise HTTPException(status_code=422, detail="One or more numeric policy fields contain an invalid decimal value.") from exc
+    if not (d_low_max < d_med_max < d_high_max):
+        raise HTTPException(status_code=422, detail="Scoring cutoffs must satisfy low_max < medium_max < high_max.")
+    if payload.freq_low_months > 36 or payload.regulatory_ceiling_months > 36:
+        raise HTTPException(status_code=422, detail="Audit cycle frequency cannot exceed the 36-month RBI regulatory ceiling.")
+    if not (1 <= payload.financial_year_start_month <= 12):
+        raise HTTPException(status_code=422, detail="financial_year_start_month must be between 1 and 12.")
+    if (
+        payload.otp_ttl_minutes <= 0
+        or payload.otp_max_attempts <= 0
+        or payload.session_timeout_minutes <= 0
+        or payload.magic_link_expiry_days <= 0
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="otp_ttl_minutes, otp_max_attempts, session_timeout_minutes, and magic_link_expiry_days must all be > 0.",
+        )
     cur_ver = (await session.execute(text("SELECT COALESCE(MAX(version), 0) FROM bank_policy_config"))).scalar_one()
     next_ver = int(cur_ver) + 1
 
@@ -429,25 +491,25 @@ async def save_policy_config(
             "primary_domain": payload.primary_domain.strip().lower().lstrip("@"),
             "fy_m": payload.financial_year_start_month,
             "curr": payload.currency_symbol.strip(),
-            "low_max": Decimal(payload.low_max),
-            "med_max": Decimal(payload.medium_max),
-            "high_max": Decimal(payload.high_max),
+            "low_max": d_low_max,
+            "med_max": d_med_max,
+            "high_max": d_high_max,
             "f_h": payload.freq_eh_vh_h_months,
             "f_m": payload.freq_medium_months,
             "f_l": payload.freq_low_months,
             "f_ceil": payload.regulatory_ceiling_months,
             "f_watch": payload.ceiling_watch_months,
             "f_warn": payload.ceiling_warn_months,
-            "fin_l": Decimal(payload.fin_low_max_inr),
-            "fin_m": Decimal(payload.fin_med_max_inr),
-            "fmr": Decimal(payload.rbi_fmr_threshold_inr),
+            "fin_l": d_fin_l,
+            "fin_m": d_fin_m,
+            "fmr": d_fmr,
             "cust_h": payload.customer_high_threshold,
-            "d_h": Decimal(payload.deduct_high_obs),
-            "d_m": Decimal(payload.deduct_med_obs),
-            "d_l": Decimal(payload.deduct_low_obs),
-            "d_rep": Decimal(payload.deduct_repeat_obs),
-            "d_chk": Decimal(payload.deduct_chk_fail_per_pct),
-            "cap": Decimal(payload.high_obs_anti_dilution_cap),
+            "d_h": d_h,
+            "d_m": d_m,
+            "d_l": d_l,
+            "d_rep": d_rep,
+            "d_chk": d_chk,
+            "cap": d_cap,
             "ext_t": payload.extension_abuse_threshold,
             "ten_y": payload.staff_tenure_min_years,
             "otp_t": payload.otp_ttl_minutes,

@@ -163,7 +163,7 @@ class TestCleanProductionStack(unittest.TestCase):
             repeat_obs_count=0,
             chk_failure_rate_pct=Decimal("0.00"),
         )
-        self.assertEqual(res["control_health_score"], Decimal("85.00"))
+        self.assertEqual(res["control_health_score"], Decimal("69.99"))
         # Anti-dilution cap: >=1 High OBS prevents rating from being L
         self.assertEqual(res["report_rating"], "M")
 

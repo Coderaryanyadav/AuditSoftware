@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { IdBadge } from "@/components/IdBadge";
 import { apiFetch } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
 
 interface MatrixEntry {
   era_display_id: string;
@@ -48,6 +49,7 @@ const CELL_ORDER = [
 
 export default function PlanningPage() {
   const router = useRouter();
+  const sessionEmail = useAuthStore((s) => s.email);
   const [data, setData] = useState<MatrixResponse | null>(null);
   const [selectedCell, setSelectedCell] = useState("C");
   const [msg, setMsg] = useState<string | null>(null);
@@ -80,7 +82,7 @@ export default function PlanningPage() {
           entity_id: p.entity_id,
           plan_id: p.id,
           audit_title: `${p.entity_name} — ${p.financial_year}`,
-          audit_spoc_email: "spoc@yourbank.com",
+          audit_spoc_email: sessionEmail ?? "hia@yourbank.com",
         }),
       });
       router.push(`/audits?auditId=${res.id}`);

@@ -8,19 +8,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
 from app.core.database import get_db
-from app.core.time_utils import utc_now
-from app.models.rbia import Audit, AuditEntity, EntityRiskAssessment, Observation, RbiaMethodology
+from app.models.foundation import AuditLog
+from app.models.modules import (
+    AuditChecklist,
+    AuditIndent,
+    MasterCause,
+    MasterControl,
+    MasterRisk,
+    StandardClause,
+)
+from app.models.rbia import (
+    ActionPlan,
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    EntityRiskAssessment,
+    Observation,
+    RbiaMethodology,
+)
 
 router = APIRouter(tags=["search"])
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def normalize_smart_query(raw: str) -> tuple[str | None, str]:
-    """Resolves 'OBS 14' -> ('OBS', 'OBS-2026-000000014') or '14' -> (None, '-000000014')."""
+    """Resolves 'OBS 14' or 'OBS-14' -> ('OBS', '-000000014') across ALL years, or '14' -> (None, '000000014')."""
     text = raw.strip().upper()
-    m = re.match(r"^([A-Z]{3})\s+(\d+)$", text)
+    m = re.match(r"^([A-Z]{3})[\s\-]+(\d+)$", text)
     if m:
         prefix, num = m.group(1), int(m.group(2))
-        return prefix, f"{prefix}-{utc_now().year}-{num:09d}"
+        return prefix, f"-{num:09d}"
     if text.isdigit():
         return None, f"{int(text):09d}"
     return None, text
@@ -33,13 +53,24 @@ async def smart_search(
     session: AsyncSession = Depends(get_db),
 ):
     prefix, normalized = normalize_smart_query(q)
+    safe_norm = _escape_like(normalized)
+    safe_q = _escape_like(q.strip())
     results: list[dict] = []
     targets = [
         ("ENT", AuditEntity, AuditEntity.entity_name),
         ("MTH", RbiaMethodology, RbiaMethodology.name),
         ("ERA", EntityRiskAssessment, EntityRiskAssessment.financial_year),
+        ("PLN", AnnualAuditPlan, AnnualAuditPlan.financial_year),
         ("AUD", Audit, Audit.audit_title),
         ("OBS", Observation, Observation.title),
+        ("ACT", ActionPlan, ActionPlan.action_description),
+        ("CAU", MasterCause, MasterCause.title),
+        ("RSK", MasterRisk, MasterRisk.risk_statement),
+        ("CTR", MasterControl, MasterControl.control_title),
+        ("IND", AuditIndent, AuditIndent.title),
+        ("CHK", AuditChecklist, AuditChecklist.step_title),
+        ("STD", StandardClause, StandardClause.clause_title),
+        ("LOG", AuditLog, AuditLog.actor_email),
     ]
     for mod, model, label_col in targets:
         if prefix and prefix != mod:
@@ -47,7 +78,10 @@ async def smart_search(
         rows = (
             await session.execute(
                 select(model.display_id, label_col)
-                .where(model.display_id.ilike(f"%{normalized}%") | label_col.ilike(f"%{q.strip()}%"))
+                .where(
+                    model.display_id.ilike(f"%{safe_norm}%", escape="\\")
+                    | label_col.ilike(f"%{safe_q}%", escape="\\")
+                )
                 .limit(10)
             )
         ).all()

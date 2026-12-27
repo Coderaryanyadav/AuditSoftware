@@ -10,8 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
 from app.core.audit_logger import write_audit_log
+from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.email_service import send_smtp_email
 from app.core.execution_engine import compute_inherent_magnitude, place_on_mf_matrix
+
+settings = get_settings()
 from app.core.ids import generate_display_id
 from app.core.remediation_engine import validate_residual_risk_change
 from app.core.security import generate_opaque_token, sha256_hex
@@ -36,6 +40,7 @@ class LaunchAuditIn(BaseModel):
 class ScopeRiskIn(BaseModel):
     risk_title: str
     cause_title: str | None = None
+    cause_category: str = "PROCESS"
     control_title: str | None = None
     promote_to_master: bool = False
     p1_fin: int
@@ -106,14 +111,19 @@ async def launch_audit(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    if payload.start_date and payload.target_end_date and payload.target_end_date < payload.start_date:
+        raise HTTPException(status_code=422, detail="target_end_date cannot be earlier than start_date.")
     did = await generate_display_id(session, "AUD", year=utc_now().year)
     mandatory_100 = False
     comp_rating = None
     if payload.plan_id:
         plan = (await session.execute(select(AnnualAuditPlan).where(AnnualAuditPlan.id == payload.plan_id))).scalar_one_or_none()
-        if plan:
-            mandatory_100 = plan.mandatory_100_pct_testing
-            plan.status = "IN_PROGRESS"
+        if not plan:
+            raise HTTPException(status_code=404, detail="Annual audit plan not found.")
+        if plan.entity_id != payload.entity_id:
+            raise HTTPException(status_code=422, detail="plan_id does not belong to the specified entity_id.")
+        mandatory_100 = plan.mandatory_100_pct_testing
+        plan.status = "IN_PROGRESS"
     aud = Audit(
         display_id=did,
         entity_id=payload.entity_id,
@@ -141,14 +151,21 @@ async def audit_workspace(
     aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
-    risks = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id).order_by(AuditScopeRisk.inherent_risk_score.desc()))).scalars().all()
+    risks = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id))).scalars().all()
+    _CELL_RANK = {"P1": 1, "P2": 2, "P3": 3, "P4": 4, "P5": 5, "S1": 6, "S2": 7, "S3": 8, "S4": 9}
+    risks = sorted(risks, key=lambda r: _CELL_RANK.get(r.inherent_matrix_cell, 99))
     indents = (await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id).order_by(AuditIndent.id.desc()))).scalars().all()
     checklists = (await session.execute(select(AuditChecklist).where(AuditChecklist.audit_id == audit_id).order_by(AuditChecklist.id.desc()))).scalars().all()
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
     return {
         "audit": {
             "id": aud.id,
             "display_id": aud.display_id,
+            "entity_id": aud.entity_id,
+            "entity_name": ent.entity_name if ent else "",
             "audit_title": aud.audit_title,
+            "composite_risk_rating": aud.composite_risk_rating,
+            "mandatory_100_pct_testing": aud.mandatory_100_pct_testing,
             "status": aud.status,
             "audit_spoc_email": aud.audit_spoc_email,
             "control_health_score": str(aud.control_health_score) if aud.control_health_score is not None else None,
@@ -215,7 +232,10 @@ async def add_scope_risk(
         cau_id = None
         if payload.cause_title:
             c_did = await generate_display_id(session, "CAU", year=utc_now().year)
-            c = MasterCause(display_id=c_did, title=payload.cause_title.strip(), category="PROCESS")
+            cat = payload.cause_category.strip().upper()
+            if cat not in {"SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE"}:
+                raise HTTPException(status_code=422, detail="Invalid cause_category.")
+            c = MasterCause(display_id=c_did, title=payload.cause_title.strip(), category=cat)
             session.add(c)
             await session.flush()
             cau_id = c.id
@@ -266,11 +286,14 @@ async def update_residual_risk(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    eff = payload.control_effectiveness.strip().upper()
+    if eff not in {"EFFECTIVE", "PARTIALLY_EFFECTIVE", "INEFFECTIVE"}:
+        raise HTTPException(status_code=422, detail="control_effectiveness must be EFFECTIVE, PARTIALLY_EFFECTIVE, or INEFFECTIVE.")
     sr.residual_magnitude = payload.residual_magnitude
     sr.residual_frequency = payload.residual_frequency
     sr.residual_risk_score = placement.risk_score
     sr.residual_matrix_cell = placement.matrix_cell
-    sr.control_effectiveness = payload.control_effectiveness
+    sr.control_effectiveness = eff
     await session.commit()
     return {"ok": True, "residual_matrix_cell": placement.matrix_cell, "residual_risk_score": placement.risk_score}
 
@@ -295,28 +318,54 @@ async def sign_off_scope_risk(
 
 @router.post("/{audit_id}/indents", status_code=201)
 async def create_indent(audit_id: int, payload: IndentCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    if payload.scope_risk_id is not None:
+        sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == payload.scope_risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
+        if not sr:
+            raise HTTPException(status_code=422, detail="scope_risk_id does not belong to this audit.")
     did = await generate_display_id(session, "IND", year=utc_now().year)
     ind = AuditIndent(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, display_id=did, title=payload.title.strip(), request_description=payload.request_description.strip(), spoc_email=payload.spoc_email.strip().lower())
     session.add(ind)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="IND", action_type="CREATE", record_id=did)
     await session.commit()
     return {"id": ind.id, "display_id": did}
 
 
 @router.post("/{audit_id}/indents/{ind_id}/evidence")
 async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = File(...), principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    import os
+    from pathlib import Path
+
     ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
-    raw = await file.read()
+    if ind.status in ("SUBMITTED", "VERIFIED"):
+        raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
+    _MAX_BYTES = 25 * 1024 * 1024
+    raw = await file.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
     try:
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    target_path = upload_dir / Path(meta["safe_filename"]).name
+    target_path.write_bytes(raw)
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email
     ind.uploaded_at_utc = utc_now()
     ind.status = "SUBMITTED"
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="IND",
+        action_type="UPLOAD",
+        record_id=ind.display_id,
+        new_value_json={"safe_filename": meta["safe_filename"], "sha256": meta["sha256"]},
+    )
     await session.commit()
     return {"ok": True, "evidence_sha256": meta["sha256"], "safe_filename": meta["safe_filename"]}
 
@@ -338,28 +387,65 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
             issued_by_email=principal.email,
         )
     )
+    link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
+    await send_smtp_email(
+        recipient=ind.spoc_email,
+        subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
+        body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="IND",
+        action_type="DISPATCH",
+        record_id=ind.display_id,
+        new_value_json={"spoc_email": ind.spoc_email, "emailed": True},
+    )
     await session.commit()
-    return {"ok": True, "magic_path": f"/magic/{raw_token}"}
+    return {"ok": True, "emailed": True, "spoc_email": ind.spoc_email, "indent_display_id": ind.display_id}
 
 
 @router.post("/{audit_id}/checklists", status_code=201)
 async def create_checklist(audit_id: int, payload: ChecklistCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    test_type = payload.test_type.strip().upper()
+    if test_type not in {"TOD", "TOE", "SUBSTANTIVE"}:
+        raise HTTPException(status_code=422, detail="test_type must be one of TOD, TOE, or SUBSTANTIVE.")
+    if payload.scope_risk_id is not None:
+        sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == payload.scope_risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
+        if not sr:
+            raise HTTPException(status_code=422, detail="scope_risk_id does not belong to this audit.")
+    if payload.indent_id is not None:
+        ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == payload.indent_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
+        if not ind:
+            raise HTTPException(status_code=422, detail="indent_id does not belong to this audit.")
     did = await generate_display_id(session, "CHK", year=utc_now().year)
-    chk = AuditChecklist(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, indent_id=payload.indent_id, display_id=did, step_title=payload.step_title.strip(), test_type=payload.test_type.upper())
+    chk = AuditChecklist(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, indent_id=payload.indent_id, display_id=did, step_title=payload.step_title.strip(), test_type=test_type)
     session.add(chk)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="CREATE", record_id=did, new_value_json={"test_type": test_type})
     await session.commit()
     return {"id": chk.id, "display_id": did}
 
 
 @router.patch("/{audit_id}/checklists/{chk_id}")
 async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    res = payload.result.strip().upper()
+    if res not in {"PASS", "FAIL", "NA", "PENDING"}:
+        raise HTTPException(status_code=422, detail="result must be one of PASS, FAIL, NA, or PENDING.")
+    if payload.population_size < 0 or payload.sample_size < 0 or payload.exceptions_count < 0:
+        raise HTTPException(status_code=422, detail="Population, sample, and exception counts cannot be negative.")
+    if payload.population_size > 0 and payload.sample_size > payload.population_size:
+        raise HTTPException(status_code=422, detail="sample_size cannot exceed population_size.")
+    if payload.exceptions_count > payload.sample_size:
+        raise HTTPException(status_code=422, detail="exceptions_count cannot exceed sample_size.")
     chk = (await session.execute(select(AuditChecklist).where(AuditChecklist.id == chk_id, AuditChecklist.audit_id == audit_id))).scalar_one_or_none()
     if not chk:
         raise HTTPException(status_code=404, detail="Checklist not found.")
     chk.population_size = payload.population_size
     chk.sample_size = payload.sample_size
     chk.exceptions_count = payload.exceptions_count
-    chk.result = payload.result.upper()
+    chk.result = res
     chk.notes = payload.notes
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="UPDATE", record_id=chk.display_id, new_value_json={"result": res, "exceptions_count": payload.exceptions_count})
     await session.commit()
     return {"ok": True, "result": chk.result}

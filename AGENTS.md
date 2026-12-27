@@ -1,4 +1,4 @@
-# Sentinel RBIA — Agent Instructions (GSD + Ralph Loop + CodeRabbit)
+# PRAMAAN — Agent Instructions (GSD + Ralph Loop + CodeRabbit)
 
 ## Stack
 - **Backend:** `/backend` — Python 3.12, FastAPI, SQLAlchemy 2.0 (async), Alembic, PostgreSQL 16 (`sfb_rbia_backend`, `sfb_rbia_postgres`).
@@ -16,13 +16,19 @@
 # 1. Backend production invariants (run from repo root)
 python3 -m unittest backend/tests/test_production_invariants.py -v
 
-# 2. Backend security tests (run inside Docker container)
-docker compose exec -T backend python -m unittest tests/test_security_hardening.py -v
+# 2. Backend security & live API integration tests (run inside Docker container)
+docker compose exec -T backend python -m pytest -v tests/test_live_api_integration.py tests/test_security_hardening.py
 
-# 3. Frontend strict TypeScript & production build
+# 3. Lint, dependency audit, compose & migration check
+ruff check backend/app
+pip-audit -r backend/requirements.txt
+docker compose config -q
+docker compose exec -T backend alembic upgrade head
+
+# 4. Frontend strict TypeScript & production build
 cd frontend && npx tsc --noEmit && npm run build
 
-# 4. CodeRabbit local review (when signed in)
+# 5. CodeRabbit local review (when signed in)
 coderabbit review --uncommitted --config .coderabbit.yaml
 ```
 
@@ -32,4 +38,5 @@ coderabbit review --uncommitted --config .coderabbit.yaml
 - Strictly `H / M / L` ratings (no `"Critical"` tier).
 - Zero hardcoded demo data, zero Google Fonts / external CDNs.
 - Every file upload must pass `app.core.upload_guard.validate_upload`.
+- Read bank policy thresholds/cutoffs/rating rules dynamically from `bank_policy_config` (never hardcode policy numbers).
 - All timestamps stored in UTC (`TIMESTAMPTZ`) and rendered in IST (`Asia/Kolkata`).

@@ -1,4 +1,5 @@
-# CodeRabbit configuration for Sentinel RBIA (SFB RBI 2026 Compliant)
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit configuration for PRAMAAN (SFB RBI 2026 Compliant)
 language: en-US
 early_access: false
 reviews:
@@ -12,10 +13,15 @@ reviews:
     drafts: false
   path_filters:
     - "!**/*.lock"
+    - "!**/package-lock.json"
     - "!**/node_modules/**"
     - "!**/.next/**"
     - "!**/dist/**"
     - "!chat.md"
+    - "!Context/**"
+    - "!.agents/**"
+    - "!.agent/**"
+    - "!scripts/ralph/**"
   path_instructions:
     - path: "backend/app/**/*.py"
       instructions: |
@@ -25,14 +31,24 @@ reviews:
         3. Strictly 3-level ratings: H, M, L (NO 'Critical' tier).
         4. Every file upload endpoint must validate via app.core.upload_guard.validate_upload (magic-byte MIME, 25 MB cap, UUID name, server-side SHA-256).
         5. Enforce is_audit_function Chinese Wall and strict target_record_id scoping on Magic Link endpoints.
-        6. Zero hard deletes on business records; write every mutation, export, and auth event to immutable audit_logs.
-        7. Never leak stack traces, SQL, or unmasked PII in HTTP 500 responses or logs; preserve X-Request-ID.
+        6. Enforce Maker-Checker separation (approver_email != created_by_email, raising 403 MAKER_CHECKER_VIOLATION).
+        7. Zero hard deletes on business records; write every mutation, export, and auth event to immutable audit_logs.
+        8. Never leak stack traces, SQL, or unmasked PII in HTTP 500 responses or logs; preserve X-Request-ID.
+    - path: "backend/alembic/versions/*.py"
+      instructions: |
+        Verify ZERO password/password_hash columns, NUMERIC (not FLOAT) for scoring/weights, WORM triggers and REVOKE UPDATE/DELETE/TRUNCATE on audit_logs, and clean upgrade/downgrade paths.
+    - path: "desktop/**"
+      instructions: |
+        Verify Electron enforces contextIsolation: true, nodeIntegration: false, sandbox: true, and zero hardcoded credentials.
+    - path: "ops/*.sh"
+      instructions: |
+        Verify backup/restore/archival scripts use strict shell error handling (set -euo pipefail), checksum verification, and zero hardcoded secrets.
     - path: "frontend/src/**/*.{ts,tsx}"
       instructions: |
         Enforce banking UI & air-gapped standards:
         1. Zero external CDNs or next/font/google imports (air-gapped deployment).
         2. Zero hardcoded mock/demo arrays or placeholder KPI metrics.
-        3. Use credentials: 'include' via apiFetch for all authenticated requests.
+        3. Use credentials: 'include' on BOTH apiFetch and direct fetch() calls (including multipart FormData uploads).
         4. Strictly H / M / L severity badges (never 'Critical').
         5. Keep 'use client' directives accurate and preserve strict TypeScript typing.
     - path: "docker-compose.yml"

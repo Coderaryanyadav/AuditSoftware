@@ -57,7 +57,9 @@ export default function AuditsWorkspacePage() {
     Promise.all([apiFetch<AuditRow[]>("/api/v1/audits"), apiFetch<EntityRow[]>("/api/v1/entities")])
       .then(([a, e]) => {
         setAudits(a); setEntities(e);
-        if (a.length > 0) setSelectedId(a[0].id);
+        const requestedId = Number(new URLSearchParams(window.location.search).get("auditId") || 0);
+        const picked = a.find((x) => x.id === requestedId)?.id ?? (a.length > 0 ? a[0].id : null);
+        if (picked) setSelectedId(picked);
         if (e.length > 0) setLaunchEntityId(e[0].id);
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load audits."));
@@ -74,60 +76,94 @@ export default function AuditsWorkspacePage() {
   async function addReviewNote(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId || !noteText.trim()) return;
-    await apiFetch(`/api/v1/audits/${selectedId}/review-notes`, {
-      method: "POST",
-      body: JSON.stringify({ target_module: "AUD", target_id: ws?.audit.display_id ?? String(selectedId), note_text: noteText.trim() }),
-    });
-    setNoteText("");
-    setNotes(await apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`));
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/audits/${selectedId}/review-notes`, {
+        method: "POST",
+        body: JSON.stringify({ target_module: "AUD", target_id: ws?.audit.display_id ?? String(selectedId), note_text: noteText.trim() }),
+      });
+      setNoteText("");
+      setNotes(await apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to post review note.");
+    }
   }
 
   async function resolveNote(noteId: number) {
     if (!selectedId) return;
-    await apiFetch(`/api/v1/review-notes/${noteId}/resolve`, { method: "PATCH" });
-    setNotes(await apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`));
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/review-notes/${noteId}/resolve`, { method: "PATCH" });
+      setNotes(await apiFetch<ReviewNote[]>(`/api/v1/audits/${selectedId}/review-notes`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to resolve review note.");
+    }
   }
 
   async function addTimesheet(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId || !tsDate) return;
-    await apiFetch(`/api/v1/audits/${selectedId}/timesheets`, {
-      method: "POST",
-      body: JSON.stringify({ work_date: tsDate, man_days: tsDays }),
-    });
-    setTsDate("");
-    setTimesheets(await apiFetch<TimesheetRow[]>(`/api/v1/audits/${selectedId}/timesheets`));
-    setMsg("Timesheet entry logged.");
+    setError(null); setMsg(null);
+    try {
+      await apiFetch(`/api/v1/audits/${selectedId}/timesheets`, {
+        method: "POST",
+        body: JSON.stringify({ work_date: tsDate, man_days: tsDays }),
+      });
+      setTsDate("");
+      setTimesheets(await apiFetch<TimesheetRow[]>(`/api/v1/audits/${selectedId}/timesheets`));
+      setMsg("Timesheet entry logged.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to log timesheet entry.");
+    }
   }
 
   async function launchAudit(e: React.FormEvent) {
     e.preventDefault();
-    const res = await apiFetch<{ id: number; display_id: string }>("/api/v1/audits", {
-      method: "POST",
-      body: JSON.stringify({ entity_id: launchEntityId, audit_title: launchTitle, audit_spoc_email: launchSpoc }),
-    });
-    setShowLaunch(false);
-    setMsg(`Launched ${res.display_id}`);
-    const list = await apiFetch<AuditRow[]>("/api/v1/audits");
-    setAudits(list);
-    setSelectedId(res.id);
+    setError(null); setMsg(null);
+    try {
+      const res = await apiFetch<{ id: number; display_id: string }>("/api/v1/audits", {
+        method: "POST",
+        body: JSON.stringify({ entity_id: launchEntityId, audit_title: launchTitle, audit_spoc_email: launchSpoc }),
+      });
+      setShowLaunch(false);
+      setLaunchTitle("");
+      setLaunchSpoc("");
+      setMsg(`Launched ${res.display_id}`);
+      const list = await apiFetch<AuditRow[]>("/api/v1/audits");
+      setAudits(list);
+      setSelectedId(res.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to launch audit.");
+    }
   }
 
   async function addInlineRisk(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId) return;
-    await apiFetch(`/api/v1/audits/${selectedId}/scope-risks`, {
-      method: "POST",
-      body: JSON.stringify({ risk_title: riskTitle, promote_to_master: true, p1_fin: p1, p2_reg: p2, p3_ops: p3, p4_rep: p4, p5_cust: p5, frequency: freq }),
-    });
-    setRiskTitle("");
-    setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+    setError(null); setMsg(null);
+    try {
+      await apiFetch(`/api/v1/audits/${selectedId}/scope-risks`, {
+        method: "POST",
+        body: JSON.stringify({ risk_title: riskTitle, promote_to_master: true, p1_fin: p1, p2_reg: p2, p3_ops: p3, p4_rep: p4, p5_cust: p5, frequency: freq }),
+      });
+      setRiskTitle("");
+      setMsg("Scoped risk added to audit workspace.");
+      setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add scoped risk.");
+    }
   }
 
   async function signOff(riskId: number) {
     if (!selectedId) return;
-    await apiFetch(`/api/v1/audits/${selectedId}/scope-risks/${riskId}/sign-off`, { method: "POST" });
-    setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+    setError(null); setMsg(null);
+    try {
+      await apiFetch(`/api/v1/audits/${selectedId}/scope-risks/${riskId}/sign-off`, { method: "POST" });
+      setMsg("Manager sign-off recorded.");
+      setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to sign off scoped risk.");
+    }
   }
 
   async function addIndent(e: React.FormEvent) {
@@ -205,12 +241,13 @@ export default function AuditsWorkspacePage() {
       )}
 
       {showLaunch && (
-        <form onSubmit={launchAudit} className="mb-4 grid gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-4">
+        <form onSubmit={launchAudit} className="mb-4 grid gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-5">
           <select value={launchEntityId} onChange={(e) => setLaunchEntityId(Number(e.target.value))} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
             {entities.map((e) => <option key={e.id} value={e.id}>{e.display_id} — {e.entity_name}</option>)}
           </select>
           <input required value={launchTitle} onChange={(e) => setLaunchTitle(e.target.value)} placeholder="Audit Title" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
           <input required type="email" value={launchSpoc} onChange={(e) => setLaunchSpoc(e.target.value)} placeholder="Audit SPOC Email" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
+          <button type="button" onClick={() => setShowLaunch(false)} className="h-9 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
           <button type="submit" className="h-9 rounded-lg bg-[#0F1E33] text-xs font-semibold text-white">Create AUD</button>
         </form>
       )}

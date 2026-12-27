@@ -34,6 +34,10 @@ def validate_residual_risk_change(
 def validate_observation_closure(child_actions: Iterable[dict]) -> None:
     """100% Roll-Up Lock: Parent OBS cannot close until every child ACT is VERIFIED_CLOSED with workpaper."""
     actions = list(child_actions)
+    if not actions:
+        raise ValueError(
+            "Parent OBS cannot move to VERIFIED_CLOSED without at least one child ACT record closed with closure_workpaper_url."
+        )
     for act in actions:
         status = str(act.get("status", ""))
         wp = act.get("closure_workpaper_url")
@@ -61,12 +65,17 @@ def compute_100_point_audit_rating(
     chk_failure_rate_pct: Decimal = Decimal("0.00"),
 ) -> dict:
     """Pure-Decimal 100.00-point Control Health Score with anti-dilution guardrail caps."""
+    if high_obs_count < 0 or medium_obs_count < 0 or low_obs_count < 0 or repeat_obs_count < 0:
+        raise ValueError("Observation counts cannot be negative.")
+    chk_fail = Decimal(str(chk_failure_rate_pct))
+    if chk_fail < Decimal("0.00") or chk_fail > Decimal("100.00"):
+        raise ValueError("chk_failure_rate_pct must be between 0.00 and 100.00.")
     score = Decimal("100.00")
     score -= Decimal(high_obs_count) * Decimal("15.00")
     score -= Decimal(medium_obs_count) * Decimal("5.00")
     score -= Decimal(low_obs_count) * Decimal("1.00")
     score -= Decimal(repeat_obs_count) * Decimal("5.00")
-    score -= Decimal(str(chk_failure_rate_pct)) * Decimal("0.50")
+    score -= chk_fail * Decimal("0.50")
 
     score = max(score, Decimal("0.00"))
     score = score.quantize(TWO_DP, rounding=ROUND_HALF_UP)
@@ -78,9 +87,11 @@ def compute_100_point_audit_rating(
     else:
         rating = "H"  # High Risk / Unsatisfactory
 
-    # Anti-dilution guardrail: >=1 High OBS prevents rating from being L (Low Risk)
-    if high_obs_count >= 1 and rating == "L":
-        rating = "M"
+    # Anti-dilution guardrail: >=1 High OBS caps score at 69.99 and prevents rating from being L (Low Risk)
+    if high_obs_count >= 1:
+        score = min(score, Decimal("69.99"))
+        if rating == "L":
+            rating = "M"
     if high_obs_count >= 2:
         rating = "H"
 

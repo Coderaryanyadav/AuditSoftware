@@ -10,6 +10,7 @@ import httpx
 from fastapi import HTTPException, status
 
 from app.core.config import get_settings
+from app.core.upload_guard import is_safe_llm_url
 
 settings = get_settings()
 
@@ -20,6 +21,11 @@ async def invoke_llm_json(system_prompt: str, user_prompt: str) -> dict:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI Service Unavailable: LLM_BASE_URL is not configured in environment.",
+        )
+    if not is_safe_llm_url(base_url):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Blocked unsafe LLM_BASE_URL (SSRF guardrail).",
         )
 
     headers = {"Content-Type": "application/json"}
@@ -36,10 +42,11 @@ async def invoke_llm_json(system_prompt: str, user_prompt: str) -> dict:
         ],
     }
 
+    endpoint = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
     try:
         async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
             resp = await client.post(
-                f"{base_url}/v1/chat/completions",
+                endpoint,
                 headers=headers,
                 json=payload,
             )
@@ -49,6 +56,11 @@ async def invoke_llm_json(system_prompt: str, user_prompt: str) -> dict:
             return json.loads(content)
     except HTTPException:
         raise
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"AI Service returned malformed JSON response ({type(exc).__name__}).",
+        ) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

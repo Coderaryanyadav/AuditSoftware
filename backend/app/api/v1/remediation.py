@@ -186,12 +186,32 @@ async def upload_raising_workpaper(
     obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
-    raw = await file.read()
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot overwrite raising workpaper on a VERIFIED_CLOSED observation.")
+    _MAX_BYTES = 25 * 1024 * 1024
+    raw = await file.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
     try:
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    import os
+    from pathlib import Path
+
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
     obs.raising_workpaper_url = f"upload://{meta['safe_filename']}"
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="OBS",
+        action_type="UPLOAD",
+        record_id=obs.display_id,
+        new_value_json={"safe_filename": meta["safe_filename"], "sha256": meta["sha256"]},
+    )
     await session.commit()
     return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
 
@@ -212,8 +232,8 @@ async def decide_observation_ownership(
     obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
-    if not principal.is_audit_function and principal.scoped_target_record_id != obs.display_id:
-        raise HTTPException(status_code=403, detail="Forbidden: scoped session cannot modify this observation.")
+    if principal.session_tier != "AUDITEE_SCOPED" or principal.scoped_target_record_id != obs.display_id:
+        raise HTTPException(status_code=403, detail="Forbidden: only the scoped Auditee may accept or deny observation ownership.")
     dec = payload.decision.strip().upper()
     if dec not in ("ACCEPTED", "DENIED"):
         raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")

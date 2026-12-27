@@ -58,7 +58,19 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
         raise HTTPException(status_code=403, detail="Email domain is not whitelisted.")
 
     otp = generate_otp_code()
-    expires_at = utc_now() + timedelta(minutes=settings.otp_ttl_minutes)
+    now = utc_now()
+    expires_at = now + timedelta(minutes=settings.otp_ttl_minutes)
+    prior_otps = (
+        await session.execute(
+            select(OtpChallenge).where(
+                OtpChallenge.email == email,
+                OtpChallenge.purpose == "PORTAL_LOGIN",
+                OtpChallenge.consumed_at_utc.is_(None),
+            )
+        )
+    ).scalars().all()
+    for p in prior_otps:
+        p.consumed_at_utc = now
     session.add(
         OtpChallenge(
             email=email,
@@ -84,6 +96,21 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=403, detail="User not active.")
+    domain = email.split("@")[-1].lower()
+    dom = (await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == domain))).scalar_one_or_none()
+    if not dom:
+        await write_audit_log(
+            session,
+            actor_email=email,
+            actor_role=user.role,
+            module_name="USR",
+            action_type="ACCESS_BLOCKED",
+            record_id=email,
+            new_value_json={"reason": "domain_revoked", "domain": domain},
+            ip_address=request.client.host if request.client else None,
+        )
+        await session.commit()
+        raise HTTPException(status_code=403, detail="Email domain is no longer whitelisted.")
 
     ch = (
         await session.execute(
@@ -102,6 +129,17 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
         ch.attempts += 1
         if ch.attempts >= ch.max_attempts:
             ch.consumed_at_utc = now
+        await write_audit_log(
+            session,
+            actor_email=email,
+            actor_role=user.role,
+            module_name="USR",
+            action_type="LOGIN_FAIL",
+            record_id=email,
+            new_value_json={"attempts": ch.attempts, "purpose": "PORTAL_LOGIN"},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
         await session.commit()
         raise HTTPException(status_code=401, detail="Invalid OTP.")
 
@@ -121,6 +159,16 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
             last_activity_utc=now,
             expires_at_utc=expires_at,
         )
+    )
+    await write_audit_log(
+        session,
+        actor_email=user.email,
+        actor_role=user.role,
+        module_name="USR",
+        action_type="LOGIN",
+        record_id=user.email,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
     set_session_cookie(response, raw_token, settings.session_timeout_minutes * 60)
@@ -193,7 +241,19 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     if not check_otp_rate_limit(f"magic:{link.auditee_email}:{ip}"):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
     otp = generate_otp_code()
-    expires_at = utc_now() + timedelta(minutes=settings.otp_ttl_minutes)
+    now = utc_now()
+    expires_at = now + timedelta(minutes=settings.otp_ttl_minutes)
+    prior_otps = (
+        await session.execute(
+            select(OtpChallenge).where(
+                OtpChallenge.email == email,
+                OtpChallenge.purpose == "PORTAL_LOGIN",
+                OtpChallenge.consumed_at_utc.is_(None),
+            )
+        )
+    ).scalars().all()
+    for p in prior_otps:
+        p.consumed_at_utc = now
     session.add(
         OtpChallenge(
             email=link.auditee_email,
@@ -214,11 +274,26 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
 
 
 @router.post("/magic/{token}/verify-otp")
-async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, response: Response, session: AsyncSession = Depends(get_db)):
+async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, request: Request, response: Response, session: AsyncSession = Depends(get_db)):
     token_hash = sha256_hex(token)
     link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == token_hash))).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now():
         raise HTTPException(status_code=410, detail="Magic link invalid or expired.")
+    dom_name = link.auditee_email.split("@")[-1].lower()
+    dom = (await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == dom_name))).scalar_one_or_none()
+    if not dom:
+        await write_audit_log(
+            session,
+            actor_email=link.auditee_email,
+            actor_role="AUDITEE_SCOPED",
+            module_name="USR",
+            action_type="ACCESS_BLOCKED",
+            record_id=link.target_record_id,
+            new_value_json={"reason": "domain_revoked", "domain": dom_name},
+            ip_address=request.client.host if request.client else None,
+        )
+        await session.commit()
+        raise HTTPException(status_code=403, detail="Auditee domain is no longer whitelisted.")
     ch = (
         await session.execute(
             select(OtpChallenge)
@@ -234,6 +309,16 @@ async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, response: Resp
         ch.attempts += 1
         if ch.attempts >= ch.max_attempts:
             ch.consumed_at_utc = now
+        await write_audit_log(
+            session,
+            actor_email=link.auditee_email,
+            actor_role="AUDITEE_SCOPED",
+            module_name="USR",
+            action_type="LOGIN_FAIL",
+            record_id=link.target_record_id,
+            new_value_json={"attempts": ch.attempts, "purpose": "MAGIC_LINK"},
+            ip_address=request.client.host if request.client else None,
+        )
         await session.commit()
         raise HTTPException(status_code=401, detail="Invalid OTP.")
     ch.consumed_at_utc = now
@@ -251,6 +336,16 @@ async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, response: Resp
             last_activity_utc=now,
             expires_at_utc=expires_at,
         )
+    )
+    await write_audit_log(
+        session,
+        actor_email=link.auditee_email,
+        actor_role="AUDITEE_SCOPED",
+        module_name="USR",
+        action_type="LOGIN",
+        record_id=link.target_record_id,
+        new_value_json={"purpose": "MAGIC_LINK"},
+        ip_address=request.client.host if request.client else None,
     )
     await session.commit()
     set_session_cookie(response, raw_sess, settings.magic_session_ttl_minutes * 60)
@@ -277,14 +372,25 @@ async def magic_upload_evidence(
         raise HTTPException(status_code=403, detail="Invalid or unauthorized IND magic link.")
     if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target IND.")
-    raw = await file.read()
+    _MAX_BYTES = 25 * 1024 * 1024
+    raw = await file.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
     try:
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    import os
+    from pathlib import Path
+
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
     ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id))).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
+    if ind.status in ("SUBMITTED", "VERIFIED"):
+        raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email
@@ -318,8 +424,8 @@ async def magic_decide_ownership(
     link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)))).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now() or link.target_module != "OBS":
         raise HTTPException(status_code=403, detail="Invalid or unauthorized OBS magic link.")
-    if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
-        raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target OBS.")
+    if principal.session_tier != "AUDITEE_SCOPED" or principal.scoped_target_record_id != link.target_record_id:
+        raise HTTPException(status_code=403, detail="Forbidden: only the scoped Auditee may accept or deny observation ownership.")
     dec = payload.decision.strip().upper()
     if dec not in ("ACCEPTED", "DENIED"):
         raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
@@ -328,6 +434,10 @@ async def magic_decide_ownership(
     obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id))).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Observation is already VERIFIED_CLOSED.")
+    if obs.ownership_status in ("ACCEPTED", "DENIED"):
+        raise HTTPException(status_code=409, detail=f"Ownership already decided as {obs.ownership_status}.")
     obs.ownership_status = dec
     await write_audit_log(
         session,
@@ -362,7 +472,10 @@ async def magic_refine_map(
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target ACT.")
     if not settings.llm_base_url:
         raise HTTPException(status_code=503, detail="AI service is not configured (LLM_BASE_URL missing).")
-    from app.core.llm_client import refine_map_with_llm
+    from app.core.llm_client import invoke_llm_json
 
-    refined = await refine_map_with_llm(payload.draft_comment)
+    refined = await invoke_llm_json(
+        system_prompt="Polish the auditee action plan into a SMART plan in JSON with key smart_map. Do not invent facts.",
+        user_prompt=f"Draft MAP: {payload.draft_comment}",
+    )
     return {"ok": True, "refined_map": refined}

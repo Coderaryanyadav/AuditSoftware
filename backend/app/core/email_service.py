@@ -33,7 +33,8 @@ async def send_smtp_email(recipient: str, subject: str, body_text: str) -> None:
             port=settings.smtp_port,
             username=settings.smtp_user or None,
             password=settings.smtp_pass or None,
-            start_tls=(settings.smtp_port == 587),
+            use_tls=settings.smtp_use_tls,
+            start_tls=settings.smtp_starttls and not settings.smtp_use_tls,
             timeout=15,
         )
     except Exception as exc:
