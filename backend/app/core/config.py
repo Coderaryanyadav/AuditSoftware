@@ -44,15 +44,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_production_secrets(self) -> "Settings":
-        if self.app_env.lower() == "production":
+        env = self.app_env.strip().lower()
+        if env not in ("development", "dev", "local", "test"):
             key = (self.secret_key or "").strip()
             low = key.lower()
             if len(key) < 32 or any(low.startswith(p) for p in _PLACEHOLDER_SECRET_PREFIXES):
                 raise ValueError(
-                    "SECRET_KEY must be a non-placeholder value of at least 32 characters in production."
+                    "SECRET_KEY must be a non-placeholder value of at least 32 characters in non-local environments."
                 )
+            if "change_me" in (self.database_url or "").lower():
+                raise ValueError("DATABASE_URL must not use the default 'change_me' placeholder password.")
             if not self.cookie_secure:
-                raise ValueError("COOKIE_SECURE must be true when APP_ENV=production.")
+                raise ValueError("COOKIE_SECURE must be true in non-local environments.")
         return self
 
 

@@ -53,7 +53,13 @@ async def invoke_llm_json(system_prompt: str, user_prompt: str) -> dict:
             resp.raise_for_status()
             data = resp.json()
             content = data["choices"][0]["message"]["content"]
-            return json.loads(content)
+            parsed = json.loads(content)
+            if not isinstance(parsed, dict):
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="AI Service returned non-object JSON payload.",
+                )
+            return parsed
     except HTTPException:
         raise
     except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:

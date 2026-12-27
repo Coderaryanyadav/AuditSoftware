@@ -158,9 +158,11 @@ async def respond_kickoff_nomination(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    row = (await session.execute(select(KickoffNomination).where(KickoffNomination.id == knf_db_id))).scalar_one_or_none()
+    row = (await session.execute(select(KickoffNomination).where(KickoffNomination.id == knf_db_id).with_for_update())).scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="Kickoff nomination not found.")
+    if row.status != "PENDING_NOMINATION":
+        raise HTTPException(status_code=409, detail=f"Cannot respond when kickoff status is {row.status}.")
     row.primary_spoc_email = str(payload.primary_spoc_email).lower()
     row.co_spoc_email = str(payload.co_spoc_email).lower() if payload.co_spoc_email else None
     row.risk_owner_email = str(payload.risk_owner_email).lower() if payload.risk_owner_email else None
@@ -190,9 +192,11 @@ async def flag_wrong_tag(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    row = (await session.execute(select(KickoffNomination).where(KickoffNomination.id == knf_db_id))).scalar_one_or_none()
+    row = (await session.execute(select(KickoffNomination).where(KickoffNomination.id == knf_db_id).with_for_update())).scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="Kickoff nomination not found.")
+    if row.status not in ("PENDING_NOMINATION", "NOMINATED"):
+        raise HTTPException(status_code=409, detail=f"Cannot flag wrong-tag when kickoff status is {row.status}.")
     row.status = "WRONG_TAG_PENDING_REVERT"
     row.wrong_tag_flagged_at_utc = utc_now()
     row.wrong_tag_reason = payload.reason.strip()
@@ -278,9 +282,13 @@ async def verify_blocker_shift(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    row = (await session.execute(select(BlockerShift).where(BlockerShift.id == blk_db_id))).scalar_one_or_none()
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may verify blocker shifts.")
+    row = (await session.execute(select(BlockerShift).where(BlockerShift.id == blk_db_id).with_for_update())).scalar_one_or_none()
     if not row:
         raise HTTPException(status_code=404, detail="Blocker shift not found.")
+    if row.status != "PENDING_VERIFICATION":
+        raise HTTPException(status_code=409, detail=f"Blocker shift is already {row.status}.")
     if row.raised_by_email.lower() == principal.email.lower():
         raise HTTPException(status_code=409, detail="Maker-Checker violation: blocker creator cannot self-verify.")
     row.status = "VERIFIED_SHIFTED"
@@ -312,6 +320,8 @@ async def compute_kra_scorecard(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may compute HR KRA scorecards.")
     for val in (
         payload.tat_delay_deduction,
         payload.design_gap_deduction,
@@ -421,6 +431,8 @@ async def run_zero_stall_sweep(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may trigger the Zero-Stall sweep.")
     now = utc_now()
     knf_fallbacks = 0
     wrong_tag_reverts = 0
@@ -430,10 +442,12 @@ async def run_zero_stall_sweep(
     # (a) Hour-73 KNF deemed auto-fallback to Dept Head
     overdue_knfs = (
         await session.execute(
-            select(KickoffNomination).where(
+            select(KickoffNomination)
+            .where(
                 KickoffNomination.status == "PENDING_NOMINATION",
                 KickoffNomination.sla_due_utc < now,
             )
+            .with_for_update(skip_locked=True)
         )
     ).scalars().all()
     for knf in overdue_knfs:
@@ -457,10 +471,12 @@ async def run_zero_stall_sweep(
     revert_cutoff = now - timedelta(hours=48)
     wrong_tags = (
         await session.execute(
-            select(KickoffNomination).where(
+            select(KickoffNomination)
+            .where(
                 KickoffNomination.status == "WRONG_TAG_PENDING_REVERT",
                 KickoffNomination.wrong_tag_flagged_at_utc < revert_cutoff,
             )
+            .with_for_update(skip_locked=True)
         )
     ).scalars().all()
     for knf in wrong_tags:
@@ -484,10 +500,12 @@ async def run_zero_stall_sweep(
     day5_cutoff = now - timedelta(days=5)
     pending_obs = (
         await session.execute(
-            select(Observation).where(
+            select(Observation)
+            .where(
                 Observation.ownership_status == "PENDING",
                 Observation.issued_at_utc < day5_cutoff,
             )
+            .with_for_update(skip_locked=True)
         )
     ).scalars().all()
     today = ist_today()
@@ -500,6 +518,7 @@ async def run_zero_stall_sweep(
         if not existing_act:
             act_id = await generate_display_id(session, "ACT")
             sla_days = 30 if obs.severity == "H" else 60 if obs.severity == "M" else 90
+            target_date = today + timedelta(days=sla_days)
             session.add(
                 ActionPlan(
                     display_id=act_id,
@@ -507,10 +526,11 @@ async def run_zero_stall_sweep(
                     action_description="Fallback ACT-001 auto-spawned on Day-5 deemed acceptance.",
                     action_owner_email=obs.observation_owner_email or "dept.head@bank.in",
                     department="Department Head (Fallback)",
-                    target_date=today + timedelta(days=sla_days),
+                    target_date=target_date,
                     status="OPEN",
                 )
             )
+            obs.due_date = target_date
             fallback_acts += 1
         await write_audit_log(
             session,

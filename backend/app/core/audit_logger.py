@@ -1,10 +1,21 @@
 from __future__ import annotations
 
+import ipaddress
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ids import generate_display_id
 from app.core.time_utils import utc_now
 from app.models.foundation import AuditLog
+
+
+def _safe_inet(ip_address: str | None) -> str | None:
+    if not ip_address:
+        return None
+    try:
+        return str(ipaddress.ip_address(ip_address.strip()))
+    except ValueError:
+        return None
 
 
 async def write_audit_log(
@@ -36,7 +47,7 @@ async def write_audit_log(
             action_type=action_type,
             old_value_json=old_value_json,
             new_value_json=new_value_json,
-            ip_address=ip_address,
+            ip_address=_safe_inet(ip_address),
             user_agent=user_agent,
         )
     )
