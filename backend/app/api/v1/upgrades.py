@@ -78,12 +78,14 @@ async def request_extension(
 ):
     act = (
         await session.execute(
-            text("SELECT id, display_id, target_date FROM action_plans WHERE id = :id"),
+            text("SELECT id, display_id, target_date, status FROM action_plans WHERE id = :id FOR UPDATE"),
             {"id": act_id},
         )
     ).mappings().first()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
+    if act["status"] == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot request an extension on a VERIFIED_CLOSED action plan.")
     if payload.new_target_date <= act["target_date"]:
         raise HTTPException(status_code=422, detail="new_target_date must be after current target_date.")
     if not payload.justification.strip():
@@ -97,7 +99,7 @@ async def request_extension(
     if existing_pending:
         raise HTTPException(status_code=409, detail="A PENDING extension request already exists for this action plan.")
 
-    did = await generate_display_id(session, "ACT", year=utc_now().year)
+    did = await generate_display_id(session, "EXT", year=utc_now().year)
     res = await session.execute(
         text(
             """
@@ -305,7 +307,7 @@ async def resolve_review_note(
 ):
     cur = (
         await session.execute(
-            text("SELECT id, status FROM workpaper_review_notes WHERE id = :id"),
+            text("SELECT id, status, display_id FROM workpaper_review_notes WHERE id = :id FOR UPDATE"),
             {"id": note_id},
         )
     ).mappings().first()
@@ -316,6 +318,15 @@ async def resolve_review_note(
     await session.execute(
         text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id"),
         {"email": principal.email, "id": note_id},
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="RVN",
+        action_type="APPROVE",
+        record_id=cur["display_id"],
+        new_value_json={"status": "RESOLVED"},
     )
     await session.commit()
     return {"ok": True, "status": "RESOLVED"}

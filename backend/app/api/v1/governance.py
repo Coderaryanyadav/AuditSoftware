@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
+from textwrap import wrap
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -381,12 +381,13 @@ async def export_acb_pack_pdf(
         for k, v in data.items():
             if k == "tab":
                 continue
-            if y < 60:
-                c.showPage()
-                c.setFont("Helvetica", 11)
-                y = 540
-            c.drawString(40, y, f"{k}: {v}"[:120])
-            y -= 20
+            for line in wrap(f"{k}: {v}", 120):
+                if y < 60:
+                    c.showPage()
+                    c.setFont("Helvetica", 11)
+                    y = 540
+                c.drawString(40, y, line)
+                y -= 20
         c.showPage()
     await write_audit_log(
         session,

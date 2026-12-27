@@ -9,6 +9,11 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def ist_today():
+    """Business date in India (the UTC date lags until 05:30 IST)."""
+    return datetime.now(IST).date()
+
+
 def format_ist(dt: datetime | None) -> str | None:
     """Render any UTC/aware datetime in IST (Asia/Kolkata) for display."""
     if dt is None:

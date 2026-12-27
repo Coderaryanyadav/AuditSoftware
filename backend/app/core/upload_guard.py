@@ -1,9 +1,12 @@
 """Secure file upload defense: extension allowlist, magic-byte MIME check, size cap, UUID naming, SHA-256."""
 from __future__ import annotations
 
+import codecs
 import hashlib
 import ipaddress
 import os
+import socket
+import struct
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -21,6 +24,27 @@ MAGIC_PREFIXES: dict[str, tuple[bytes, ...]] = {
     ".jpg": (b"\xff\xd8\xff",),
     ".jpeg": (b"\xff\xd8\xff",),
 }
+
+
+def _clamd_scan(host: str, port: int, data: bytes) -> None:
+    """Stream bytes to clamd (INSTREAM). Anything other than a clean reply rejects the file."""
+    try:
+        with socket.create_connection((host, port), timeout=30) as sock:
+            sock.sendall(b"zINSTREAM\0")
+            for i in range(0, len(data), 65536):
+                chunk = data[i : i + 65536]
+                sock.sendall(struct.pack("!I", len(chunk)) + chunk)
+            sock.sendall(struct.pack("!I", 0))
+            reply = b""
+            while not reply.endswith(b"\0"):
+                part = sock.recv(4096)
+                if not part:
+                    break
+                reply += part
+    except OSError as exc:
+        raise ValueError("Antivirus scan unavailable (failing closed).") from exc
+    if not reply.rstrip(b"\0\n").endswith(b"OK"):
+        raise ValueError("File rejected by antivirus scan.")
 
 
 def validate_upload(filename: str, data: bytes) -> dict[str, str]:
@@ -46,12 +70,21 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
     if ext in MAGIC_PREFIXES and not any(data.startswith(sig) for sig in MAGIC_PREFIXES[ext]):
         raise ValueError(f"File content magic bytes do not match declared extension '{ext}'.")
 
+    # OOXML / ZIP central-directory verification for .docx and .xlsx
+    if ext in (".docx", ".xlsx"):
+        import io
+        import zipfile
+
+        if not zipfile.is_zipfile(io.BytesIO(data)):
+            raise ValueError(f"File content is not a valid OOXML/ZIP archive for '{ext}'.")
+
     # Text/binary guard for CSV uploads (block renamed executables)
     if ext == ".csv":
         if b"\x00" in data[:4096]:
             raise ValueError("CSV upload appears to contain binary data.")
         try:
-            data[:8192].decode("utf-8")
+            # A multi-byte character may straddle the 8 KB cut; only a complete file is "final".
+            codecs.getincrementaldecoder("utf-8")().decode(data[:8192], final=len(data) <= 8192)
         except UnicodeDecodeError as exc:
             raise ValueError("CSV upload must be valid UTF-8 text.") from exc
 
@@ -60,6 +93,7 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
         clamd_host = os.getenv("CLAMD_HOST", "").strip()
         if not clamd_host:
             raise ValueError("AV_SCAN_ENABLED=true but CLAMD_HOST is not configured (failing closed).")
+        _clamd_scan(clamd_host, int(os.getenv("CLAMD_PORT", "3310")), data)
 
     safe_name = f"{uuid.uuid4().hex}{ext}"
     digest = hashlib.sha256(data).hexdigest()
@@ -72,26 +106,47 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
 
 
 def is_safe_llm_url(url: str) -> bool:
-    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local IPs."""
+    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local / reserved IPs (including DNS)."""
+    import socket
+
     if not url:
         return False
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
     host = parsed.hostname.strip().lower()
-    if host in ("metadata.google.internal", "100.100.100.200", "169.254.170.2") or host.endswith(".internal"):
+    blocked_ips = {"169.254.169.254", "169.254.170.2", "100.100.100.200"}
+    if host in ("metadata.google.internal", *blocked_ips) or host.endswith(".internal"):
         return False
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+
+    def _is_ip_allowed(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        if str(ip_obj) in blocked_ips:
             return False
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:
+            return False
+        return True
+
+    try:
+        return _is_ip_allowed(ipaddress.ip_address(host))
     except ValueError:
         # Handle decimal/hex obfuscated IPv4 literals like 0xa9fea9fe or 2852039166
         try:
             ip_int = int(host, 0)
-            ip = ipaddress.ip_address(ip_int)
-            if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-                return False
+            return _is_ip_allowed(ipaddress.ip_address(ip_int))
         except ValueError:
             pass
+
+    # Resolve DNS to guard against metadata / link-local DNS aliases (best-effort if offline/air-gapped)
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr = info[4][0]
+            try:
+                if not _is_ip_allowed(ipaddress.ip_address(addr)):
+                    return False
+            except ValueError:
+                return False
+    except OSError:
+        # Air-gapped environments may resolve later or fail at request time
+        pass
     return True

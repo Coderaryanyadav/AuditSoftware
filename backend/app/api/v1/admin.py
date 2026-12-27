@@ -110,8 +110,11 @@ async def create_user(
 ):
     if principal.role not in ("HIA_CAE", "Sys_Admin"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may register users.")
-    if principal.role == "Sys_Admin" and payload.role == "HIA_CAE":
-        raise HTTPException(status_code=403, detail="Sys_Admin cannot create HIA_CAE accounts.")
+    if principal.role == "Sys_Admin" and (payload.role in {"HIA_CAE", "Audit_Manager", "Auditor"} or payload.is_audit_function):
+        raise HTTPException(
+            status_code=403,
+            detail="Sys_Admin may only provision non-audit roles (is_audit_function=false).",
+        )
     valid_roles = {"HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly", "Sys_Admin"}
     if payload.role not in valid_roles:
         raise HTTPException(status_code=422, detail=f"Invalid role '{payload.role}'. Must be one of: {', '.join(sorted(valid_roles))}.")
@@ -281,7 +284,6 @@ async def full_bank_export(
     session: AsyncSession = Depends(get_db),
 ):
     """RBI Outsourcing Clean-Exit: HIA_CAE-only full bank data export as ZIP (JSON tables + manifest)."""
-    import io
     import json
     import re
     import zipfile
@@ -306,14 +308,18 @@ async def full_bank_export(
         and ident_re.match(row[0])
     ]
 
-    buf = io.BytesIO()
-    manifest: dict[str, int] = {}
+    import hashlib
+    import tempfile
+
+    buf = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+    manifest: dict[str, dict[str, object]] = {}
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for tbl in table_names:
-            rows = (await session.execute(text(f'SELECT * FROM "{tbl}"'))).mappings().all()
+            rows = (await session.execute(text(f'SELECT * FROM "{tbl}"'))).mappings().all()  # noqa: S608
             data = [dict(r) for r in rows]
-            manifest[tbl] = len(data)
-            zf.writestr(f"tables/{tbl}.json", json.dumps(data, indent=2, default=str))
+            payload_bytes = json.dumps(data, indent=2, default=str).encode("utf-8")
+            manifest[tbl] = {"rows": len(data), "sha256": hashlib.sha256(payload_bytes).hexdigest()}
+            zf.writestr(f"tables/{tbl}.json", payload_bytes)
         zf.writestr("manifest.json", json.dumps({"exported_by": principal.email, "excluded_ephemeral": sorted(excluded_tables), "tables": manifest}, indent=2))
 
     await write_audit_log(
@@ -329,8 +335,16 @@ async def full_bank_export(
     )
     await session.commit()
     buf.seek(0)
+
+    def _iter_zip():
+        try:
+            while chunk := buf.read(65536):
+                yield chunk
+        finally:
+            buf.close()
+
     return StreamingResponse(
-        buf,
+        _iter_zip(),
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="pramaan_full_bank_export.zip"'},
     )
@@ -432,6 +446,7 @@ async def save_policy_config(
     session: AsyncSession = Depends(get_db),
 ):
     from decimal import Decimal, InvalidOperation
+
     from sqlalchemy import text
 
     if principal.role != "HIA_CAE":
@@ -481,6 +496,12 @@ async def save_policy_config(
             status_code=422,
             detail="otp_ttl_minutes, otp_max_attempts, session_timeout_minutes, and magic_link_expiry_days must all be > 0.",
         )
+    if not (payload.acb_resolution_note and payload.acb_resolution_note.strip()):
+        raise HTTPException(
+            status_code=422,
+            detail="A non-empty acb_resolution_note is required when saving policy configuration.",
+        )
+    await session.execute(text("SELECT pg_advisory_xact_lock(724091)"))
     cur_ver = (await session.execute(text("SELECT COALESCE(MAX(version), 0) FROM bank_policy_config"))).scalar_one()
     next_ver = int(cur_ver) + 1
 

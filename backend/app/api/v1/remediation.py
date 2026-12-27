@@ -26,12 +26,14 @@ from app.core.report_builder import (
     build_audit_report_pdf,
     build_executive_summary_pptx,
 )
-from app.core.time_utils import utc_now
+from app.core.time_utils import ist_today, utc_now
 from app.core.upload_guard import validate_upload
 from app.models.modules import AuditChecklist, MasterCause, MasterRisk, ObservationRca
-from app.models.rbia import ActionPlan, Audit, AuditEntity, AuditScopeRisk, Observation
+from app.models.rbia import ActionPlan, AnnualAuditPlan, Audit, AuditEntity, AuditScopeRisk, Observation
 
 router = APIRouter(tags=["remediation"])
+
+WORK_STATUSES = frozenset({"OPEN", "IN_PROGRESS", "IN_REMEDIATION", "PENDING_VERIFICATION", "VERIFIED_CLOSED"})
 
 
 class ObservationCreateIn(BaseModel):
@@ -138,6 +140,15 @@ async def create_observation(payload: ObservationCreateIn, principal: Principal 
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not payload.raising_workpaper_url.strip():
         raise HTTPException(status_code=422, detail="Raising Workpaper URL is mandatory to raise an OBS.")
+    aud = (await session.execute(select(Audit).where(Audit.id == payload.audit_id).with_for_update())).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot raise observations on a FINALIZED audit.")
+    if payload.scope_risk_id is not None:
+        sr = (await session.execute(select(AuditScopeRisk.id).where(AuditScopeRisk.id == payload.scope_risk_id, AuditScopeRisk.audit_id == aud.id))).scalar_one_or_none()
+        if not sr:
+            raise HTTPException(status_code=422, detail="scope_risk_id does not belong to this audit.")
     did = await generate_display_id(session, "OBS", year=utc_now().year)
     obs = Observation(
         display_id=did,
@@ -153,6 +164,7 @@ async def create_observation(payload: ObservationCreateIn, principal: Principal 
         status="OPEN",
     )
     session.add(obs)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="OBS", action_type="CREATE", record_id=did, audit_id_context=aud.display_id, new_value_json={"severity": sev})
     await session.commit()
     return {"id": obs.id, "display_id": did, "severity": sev}
 
@@ -163,6 +175,10 @@ async def update_observation_status(obs_id: int, status_value: str, principal: P
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
     target = status_value.strip().upper()
+    if target not in WORK_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(WORK_STATUSES)}.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Observation is already VERIFIED_CLOSED.")
     if target == "VERIFIED_CLOSED":
         if principal.email.lower() == (obs.observation_owner_email or "").lower():
             raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Observation owner cannot verify-close their own observation.")
@@ -171,6 +187,7 @@ async def update_observation_status(obs_id: int, status_value: str, principal: P
             validate_observation_closure([{"status": a.status, "closure_workpaper_url": a.closure_workpaper_url} for a in acts])
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="OBS", action_type="STATUS_CHANGE", record_id=obs.display_id, old_value_json={"status": obs.status}, new_value_json={"status": target})
     obs.status = target
     await session.commit()
     return {"ok": True, "status": obs.status}
@@ -239,6 +256,8 @@ async def decide_observation_ownership(
         raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
     if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
         raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
+    if obs.ownership_status in ("ACCEPTED", "DENIED"):
+        raise HTTPException(status_code=409, detail=f"Ownership already decided as {obs.ownership_status}.")
     obs.ownership_status = dec
     await write_audit_log(
         session,
@@ -260,6 +279,11 @@ async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Princ
     obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot add action plan to a VERIFIED_CLOSED observation.")
+    aud = (await session.execute(select(Audit).where(Audit.id == obs.audit_id))).scalar_one_or_none()
+    if aud and aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot add action plan on a FINALIZED audit.")
     did = await generate_display_id(session, "ACT", year=utc_now().year)
     act = ActionPlan(
         display_id=did,
@@ -274,6 +298,16 @@ async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Princ
     await session.flush()
     all_acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
     obs.due_date = calculate_parent_due_date([{"status": a.status, "target_date": a.target_date} for a in all_acts])
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="CREATE",
+        record_id=did,
+        audit_id_context=aud.display_id if aud else None,
+        new_value_json={"observation_display_id": obs.display_id, "target_date": payload.target_date.isoformat()},
+    )
     await session.commit()
     return {"id": act.id, "display_id": did, "parent_due_date": obs.due_date.isoformat() if obs.due_date else None}
 
@@ -284,6 +318,10 @@ async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Pr
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
     new_status = payload.status.strip().upper()
+    if new_status not in WORK_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(WORK_STATUSES)}.")
+    if act.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Action plan is already VERIFIED_CLOSED.")
     if new_status == "VERIFIED_CLOSED":
         if principal.email.lower() == (act.action_owner_email or "").lower():
             raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Action owner cannot verify-close their own action plan.")
@@ -348,9 +386,15 @@ async def upload_closure_workpaper(
 
 @router.post("/observations/{obs_id}/rcas", status_code=201)
 async def add_rca(obs_id: int, payload: RcaCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot add RCA to a VERIFIED_CLOSED observation.")
     did = await generate_display_id(session, "RCA", year=utc_now().year)
     rca = ObservationRca(display_id=did, observation_id=obs_id, category=payload.category.upper(), why_summary=payload.why_summary.strip())
     session.add(rca)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="RCA", action_type="CREATE", record_id=did, new_value_json={"observation_display_id": obs.display_id, "category": rca.category})
     await session.commit()
     return {"id": rca.id, "display_id": did}
 
@@ -370,13 +414,24 @@ async def promote_rca_to_cau(rca_id: int, principal: Principal = Depends(require
     return {"ok": True, "cause_display_id": cau_did}
 
 
+async def _rating_policy(session: AsyncSession) -> dict:
+    """Deductions configured by the bank; empty (engine defaults) before the first policy save."""
+    from sqlalchemy import text
+
+    row = (await session.execute(text(
+        "SELECT deduct_high_obs AS high, deduct_med_obs AS medium, deduct_low_obs AS low, deduct_repeat_obs AS repeat, "
+        "deduct_chk_fail_per_pct AS chk, high_obs_anti_dilution_cap AS cap FROM bank_policy_config ORDER BY version DESC LIMIT 1"
+    ))).mappings().first()
+    return {"deductions": dict(row)} if row else {}
+
+
 @router.post("/audits/{audit_id}/finalize")
 async def finalize_audit(audit_id: int, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
     from sqlalchemy import text
 
     if principal.role not in ("Audit_Manager", "HIA_CAE"):
         raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may finalize an audit.")
-    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id).with_for_update())).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
     if aud.status == "FINALIZED":
@@ -398,6 +453,13 @@ async def finalize_audit(audit_id: int, request: Request, principal: Principal =
     chk_rows = (await session.execute(select(AuditChecklist).where(AuditChecklist.audit_id == audit_id))).scalars().all()
     if not chk_rows:
         raise HTTPException(status_code=422, detail="Cannot finalize an audit with zero executed checklists.")
+    pending = [c.display_id for c in chk_rows if c.result == "PENDING"]
+    if pending:
+        raise HTTPException(status_code=422, detail=f"Checklists still PENDING: {', '.join(pending)}")
+    if aud.mandatory_100_pct_testing:
+        partial = [c.display_id for c in chk_rows if c.result != "NA" and (c.population_size == 0 or c.sample_size < c.population_size)]
+        if partial:
+            raise HTTPException(status_code=422, detail=f"100% testing is mandatory. Incomplete: {', '.join(partial)}")
     fail_rate = Decimal("0.00")
     if chk_rows:
         fails = sum(1 for c in chk_rows if c.result == "FAIL")
@@ -409,16 +471,22 @@ async def finalize_audit(audit_id: int, request: Request, principal: Principal =
         low_obs_count=sum(1 for o in obs_rows if o.severity == "L"),
         repeat_obs_count=sum(1 for o in obs_rows if o.is_repeat_finding),
         chk_failure_rate_pct=fail_rate,
+        **await _rating_policy(session),
     )
     aud.control_health_score = rating["control_health_score"]
     aud.report_rating = rating["report_rating"]
     aud.status = "FINALIZED"
     aud.finalized_at_utc = utc_now()
 
+    if aud.plan_id:
+        plan = (await session.execute(select(AnnualAuditPlan).where(AnnualAuditPlan.id == aud.plan_id))).scalar_one_or_none()
+        if plan:
+            plan.status = "COMPLETED"
+
     # Closed-loop feedback to Entity
     ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
     if ent:
-        ent.last_closed_audit_date = utc_now().date()
+        ent.last_closed_audit_date = ist_today()
 
     await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="AUD", action_type="LOCK", record_id=aud.display_id, audit_id_context=aud.display_id, new_value_json={"score": str(aud.control_health_score), "rating": aud.report_rating}, ip_address=request.client.host if request.client else None)
     await session.commit()

@@ -1,18 +1,19 @@
 """Automation endpoints: monthly WORM partition rollover, 36m ceiling alerts, overdue escalations, bulk IND dispatch."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_admin_or_audit_function, require_audit_function
+from app.core.audit_logger import write_audit_log
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.email_service import send_smtp_email
 from app.core.security import generate_opaque_token, sha256_hex
-from app.core.time_utils import utc_now
+from app.core.time_utils import ist_today, utc_now
 from app.models.foundation import MagicLink
 from app.models.modules import AuditIndent
 from app.models.rbia import Audit, AuditEntity, Observation
@@ -58,7 +59,7 @@ async def get_36_month_ceiling_alerts(
     session: AsyncSession = Depends(get_db),
 ):
     """Flag entities approaching or breaching the 36-month RBI Para 51J(3) regulatory ceiling."""
-    today = date.today()
+    today = ist_today()
     entities = (await session.execute(select(AuditEntity))).scalars().all()
     alerts: list[dict] = []
     for e in entities:
@@ -84,7 +85,7 @@ async def get_overdue_escalations(
     session: AsyncSession = Depends(get_db),
 ):
     """Group open OBS by overdue bucket and flag extension_count >= 2 for ACB watchlist."""
-    today = date.today()
+    today = ist_today()
     obs_rows = (await session.execute(select(Observation).where(Observation.status != "VERIFIED_CLOSED"))).scalars().all()
     overdue: list[dict] = []
     ext_abuse: list[dict] = []
@@ -108,12 +109,26 @@ async def bulk_dispatch_indents(
     aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot dispatch upload links on a FINALIZED audit.")
     indents = (
         await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id, AuditIndent.status == "OPEN"))
     ).scalars().all()
     dispatched: list[dict] = []
     expires_at = utc_now() + timedelta(days=7)
+    pending_emails: list[tuple[str, str, str, str]] = []
     for ind in indents:
+        prior_links = (
+            await session.execute(
+                select(MagicLink).where(
+                    MagicLink.target_module == "IND",
+                    MagicLink.target_record_id == ind.display_id,
+                    MagicLink.is_revoked.is_(False),
+                )
+            )
+        ).scalars().all()
+        for pl in prior_links:
+            pl.is_revoked = True
         raw_token = generate_opaque_token()
         session.add(
             MagicLink(
@@ -127,11 +142,23 @@ async def bulk_dispatch_indents(
             )
         )
         link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
-        await send_smtp_email(
-            recipient=ind.spoc_email,
-            subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
-            body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
+        pending_emails.append((ind.display_id, ind.title, ind.spoc_email, link_url))
+        await write_audit_log(
+            session,
+            actor_email=principal.email,
+            actor_role=principal.role,
+            module_name="IND",
+            action_type="DISPATCH",
+            record_id=ind.display_id,
+            audit_id_context=aud.display_id,
+            new_value_json={"spoc_email": ind.spoc_email},
         )
-        dispatched.append({"indent_display_id": ind.display_id, "spoc_email": ind.spoc_email, "emailed": True})
     await session.commit()
+    for did, title, spoc_email, link_url in pending_emails:
+        await send_smtp_email(
+            recipient=spoc_email,
+            subject=f"PRAMAAN — Audit Evidence Request ({did})",
+            body_text=f"Please submit evidence for {did} ({title}) via:\n{link_url}\n",
+        )
+        dispatched.append({"indent_display_id": did, "spoc_email": spoc_email, "emailed": True})
     return {"dispatched_count": len(dispatched), "links": dispatched}

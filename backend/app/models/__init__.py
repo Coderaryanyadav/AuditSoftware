@@ -35,10 +35,14 @@ from app.models.rbia import (
     RbiaMethodology,
     RbiPara22Catalog,
 )
+from app.models.v21 import BlockerShift, KickoffNomination, KraScorecard
 
 __all__ = [
     "ActionPlan",
     "AnnualAuditPlan",
+    "BlockerShift",
+    "KickoffNomination",
+    "KraScorecard",
     "Audit",
     "AuditChecklist",
     "AuditEntity",

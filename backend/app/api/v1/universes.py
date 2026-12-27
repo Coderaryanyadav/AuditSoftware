@@ -206,9 +206,34 @@ async def create_standard_clause(payload: StandardClauseIn, principal: Principal
 
 @router.post("/crosswalk/mappings", status_code=201)
 async def create_mapping(payload: MappingIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    ctr = (await session.execute(select(MasterControl).where(MasterControl.id == payload.control_id))).scalar_one_or_none()
+    if not ctr:
+        raise HTTPException(status_code=404, detail="Master control not found.")
+    clause = (await session.execute(select(StandardClause).where(StandardClause.id == payload.standard_clause_id))).scalar_one_or_none()
+    if not clause:
+        raise HTTPException(status_code=404, detail="Standard clause not found.")
+    dup = (
+        await session.execute(
+            select(ControlStandardMapping.id).where(
+                ControlStandardMapping.control_id == payload.control_id,
+                ControlStandardMapping.standard_clause_id == payload.standard_clause_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=409, detail="This control-to-clause mapping already exists.")
     did = await generate_display_id(session, "CSM", year=utc_now().year)
     row = ControlStandardMapping(display_id=did, control_id=payload.control_id, standard_clause_id=payload.standard_clause_id)
     session.add(row)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="CSM",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"control_display_id": ctr.display_id, "clause_display_id": clause.display_id},
+    )
     await session.commit()
     return {"id": row.id, "display_id": did}
 
@@ -300,7 +325,7 @@ async def commit_staging_item(
 ):
     if principal.role not in ("HIA_CAE", "Audit_Manager"):
         raise HTTPException(status_code=403, detail="Maker-Checker: Only Audit_Manager or HIA_CAE may commit.")
-    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id))).scalar_one_or_none()
+    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id).with_for_update())).scalar_one_or_none()
     if not item:
         raise HTTPException(status_code=404, detail="Staging item not found.")
     if item.status == "APPROVED":

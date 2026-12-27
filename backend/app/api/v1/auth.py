@@ -10,8 +10,10 @@ from app.core.audit_logger import write_audit_log
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.email_service import send_smtp_email
+from app.core.policy import policy_int
 from app.core.security import (
     check_otp_rate_limit,
+    check_otp_rate_limit_db,
     clear_session_cookie,
     constant_time_equal,
     generate_opaque_token,
@@ -45,7 +47,7 @@ class MagicVerifyOtpIn(BaseModel):
 async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSession = Depends(get_db)):
     email = payload.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
-    if not check_otp_rate_limit(f"{email}:{ip}"):
+    if not check_otp_rate_limit(f"{email}:{ip}") or not await check_otp_rate_limit_db(session, email, ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
 
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
@@ -59,7 +61,9 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
 
     otp = generate_otp_code()
     now = utc_now()
-    expires_at = now + timedelta(minutes=settings.otp_ttl_minutes)
+    ttl = await policy_int(session, "otp_ttl_minutes", settings.otp_ttl_minutes)
+    max_attempts = await policy_int(session, "otp_max_attempts", settings.otp_max_attempts)
+    expires_at = now + timedelta(minutes=ttl)
     prior_otps = (
         await session.execute(
             select(OtpChallenge).where(
@@ -77,6 +81,7 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
             purpose="PORTAL_LOGIN",
             otp_hash=hash_otp(email, otp, "PORTAL_LOGIN"),
             expires_at_utc=expires_at,
+            max_attempts=max_attempts,
             request_ip=ip,
         )
     )
@@ -85,7 +90,7 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
     await send_smtp_email(
         recipient=email,
         subject="SFB RBIA — 6-Digit Login OTP",
-        body_text=f"Your verification code is {otp}. Expires in {settings.otp_ttl_minutes} minutes.",
+        body_text=f"Your verification code is {otp}. Expires in {ttl} minutes.",
     )
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
 
@@ -146,7 +151,8 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
 
     ch.consumed_at_utc = now
     raw_token = generate_opaque_token()
-    expires_at = now + timedelta(minutes=settings.session_timeout_minutes)
+    timeout = await policy_int(session, "session_timeout_minutes", settings.session_timeout_minutes)
+    expires_at = now + timedelta(minutes=timeout)
     session.add(
         AuthSession(
             token_hash=sha256_hex(raw_token),
@@ -172,7 +178,7 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    set_session_cookie(response, raw_token, settings.session_timeout_minutes * 60)
+    set_session_cookie(response, raw_token, timeout * 60)
     return {"ok": True, "role": user.role, "email": user.email, "expires_at_utc": expires_at.isoformat()}
 
 
@@ -241,11 +247,13 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     if not link or link.is_revoked or link.expires_at < utc_now():
         raise HTTPException(status_code=410, detail="Magic link invalid or expired.")
     ip = request.client.host if request.client else "unknown"
-    if not check_otp_rate_limit(f"magic:{link.auditee_email}:{ip}"):
+    if not check_otp_rate_limit(f"magic:{link.auditee_email}:{ip}") or not await check_otp_rate_limit_db(session, link.auditee_email, ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
     otp = generate_otp_code()
     now = utc_now()
-    expires_at = now + timedelta(minutes=settings.otp_ttl_minutes)
+    ttl = await policy_int(session, "otp_ttl_minutes", settings.otp_ttl_minutes)
+    max_attempts = await policy_int(session, "otp_max_attempts", settings.otp_max_attempts)
+    expires_at = now + timedelta(minutes=ttl)
     prior_otps = (
         await session.execute(
             select(OtpChallenge).where(
@@ -265,6 +273,7 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
             magic_link_token_hash=token_hash,
             otp_hash=hash_otp(link.auditee_email, otp, "MAGIC_LINK", token_hash),
             expires_at_utc=expires_at,
+            max_attempts=max_attempts,
             request_ip=ip,
         )
     )
@@ -272,7 +281,7 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     await send_smtp_email(
         recipient=link.auditee_email,
         subject=f"SFB RBIA — Verification OTP for {link.target_record_id}",
-        body_text=f"Your verification code for {link.target_record_id} is {otp}. Expires in {settings.otp_ttl_minutes} minutes.",
+        body_text=f"Your verification code for {link.target_record_id} is {otp}. Expires in {ttl} minutes.",
     )
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
 
@@ -381,7 +390,7 @@ async def magic_upload_evidence(
         raise HTTPException(status_code=403, detail="ACB_Board_ReadOnly is restricted to read-only access.")
     if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target IND.")
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id))).scalar_one_or_none()
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
     if ind.status in ("SUBMITTED", "VERIFIED"):
@@ -397,9 +406,14 @@ async def magic_upload_evidence(
     import os
     from pathlib import Path
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email
@@ -440,7 +454,7 @@ async def magic_decide_ownership(
         raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
     if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
         raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
-    obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id))).scalar_one_or_none()
+    obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id).with_for_update())).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
     if obs.status == "VERIFIED_CLOSED":
@@ -489,4 +503,5 @@ async def magic_refine_map(
         system_prompt="Polish the auditee action plan into a SMART plan in JSON with key smart_map. Do not invent facts.",
         user_prompt=f"Draft MAP: {payload.draft_comment}",
     )
-    return {"ok": True, "refined_map": refined}
+    smart_map = refined.get("smart_map") if isinstance(refined, dict) else refined
+    return {"ok": True, "refined_map": str(smart_map) if smart_map is not None else ""}

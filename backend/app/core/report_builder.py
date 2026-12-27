@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from textwrap import wrap
 
 
 def build_executive_summary_pptx(audit_data: dict) -> bytes:
@@ -71,20 +72,22 @@ def build_audit_report_pdf(audit_data: dict) -> bytes:
         c.drawString(40, y, line)
         y -= 16
 
+    def write(text: str, x: int, font: str, size: int) -> None:
+        nonlocal y
+        for line in wrap(text, 95) or [""]:
+            if y < 60:
+                c.showPage()
+                y = 800
+            c.setFont(font, size)
+            c.drawString(x, y, line)
+            y -= 13
+
     for obs in audit_data.get("observations", []):
         y -= 10
-        if y < 100:
-            c.showPage()
-            y = 800
-            c.setFont("Helvetica", 10)
-        c.setFont("Helvetica-Bold", 10)
-        c.drawString(40, y, f"{obs.get('display_id', '')} [{obs.get('severity', '')}] {obs.get('title', '')}"[:95])
-        y -= 14
-        c.setFont("Helvetica", 9)
-        c.drawString(50, y, f"Observation: {obs.get('criteria_condition', '')}"[:100])
-        y -= 12
-        c.drawString(50, y, f"Recommendation: {obs.get('recommendation', '')}"[:100])
-        y -= 12
+        write(f"{obs.get('display_id', '')} [{obs.get('severity', '')}] {obs.get('title', '')}", 40, "Helvetica-Bold", 10)
+        for label, key in (("Observation", "criteria_condition"), ("Risk", "risk_statement"), ("Impact", "impact_summary"),
+                           ("RCA", "rca_summary"), ("Recommendation", "recommendation")):
+            write(f"{label}: {obs.get(key, '')}", 50, "Helvetica", 9)
 
     c.showPage()
     c.save()

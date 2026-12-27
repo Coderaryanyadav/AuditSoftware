@@ -12,6 +12,7 @@ DISPLAY_ID_REGEX = re.compile(r"^[A-Z]{3}-\d{4}-\d{9}$")
 ALLOWED_PREFIXES: tuple[str, ...] = (
     "ENT", "MTH", "ERA", "PLN", "AUD", "CAU", "RSK", "CTR", "STD",
     "CSM", "ING", "IND", "CHK", "OBS", "ACT", "RCA", "USR", "DSH", "LOG",
+    "KNF", "BLK", "KRA", "ESC", "AFI", "EXT", "RVN",
 )
 
 

@@ -25,8 +25,10 @@ def sha256_hex(value: str) -> str:
 
 
 def hash_otp(email: str, otp_code: str, purpose: str, scope_hash: str = "") -> str:
+    if not settings.secret_key:
+        raise RuntimeError("SECRET_KEY must be configured before hashing OTPs.")
     msg = f"{email.strip().lower()}|{otp_code.strip()}|{purpose}|{scope_hash}".encode("utf-8")
-    key = (settings.secret_key or "dev-only-secret-key").encode("utf-8")
+    key = settings.secret_key.encode("utf-8")
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
@@ -49,6 +51,27 @@ def check_otp_rate_limit(key: str) -> bool:
         return False
     bucket.append(now)
     return True
+
+
+async def check_otp_rate_limit_db(session, email: str, ip: str | None = None) -> bool:
+    """Shared PostgreSQL-backed OTP rate limiter (multi-worker & restart safe)."""
+    from sqlalchemy import func, or_, select
+
+    from app.models.foundation import OtpChallenge
+
+    cutoff = datetime.now(UTC) - timedelta(minutes=settings.otp_rate_limit_window_minutes)
+    cond = OtpChallenge.email == email.strip().lower()
+    if ip:
+        cond = or_(cond, OtpChallenge.request_ip == ip)
+    count = (
+        await session.execute(
+            select(func.count(OtpChallenge.id)).where(
+                cond,
+                OtpChallenge.created_at_utc >= cutoff,
+            )
+        )
+    ).scalar_one()
+    return int(count or 0) < settings.otp_rate_limit_max
 
 
 def set_session_cookie(response: Response, raw_token: str, max_age_seconds: int) -> None:
