@@ -70,6 +70,14 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
     if ext in MAGIC_PREFIXES and not any(data.startswith(sig) for sig in MAGIC_PREFIXES[ext]):
         raise ValueError(f"File content magic bytes do not match declared extension '{ext}'.")
 
+    # OOXML / ZIP central-directory verification for .docx and .xlsx
+    if ext in (".docx", ".xlsx"):
+        import io
+        import zipfile
+
+        if not zipfile.is_zipfile(io.BytesIO(data)):
+            raise ValueError(f"File content is not a valid OOXML/ZIP archive for '{ext}'.")
+
     # Text/binary guard for CSV uploads (block renamed executables)
     if ext == ".csv":
         if b"\x00" in data[:4096]:

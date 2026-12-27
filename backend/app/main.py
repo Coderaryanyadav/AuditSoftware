@@ -103,6 +103,12 @@ async def readiness():
             checks["alembic_head"] = ver or "unknown"
             if ver != EXPECTED_ALEMBIC_HEAD:
                 return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
+            now = utc_now()
+            cur_part = f"audit_logs_{now.year}_{now.month:02d}"
+            part_exists = (await session.execute(text("SELECT to_regclass(:p)"), {"p": cur_part})).scalar_one_or_none()
+            checks["audit_log_partition"] = cur_part if part_exists else "missing"
+            if not part_exists:
+                return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
     except Exception:
         return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})
 
