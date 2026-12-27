@@ -361,13 +361,16 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
     import os
     from pathlib import Path
 
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot upload evidence to a FINALIZED audit.")
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
     if ind.status != "OPEN":
-        raise HTTPException(status_code=409, detail=f"Cannot dispatch upload link when indent status is {ind.status}.")
-    if ind.status in ("SUBMITTED", "VERIFIED"):
-        raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
+        raise HTTPException(status_code=409, detail=f"Cannot upload evidence when indent status is {ind.status}.")
     _MAX_BYTES = 25 * 1024 * 1024
     raw = await file.read(_MAX_BYTES + 1)
     if len(raw) > _MAX_BYTES:
@@ -376,10 +379,14 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    target_path = upload_dir / Path(meta["safe_filename"]).name
-    target_path.write_bytes(raw)
+    target_path = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if target_path.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+    tmp_path.write_bytes(raw)
+    os.replace(tmp_path, target_path)
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email
@@ -400,11 +407,27 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
 
 @router.post("/{audit_id}/indents/{ind_id}/dispatch-link")
 async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot dispatch upload links on a FINALIZED audit.")
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
     if ind.status != "OPEN":
         raise HTTPException(status_code=409, detail=f"Cannot dispatch upload link when indent status is {ind.status}.")
+    prior_links = (
+        await session.execute(
+            select(MagicLink).where(
+                MagicLink.target_module == "IND",
+                MagicLink.target_record_id == ind.display_id,
+                MagicLink.is_revoked.is_(False),
+            )
+        )
+    ).scalars().all()
+    for pl in prior_links:
+        pl.is_revoked = True
     raw_token = generate_opaque_token()
     session.add(
         MagicLink(
@@ -475,6 +498,11 @@ async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateI
         raise HTTPException(status_code=422, detail="exceptions_count cannot exceed sample_size.")
     if res == "PASS" and payload.sample_size == 0:
         raise HTTPException(status_code=422, detail="Cannot mark checklist PASS with sample_size of 0.")
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot update checklists on a FINALIZED audit.")
     chk = (await session.execute(select(AuditChecklist).where(AuditChecklist.id == chk_id, AuditChecklist.audit_id == audit_id))).scalar_one_or_none()
     if not chk:
         raise HTTPException(status_code=404, detail="Checklist not found.")
@@ -483,6 +511,6 @@ async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateI
     chk.exceptions_count = payload.exceptions_count
     chk.result = res
     chk.notes = payload.notes
-    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="UPDATE", record_id=chk.display_id, new_value_json={"result": res, "exceptions_count": payload.exceptions_count})
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="UPDATE", record_id=chk.display_id, audit_id_context=aud.display_id, new_value_json={"result": res, "exceptions_count": payload.exceptions_count})
     await session.commit()
     return {"ok": True, "result": chk.result}
