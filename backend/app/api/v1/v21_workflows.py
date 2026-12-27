@@ -473,8 +473,8 @@ async def run_zero_stall_sweep(
     pending_obs = (
         await session.execute(
             select(Observation).where(
-                Observation.ownership_status == "PENDING_ACCEPTANCE",
-                Observation.created_at_utc < day5_cutoff,
+                Observation.ownership_status == "PENDING",
+                Observation.issued_at_utc < day5_cutoff,
             )
         )
     ).scalars().all()
@@ -493,7 +493,8 @@ async def run_zero_stall_sweep(
                     display_id=act_id,
                     observation_id=obs.id,
                     action_description="Fallback ACT-001 auto-spawned on Day-5 deemed acceptance.",
-                    action_owner_email=obs.auditee_owner_email or "dept.head@bank.in",
+                    action_owner_email=obs.observation_owner_email or "dept.head@bank.in",
+                    department="Department Head (Fallback)",
                     target_date=today + timedelta(days=sla_days),
                     status="OPEN",
                 )
