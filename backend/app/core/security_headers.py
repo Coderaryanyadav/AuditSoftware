@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
+from urllib.parse import urlparse
 
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
@@ -13,6 +15,7 @@ from app.core.config import get_settings
 
 logger = logging.getLogger("sfb_rbia.security")
 settings = get_settings()
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 
 SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -33,12 +36,19 @@ def log_security_event(event: str, **fields: object) -> None:
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
-        request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+        incoming_id = request.headers.get("x-request-id") or ""
+        request_id = incoming_id if _SAFE_REQUEST_ID_RE.match(incoming_id) else str(uuid.uuid4())
         request.state.request_id = request_id
 
-        # Strict Origin CSRF defense on state-changing requests
+        # Strict Origin / Referer CSRF defense on state-changing requests
         if request.method in STATE_CHANGING_METHODS:
             origin = request.headers.get("origin")
+            if not origin:
+                referer = request.headers.get("referer")
+                if referer:
+                    parsed = urlparse(referer)
+                    if parsed.scheme and parsed.netloc:
+                        origin = f"{parsed.scheme}://{parsed.netloc}"
             allowed_origins = {settings.frontend_origin.rstrip("/")}
             if settings.app_env.strip().lower() in ("development", "dev", "local"):
                 allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})

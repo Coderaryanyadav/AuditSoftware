@@ -1,3 +1,5 @@
+import logging
+import os
 import shutil
 from contextlib import asynccontextmanager
 
@@ -26,6 +28,8 @@ from app.core.security_headers import SecurityHeadersMiddleware
 from app.core.time_utils import utc_now
 
 settings = get_settings()
+logger = logging.getLogger("sfb_rbia.main")
+EXPECTED_ALEMBIC_HEAD = "0006_worm_truncate_and_uniques"
 
 
 @asynccontextmanager
@@ -46,11 +50,20 @@ async def lifespan(_app: FastAPI):
                 )
             await session.commit()
     except Exception:
-        pass
+        logger.exception("Failed to ensure monthly audit_logs partitions on startup")
     yield
 
 
-app = FastAPI(title="SFB RBIA Production API", version="1.0.0", lifespan=lifespan)
+_is_prod = settings.app_env.strip().lower() == "production"
+_enable_docs = (not _is_prod) or (os.getenv("ENABLE_API_DOCS", "false").lower() == "true")
+app = FastAPI(
+    title="PRAMAAN RBIA Production API",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
+)
 app.add_middleware(SecurityHeadersMiddleware)
 cors_origins = [settings.frontend_origin]
 if settings.app_env.strip().lower() in ("development", "dev", "local"):
@@ -86,6 +99,8 @@ async def readiness():
             ver = (await session.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))).scalar_one_or_none()
             checks["database"] = "ok"
             checks["alembic_head"] = ver or "unknown"
+            if ver != EXPECTED_ALEMBIC_HEAD:
+                return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
     except Exception:
         return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})
 

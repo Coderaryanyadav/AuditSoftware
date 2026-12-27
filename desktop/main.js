@@ -46,6 +46,15 @@ function checkBackendHealth(url) {
   });
 }
 
+function isValidHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 let mainWindow = null;
 
 async function createWindow() {
@@ -69,8 +78,8 @@ async function createWindow() {
     },
   });
 
-  const healthy = await checkBackendHealth(cfg.backendUrl);
-  if (!healthy) {
+  let healthy = await checkBackendHealth(cfg.backendUrl);
+  while (!healthy) {
     const { response } = await dialog.showMessageBox(mainWindow, {
       type: "warning",
       title: "Backend Server Unreachable",
@@ -80,9 +89,23 @@ async function createWindow() {
       defaultId: 0,
     });
     if (response === 0) {
-      await checkBackendHealth(cfg.backendUrl);
+      healthy = await checkBackendHealth(cfg.backendUrl);
+    } else {
+      break;
     }
   }
+
+  const allowedOrigin = new URL(cfg.frontendUrl).origin;
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    try {
+      if (new URL(targetUrl).origin !== allowedOrigin) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
 
   const startUrl = `${cfg.frontendUrl.replace(/\/$/, "")}${cfg.lastRoute || "/"}`;
   mainWindow.loadURL(startUrl);
@@ -106,7 +129,17 @@ async function createWindow() {
 
 ipcMain.handle("config:get", () => loadConfig());
 ipcMain.handle("config:set", (_event, patch) => {
-  const next = { ...loadConfig(), ...patch };
+  const safePatch = {};
+  if (patch && typeof patch.backendUrl === "string" && isValidHttpUrl(patch.backendUrl)) {
+    safePatch.backendUrl = patch.backendUrl;
+  }
+  if (patch && typeof patch.frontendUrl === "string" && isValidHttpUrl(patch.frontendUrl)) {
+    safePatch.frontendUrl = patch.frontendUrl;
+  }
+  if (patch && typeof patch.lastRoute === "string" && patch.lastRoute.startsWith("/")) {
+    safePatch.lastRoute = patch.lastRoute;
+  }
+  const next = { ...loadConfig(), ...safePatch };
   saveConfig(next);
   return next;
 });

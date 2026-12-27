@@ -379,6 +379,7 @@ async def get_policy_config(
     ).mappings().first()
     if not row:
         return {
+            "id": None,
             "version": 0,
             "policy_configured": False,
             "bank_name": "Small Finance Bank",
@@ -398,6 +399,8 @@ async def get_policy_config(
             "fin_med_max_inr": "10000000.00",
             "rbi_fmr_threshold_inr": "100000.00",
             "customer_high_threshold": 100,
+            "sample_size_map": {"P1": 100, "P2": 75, "P3": 50, "P4": 100, "P5": 40, "S1": 15, "S2": 10, "S3": 5, "S4": 5},
+            "overdue_buckets_days": [30, 60],
             "deduct_high_obs": "15.00",
             "deduct_med_obs": "5.00",
             "deduct_low_obs": "1.00",
@@ -411,6 +414,8 @@ async def get_policy_config(
             "session_timeout_minutes": 30,
             "magic_link_expiry_days": 7,
             "acb_resolution_note": None,
+            "updated_by_email": None,
+            "updated_at_utc": None,
         }
     return {k: (str(v) if v is not None and not isinstance(v, (bool, int, str, list, dict)) else v) for k, v in dict(row).items()}
 

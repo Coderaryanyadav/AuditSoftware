@@ -122,6 +122,8 @@ async def launch_audit(
             raise HTTPException(status_code=404, detail="Annual audit plan not found.")
         if plan.entity_id != payload.entity_id:
             raise HTTPException(status_code=422, detail="plan_id does not belong to the specified entity_id.")
+        if plan.status in ("IN_PROGRESS", "COMPLETED"):
+            raise HTTPException(status_code=409, detail=f"Annual audit plan is already {plan.status}.")
         mandatory_100 = plan.mandatory_100_pct_testing
         plan.status = "IN_PROGRESS"
     aud = Audit(
@@ -276,8 +278,8 @@ async def update_residual_risk(
         raise HTTPException(status_code=404, detail="Scoped risk not found.")
     has_fail = bool((await session.execute(select(AuditChecklist).where(AuditChecklist.scope_risk_id == risk_id, AuditChecklist.result == "FAIL"))).scalars().first())
     has_open_obs = bool((await session.execute(select(Observation).where(Observation.scope_risk_id == risk_id, Observation.status != "VERIFIED_CLOSED"))).scalars().first())
-    placement = place_on_mf_matrix(payload.residual_magnitude, payload.residual_frequency)
     try:
+        placement = place_on_mf_matrix(payload.residual_magnitude, payload.residual_frequency)
         validate_residual_risk_change(
             inherent_risk_score=sr.inherent_risk_score,
             new_residual_risk_score=placement.risk_score,
@@ -338,6 +340,8 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
     ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
+    if ind.status != "OPEN":
+        raise HTTPException(status_code=409, detail=f"Cannot dispatch upload link when indent status is {ind.status}.")
     if ind.status in ("SUBMITTED", "VERIFIED"):
         raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
     _MAX_BYTES = 25 * 1024 * 1024
@@ -375,6 +379,8 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
     ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
+    if ind.status != "OPEN":
+        raise HTTPException(status_code=409, detail=f"Cannot dispatch upload link when indent status is {ind.status}.")
     raw_token = generate_opaque_token()
     session.add(
         MagicLink(

@@ -194,6 +194,7 @@ async def logout(
     session: AsyncSession = Depends(get_db),
 ):
     raw_token = request.cookies.get(settings.session_cookie_name)
+    revoked = False
     if raw_token:
         sess = (
             await session.execute(
@@ -202,6 +203,7 @@ async def logout(
         ).scalar_one_or_none()
         if sess and not sess.is_revoked:
             sess.is_revoked = True
+            revoked = True
             await write_audit_log(
                 session,
                 actor_email=sess.actor_email,
@@ -214,7 +216,7 @@ async def logout(
             )
             await session.commit()
     clear_session_cookie(response)
-    return {"ok": True, "session_revoked": bool(raw_token)}
+    return {"ok": True, "session_revoked": revoked}
 
 
 @router.get("/magic/{token}")

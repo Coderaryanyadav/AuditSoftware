@@ -124,8 +124,10 @@ async def governance_metrics(
         audits = (await session.execute(select(Audit).where(Audit.status == "FINALIZED"))).scalars().all()
         cells = {c: 0 for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
         for era in latest_by_entity.values():
-            if era.matrix_cell in cells:
-                cells[era.matrix_cell] += 1
+            effective_cell = "C" if era.escalated_to_cell_c else era.matrix_cell
+            if effective_cell in cells:
+                cells[effective_cell] += 1
+        escalated_count = sum(1 for era in latest_by_entity.values() if era.escalated_to_cell_c)
         scores = [Decimal(str(a.control_health_score)) for a in audits if a.control_health_score is not None]
         avg_score = (
             (sum(scores, Decimal("0.00")) / Decimal(len(scores))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -135,6 +137,7 @@ async def governance_metrics(
         return {
             "tab": "D3",
             "matrix_counts": cells,
+            "escalated_to_cell_c_count": escalated_count,
             "closed_audits_hml": {
                 "H": sum(1 for a in audits if a.report_rating == "H"),
                 "M": sum(1 for a in audits if a.report_rating == "M"),

@@ -278,9 +278,10 @@ async def update_methodology_weights(
     ).scalars().all()
     by_num = {p.param_number: p for p in params}
     for u in updates:
-        if u.param_number in by_num:
-            by_num[u.param_number].axis = u.axis.upper()
-            by_num[u.param_number].weightage_pct = q2(u.weightage_pct)
+        if u.param_number not in by_num:
+            raise HTTPException(status_code=422, detail=f"Unknown param_number {u.param_number} for methodology.")
+        by_num[u.param_number].axis = u.axis.upper()
+        by_num[u.param_number].weightage_pct = q2(u.weightage_pct)
     try:
         validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     except ValueError as exc:

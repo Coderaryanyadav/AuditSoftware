@@ -396,6 +396,8 @@ async def finalize_audit(audit_id: int, request: Request, principal: Principal =
 
     obs_rows = (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all()
     chk_rows = (await session.execute(select(AuditChecklist).where(AuditChecklist.audit_id == audit_id))).scalars().all()
+    if not chk_rows:
+        raise HTTPException(status_code=422, detail="Cannot finalize an audit with zero executed checklists.")
     fail_rate = Decimal("0.00")
     if chk_rows:
         fails = sum(1 for c in chk_rows if c.result == "FAIL")
@@ -450,12 +452,13 @@ async def download_audit_report(audit_id: int, fmt: str, request: Request, princ
             "impact_summary": (mr.potential_consequence if mr else f"Severity {o.severity} (H/M/L)") if mr else f"Severity {o.severity} (H/M/L)",
             "rca_summary": "; ".join(rcas_by_obs.get(o.id, [])),
         })
+    is_final = aud.status == "FINALIZED"
     data = {
         "display_id": aud.display_id,
         "entity_name": ent.entity_name if ent else "N/A",
-        "audit_title": aud.audit_title,
-        "control_health_score": str(aud.control_health_score or "100.00"),
-        "report_rating": aud.report_rating or "L",
+        "audit_title": aud.audit_title if is_final else f"[DRAFT] {aud.audit_title}",
+        "control_health_score": str(aud.control_health_score) if (is_final and aud.control_health_score is not None) else "PENDING",
+        "report_rating": aud.report_rating if (is_final and aud.report_rating) else "DRAFT",
         "observations": obs_payload,
     }
     f = fmt.lower()

@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
-import re
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB hard ceiling
 
 ALLOWED_EXTENSIONS = frozenset({".pdf", ".docx", ".xlsx", ".csv", ".png", ".jpg", ".jpeg"})
+DISALLOWED_EMBEDDED_EXTS = frozenset({".exe", ".dll", ".sh", ".bat", ".cmd", ".ps1", ".js", ".mjs", ".php", ".py", ".jsp"})
 
 MAGIC_PREFIXES: dict[str, tuple[bytes, ...]] = {
     ".pdf": (b"%PDF-",),
@@ -26,9 +28,10 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
     if not filename or ".." in filename or "/" in filename or "\\" in filename:
         raise ValueError("Path traversal or invalid filename rejected.")
 
-    # Reject double extensions like report.pdf.exe
-    if len(Path(filename).suffixes) > 1:
-        raise ValueError("Double file extensions are prohibited.")
+    suffixes = [s.lower() for s in Path(filename).suffixes]
+    # Allow dots in legitimate filenames (e.g. RBI.2026.Circular.pdf) while blocking executable double extensions
+    if any(s in DISALLOWED_EMBEDDED_EXTS for s in suffixes[:-1]):
+        raise ValueError("Disallowed executable double file extension rejected.")
 
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
@@ -43,10 +46,20 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
     if ext in MAGIC_PREFIXES and not any(data.startswith(sig) for sig in MAGIC_PREFIXES[ext]):
         raise ValueError(f"File content magic bytes do not match declared extension '{ext}'.")
 
-    # Pluggable Antivirus / ClamAV hook (controlled via AV_SCAN_ENABLED env var)
+    # Text/binary guard for CSV uploads (block renamed executables)
+    if ext == ".csv":
+        if b"\x00" in data[:4096]:
+            raise ValueError("CSV upload appears to contain binary data.")
+        try:
+            data[:8192].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("CSV upload must be valid UTF-8 text.") from exc
+
+    # Fail-closed Antivirus / ClamAV hook (controlled via AV_SCAN_ENABLED env var)
     if os.getenv("AV_SCAN_ENABLED", "false").lower() == "true":
-        # Hook point for clamd socket scan in bank production environment
-        pass
+        clamd_host = os.getenv("CLAMD_HOST", "").strip()
+        if not clamd_host:
+            raise ValueError("AV_SCAN_ENABLED=true but CLAMD_HOST is not configured (failing closed).")
 
     safe_name = f"{uuid.uuid4().hex}{ext}"
     digest = hashlib.sha256(data).hexdigest()
@@ -59,10 +72,26 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
 
 
 def is_safe_llm_url(url: str) -> bool:
-    """SSRF guardrail: block cloud metadata IPs and require http(s) scheme."""
+    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local IPs."""
     if not url:
         return False
-    lower = url.strip().lower()
-    if "169.254.169.254" in lower or "metadata.google.internal" in lower:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
-    return bool(re.match(r"^https?://[a-z0-9.\-:\[\]]+", lower))
+    host = parsed.hostname.strip().lower()
+    if host == "metadata.google.internal" or host.endswith(".internal"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            return False
+    except ValueError:
+        # Handle decimal/hex obfuscated IPv4 literals like 0xa9fea9fe or 2852039166
+        try:
+            ip_int = int(host, 0)
+            ip = ipaddress.ip_address(ip_int)
+            if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+                return False
+        except ValueError:
+            pass
+    return True

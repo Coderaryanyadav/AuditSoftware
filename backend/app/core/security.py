@@ -25,7 +25,9 @@ def sha256_hex(value: str) -> str:
 
 
 def hash_otp(email: str, otp_code: str, purpose: str, scope_hash: str = "") -> str:
-    return sha256_hex(f"{email.strip().lower()}|{otp_code.strip()}|{purpose}|{scope_hash}")
+    msg = f"{email.strip().lower()}|{otp_code.strip()}|{purpose}|{scope_hash}".encode("utf-8")
+    key = (settings.secret_key or "dev-only-secret-key").encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
 def constant_time_equal(hex_a: str, hex_b: str) -> bool:
@@ -35,6 +37,11 @@ def constant_time_equal(hex_a: str, hex_b: str) -> bool:
 def check_otp_rate_limit(key: str) -> bool:
     now = datetime.now(UTC)
     cutoff = now - timedelta(minutes=settings.otp_rate_limit_window_minutes)
+    # Periodically evict stale keys to prevent unbounded memory growth
+    if len(_rate_buckets) > 1024:
+        stale = [k for k, dq in _rate_buckets.items() if not dq or dq[-1] < cutoff]
+        for k in stale:
+            _rate_buckets.pop(k, None)
     bucket = _rate_buckets[key]
     while bucket and bucket[0] < cutoff:
         bucket.popleft()
