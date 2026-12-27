@@ -138,11 +138,12 @@ export default function LoginPage() {
                 <input
                   type="text"
                   inputMode="numeric"
+                  autoComplete="one-time-code"
                   pattern="\d{6}"
                   maxLength={6}
                   required
                   value={otp}
-                  onChange={(e) => setOtp(e.target.value)}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
                   placeholder="000000"
                   className="mt-1.5 h-11 w-full rounded-lg border border-slate-300 px-3.5 text-center font-mono text-lg tracking-[0.4em] tabular-nums focus:border-[#0F172A] focus:outline-none"
                 />
@@ -156,7 +157,7 @@ export default function LoginPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setStep("email")}
+                onClick={() => { setStep("email"); setOtp(""); setError(null); setMessage(null); }}
                 className="w-full text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline"
               >
                 Change email address
