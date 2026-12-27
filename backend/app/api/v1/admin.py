@@ -167,16 +167,18 @@ async def list_domains(
 async def add_domain(
     payload: DomainIn,
     request: Request,
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    import re
+
     if payload.is_external_vendor_override and principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may enable external vendor domain overrides.")
     if principal.role not in ("HIA_CAE", "Sys_Admin"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may manage domain whitelist.")
     clean_domain = payload.domain.strip().lower().lstrip("@")
-    if not clean_domain:
-        raise HTTPException(status_code=422, detail="Domain cannot be empty.")
+    if not clean_domain or not re.match(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", clean_domain):
+        raise HTTPException(status_code=422, detail="Invalid domain format (e.g. yourbank.com or jana.bank.in).")
     existing_domain = (
         await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == clean_domain))
     ).scalar_one_or_none()
@@ -456,6 +458,10 @@ async def save_policy_config(
         raise HTTPException(status_code=422, detail="Deduction and cap policy values cannot be negative.")
     if not (d_low_max < d_med_max < d_high_max):
         raise HTTPException(status_code=422, detail="Scoring cutoffs must satisfy low_max < medium_max < high_max.")
+    if not (d_fin_l < d_fin_m):
+        raise HTTPException(status_code=422, detail="Financial tiers must satisfy fin_low_max_inr < fin_med_max_inr.")
+    if not (payload.ceiling_watch_months < payload.ceiling_warn_months <= payload.regulatory_ceiling_months):
+        raise HTTPException(status_code=422, detail="Ceiling thresholds must satisfy watch < warn <= regulatory_ceiling_months.")
     if not (
         1 <= payload.freq_eh_vh_h_months <= 36
         and 1 <= payload.freq_medium_months <= 36
