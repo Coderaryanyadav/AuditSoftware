@@ -57,12 +57,21 @@ interface UniversesData {
     indent_templates: number;
     checklist_templates: number;
   };
+  filtered_counts?: {
+    causes: number;
+    risks: number;
+    controls: number;
+    indent_templates: number;
+    checklist_templates: number;
+  };
   causes: CauseRow[];
   risks: RiskRow[];
   controls: ControlRow[];
   indent_templates: IndentTemplateRow[];
   checklist_templates: ChecklistTemplateRow[];
 }
+
+const PAGE_SIZE = 25;
 
 type TabKey = "CAU" | "RSK" | "CTR" | "IND" | "CHK";
 
@@ -77,6 +86,7 @@ const TABS: { key: TabKey; label: string; badge: string }[] = [
 export default function UniversesPage() {
   const [data, setData] = useState<UniversesData | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("RSK");
+  const [page, setPage] = useState(1);
   const [searchQ, setSearchQ] = useState("");
   const [domainFilter, setDomainFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -110,8 +120,12 @@ export default function UniversesPage() {
   const [chkProcedure, setChkProcedure] = useState("");
   const [chkType, setChkType] = useState("TOE");
 
-  function load(nextQ?: string, nextDomain?: string) {
-    const qs = new URLSearchParams({ limit: "200" });
+  function load(nextQ?: string, nextDomain?: string, nextPage?: number) {
+    const p = Math.max(1, nextPage ?? page);
+    const qs = new URLSearchParams({
+      limit: String(PAGE_SIZE),
+      offset: String((p - 1) * PAGE_SIZE),
+    });
     const qVal = (nextQ ?? searchQ).trim();
     const dVal = (nextDomain ?? domainFilter).trim();
     if (qVal) qs.set("q", qVal);
@@ -122,9 +136,9 @@ export default function UniversesPage() {
   }
 
   useEffect(() => {
-    load();
+    load(searchQ, domainFilter, page);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [domainFilter]);
+  }, [domainFilter, page]);
 
   const causeById = new Map((data?.causes ?? []).map((c) => [c.id, c]));
   const riskById = new Map((data?.risks ?? []).map((r) => [r.id, r]));
@@ -260,6 +274,30 @@ export default function UniversesPage() {
     CHK: data?.counts?.checklist_templates ?? data?.checklist_templates.length ?? 0,
   };
 
+  const filteredCounts: Record<TabKey, number> = {
+    CAU: data?.filtered_counts?.causes ?? counts.CAU,
+    RSK: data?.filtered_counts?.risks ?? counts.RSK,
+    CTR: data?.filtered_counts?.controls ?? counts.CTR,
+    IND: data?.filtered_counts?.indent_templates ?? counts.IND,
+    CHK: data?.filtered_counts?.checklist_templates ?? counts.CHK,
+  };
+
+  const totalForTab = filteredCounts[activeTab];
+  const totalPages = Math.max(1, Math.ceil(totalForTab / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+
+  function buildPageNumbers(cur: number, total: number): (number | "...")[] {
+    if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+    const pages: (number | "...")[] = [1];
+    if (cur > 3) pages.push("...");
+    for (let p = Math.max(2, cur - 1); p <= Math.min(total - 1, cur + 1); p++) {
+      pages.push(p);
+    }
+    if (cur < total - 2) pages.push("...");
+    pages.push(total);
+    return pages;
+  }
+
   return (
     <AppShell>
       <PageHeader
@@ -275,14 +313,19 @@ export default function UniversesPage() {
         <input
           value={searchQ}
           onChange={(e) => setSearchQ(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && load(e.currentTarget.value, domainFilter)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              setPage(1);
+              load(e.currentTarget.value, domainFilter, 1);
+            }
+          }}
           placeholder="Search causes, risks, controls, templates, or ID…"
           className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs focus:border-[#0F1E33] focus:outline-none"
         />
         <select
           aria-label="Filter by Cybersecurity Domain A–Z"
           value={domainFilter}
-          onChange={(e) => setDomainFilter(e.target.value)}
+          onChange={(e) => { setDomainFilter(e.target.value); setPage(1); }}
           className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
         >
           <option value="">All Domains (A–Z + Bank)</option>
@@ -290,13 +333,13 @@ export default function UniversesPage() {
             <option key={letter} value={letter}>Domain [{letter}]</option>
           ))}
         </select>
-        <button type="button" onClick={() => load()} className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">
+        <button type="button" onClick={() => { setPage(1); load(searchQ, domainFilter, 1); }} className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">
           Search
         </button>
         {(searchQ || domainFilter) && (
           <button
             type="button"
-            onClick={() => { setSearchQ(""); setDomainFilter(""); load("", ""); }}
+            onClick={() => { setSearchQ(""); setDomainFilter(""); setPage(1); load("", "", 1); }}
             className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
           >
             Clear
@@ -312,7 +355,7 @@ export default function UniversesPage() {
             <button
               key={t.key}
               type="button"
-              onClick={() => { setActiveTab(t.key); setError(null); setMsg(null); }}
+              onClick={() => { setActiveTab(t.key); setPage(1); setError(null); setMsg(null); }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
                 active
                   ? "bg-[#0F1E33] text-white shadow-sm"
@@ -579,6 +622,56 @@ export default function UniversesPage() {
                 })
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {/* Numbered Pagination Bar */}
+      {totalForTab > 0 && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E9F0] bg-white px-4 py-2.5 text-xs shadow-sm">
+          <div className="font-mono text-[11px] text-slate-600">
+            Showing{" "}
+            <strong className="text-[#0F172A]">
+              {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, totalForTab)}
+            </strong>{" "}
+            of <strong className="text-[#0F172A]">{totalForTab}</strong> records (Page {safePage} of {totalPages})
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              ← Prev
+            </button>
+            {buildPageNumbers(safePage, totalPages).map((num, idx) =>
+              num === "..." ? (
+                <span key={`gap-${idx}`} className="px-1.5 font-mono text-slate-400">
+                  …
+                </span>
+              ) : (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => setPage(num)}
+                  className={`h-8 min-w-[32px] rounded-lg border px-2 font-mono text-xs font-semibold transition-colors ${
+                    num === safePage
+                      ? "border-[#0F1E33] bg-[#0F1E33] text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {num}
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Next →
+            </button>
           </div>
         </div>
       )}

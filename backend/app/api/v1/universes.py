@@ -112,6 +112,13 @@ async def get_all_universes(
         "indent_templates": (await session.execute(select(func.count(MasterIndentTemplate.id)))).scalar_one(),
         "checklist_templates": (await session.execute(select(func.count(MasterChecklistTemplate.id)))).scalar_one(),
     }
+    filtered_counts = {
+        "causes": (await session.execute(select(func.count()).select_from(cau_stmt.subquery()))).scalar_one(),
+        "risks": (await session.execute(select(func.count()).select_from(rsk_stmt.subquery()))).scalar_one(),
+        "controls": (await session.execute(select(func.count()).select_from(ctr_stmt.subquery()))).scalar_one(),
+        "indent_templates": (await session.execute(select(func.count()).select_from(ind_stmt.subquery()))).scalar_one(),
+        "checklist_templates": (await session.execute(select(func.count()).select_from(chk_stmt.subquery()))).scalar_one(),
+    }
 
     causes = (await session.execute(cau_stmt.order_by(MasterCause.id.desc()).offset(offset).limit(limit))).scalars().all()
     risks = (await session.execute(rsk_stmt.order_by(MasterRisk.id.desc()).offset(offset).limit(limit))).scalars().all()
@@ -120,6 +127,7 @@ async def get_all_universes(
     chk_tpls = (await session.execute(chk_stmt.order_by(MasterChecklistTemplate.id.desc()).offset(offset).limit(limit))).scalars().all()
     return {
         "counts": counts,
+        "filtered_counts": filtered_counts,
         "causes": [{"id": c.id, "display_id": c.display_id, "title": c.title, "category": c.category, "status": c.status} for c in causes],
         "risks": [{"id": r.id, "display_id": r.display_id, "risk_event": r.risk_event, "potential_consequence": r.potential_consequence, "risk_statement": r.risk_statement, "cause_id": r.cause_id} for r in risks],
         "controls": [{"id": c.id, "display_id": c.display_id, "control_title": c.control_title, "control_type": c.control_type, "automation_level": c.automation_level, "risk_id": c.risk_id} for c in controls],
