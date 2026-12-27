@@ -15,7 +15,9 @@ interface ScopeRisk {
   residual_magnitude: number | null; residual_frequency: number | null; residual_risk_score: number | null; residual_matrix_cell: string | null;
   manager_signed_off: boolean;
 }
-interface WorkspaceData { audit: AuditRow; scope_risks: ScopeRisk[]; }
+interface IndentRow { id: number; display_id: string; title: string; spoc_email: string; status: string; evidence_file_name: string | null; }
+interface ChecklistRow { id: number; display_id: string; step_title: string; test_type: string; result: string; }
+interface WorkspaceData { audit: AuditRow; scope_risks: ScopeRisk[]; indents?: IndentRow[]; checklists?: ChecklistRow[]; }
 interface CarriedObs { id: number; display_id: string; title: string; severity: string; origin_audit_display_id: string; }
 interface ReviewNote { id: number; target_module: string; target_id: string; author_email: string; note_text: string; status: string; }
 interface TimesheetRow { id: number; auditor_email: string; work_date: string; man_days: string; notes: string | null; }
@@ -220,6 +222,24 @@ export default function AuditsWorkspacePage() {
             <button type="button" onClick={() => setShowLaunch((v) => !v)} className="h-8 rounded-lg bg-[#0F1E33] px-3.5 text-xs font-semibold text-white hover:bg-[#1E324B]">
               + Launch New Audit
             </button>
+            {selectedId && (
+              <button
+                type="button"
+                onClick={async () => {
+                  setError(null); setMsg(null);
+                  try {
+                    const res = await apiFetch<{ control_health_score: string; report_rating: string }>(`/api/v1/audits/${selectedId}/finalize`, { method: "POST" });
+                    setMsg(`Audit finalized — Score: ${res.control_health_score} / 100.00 (${res.report_rating})`);
+                    setWs(await apiFetch<WorkspaceData>(`/api/v1/audits/${selectedId}/workspace`));
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : "Finalize audit failed.");
+                  }
+                }}
+                className="h-8 rounded-lg bg-emerald-700 px-3.5 text-xs font-semibold text-white hover:bg-emerald-800"
+              >
+                Finalize Audit
+              </button>
+            )}
           </>
         }
       />
@@ -265,6 +285,10 @@ export default function AuditsWorkspacePage() {
             </div>
             <span className="font-mono text-[10px] text-slate-400">P1–P5 require Manager Sign-Off</span>
           </div>
+        </div>
+        <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          <span>Y-Axis: Magnitude (3 = High → 1 = Low)</span>
+          <span>X-Axis: Frequency (1 = Low → 3 = High)</span>
         </div>
         <div className="grid grid-cols-3 gap-2.5">
           {MF_CELLS.map((c) => (
@@ -338,20 +362,61 @@ export default function AuditsWorkspacePage() {
                   <td className="px-5 py-2.5"><IdBadge id={r.risk_display_id} /></td>
                   <td className="px-5 py-2.5 font-medium">{r.risk_title}</td>
                   <td className="px-5 py-2.5 font-mono tabular-nums">{r.inherent_matrix_cell} ({r.inherent_risk_score})</td>
-                  <td className="px-5 py-2.5 font-mono tabular-nums">{r.residual_matrix_cell} ({r.residual_risk_score})</td>
+                  <td className="px-5 py-2.5 font-mono tabular-nums">{r.residual_matrix_cell ? `${r.residual_matrix_cell} (${r.residual_risk_score})` : "—"}</td>
                   <td className="px-5 py-2.5">
                     {r.manager_signed_off ? (
                       <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">SIGNED</span>
-                    ) : (
+                    ) : r.inherent_matrix_cell.startsWith("P") ? (
                       <button type="button" onClick={() => signOff(r.id)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50">
                         Manager Sign-Off
                       </button>
+                    ) : (
+                      <span className="font-mono text-[10px] text-slate-400">N/A (S-Zone)</span>
                     )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {selectedId && (
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <h3 className="mb-2 text-xs font-semibold text-[#0F172A]">Indents / PBC Requests ({ws?.indents?.length ?? 0})</h3>
+            {(ws?.indents?.length ?? 0) === 0 ? (
+              <p className="text-xs text-slate-500">No indents raised yet.</p>
+            ) : (
+              <div className="space-y-1.5 text-xs">
+                {ws?.indents?.map((ind) => (
+                  <div key={ind.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold text-[#0F172A]">{ind.display_id}</span> · {ind.title}
+                      <div className="text-[11px] text-slate-500">{ind.spoc_email}{ind.evidence_file_name ? ` · ✓ ${ind.evidence_file_name}` : ""}</div>
+                    </div>
+                    <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">{ind.status}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
+            <h3 className="mb-2 text-xs font-semibold text-[#0F172A]">Audit Checklist Steps ({ws?.checklists?.length ?? 0})</h3>
+            {(ws?.checklists?.length ?? 0) === 0 ? (
+              <p className="text-xs text-slate-500">No checklist steps added yet.</p>
+            ) : (
+              <div className="space-y-1.5 text-xs">
+                {ws?.checklists?.map((chk) => (
+                  <div key={chk.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                    <div className="min-w-0">
+                      <span className="font-mono font-semibold text-[#0F172A]">{chk.display_id}</span> [{chk.test_type}] · {chk.step_title}
+                    </div>
+                    <span className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${chk.result === "PASS" ? "bg-emerald-100 text-emerald-800" : chk.result === "FAIL" ? "bg-rose-100 text-rose-800" : "bg-slate-200 text-slate-700"}`}>{chk.result}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
       {selectedId && (
