@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
@@ -76,17 +76,50 @@ class MappingIn(BaseModel):
 
 @router.get("/universes")
 async def get_all_universes(
-    limit: int = Query(default=200, ge=1, le=1000),
+    q: str | None = Query(default=None, max_length=120),
+    domain: str | None = Query(default=None, pattern="^[A-Z]$"),
+    limit: int = Query(default=200, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    causes = (await session.execute(select(MasterCause).order_by(MasterCause.id.desc()).offset(offset).limit(limit))).scalars().all()
-    risks = (await session.execute(select(MasterRisk).order_by(MasterRisk.id.desc()).offset(offset).limit(limit))).scalars().all()
-    controls = (await session.execute(select(MasterControl).order_by(MasterControl.id.desc()).offset(offset).limit(limit))).scalars().all()
-    ind_tpls = (await session.execute(select(MasterIndentTemplate).order_by(MasterIndentTemplate.id.desc()).offset(offset).limit(limit))).scalars().all()
-    chk_tpls = (await session.execute(select(MasterChecklistTemplate).order_by(MasterChecklistTemplate.id.desc()).offset(offset).limit(limit))).scalars().all()
+    cau_stmt = select(MasterCause)
+    rsk_stmt = select(MasterRisk)
+    ctr_stmt = select(MasterControl)
+    ind_stmt = select(MasterIndentTemplate)
+    chk_stmt = select(MasterChecklistTemplate)
+
+    if domain:
+        prefix = f"[{domain}]%"
+        cau_stmt = cau_stmt.where(MasterCause.title.like(prefix))
+        rsk_stmt = rsk_stmt.where(MasterRisk.risk_event.like(prefix))
+        ctr_stmt = ctr_stmt.where(MasterControl.control_title.like(prefix))
+        ind_stmt = ind_stmt.where(MasterIndentTemplate.title.like(prefix))
+        chk_stmt = chk_stmt.where(MasterChecklistTemplate.test_procedure.ilike(f"%[{domain}]%", escape="\\") | MasterChecklistTemplate.step_title.ilike(f"%{domain}%", escape="\\"))
+
+    if q and q.strip():
+        pat = f"%{q.strip().replace(chr(92), chr(92)*2).replace('%', chr(92)+'%').replace('_', chr(92)+'_')}%"
+        cau_stmt = cau_stmt.where(MasterCause.title.ilike(pat, escape="\\") | MasterCause.display_id.ilike(pat, escape="\\"))
+        rsk_stmt = rsk_stmt.where(MasterRisk.risk_statement.ilike(pat, escape="\\") | MasterRisk.display_id.ilike(pat, escape="\\"))
+        ctr_stmt = ctr_stmt.where(MasterControl.control_title.ilike(pat, escape="\\") | MasterControl.display_id.ilike(pat, escape="\\"))
+        ind_stmt = ind_stmt.where(MasterIndentTemplate.title.ilike(pat, escape="\\") | MasterIndentTemplate.display_id.ilike(pat, escape="\\"))
+        chk_stmt = chk_stmt.where(MasterChecklistTemplate.step_title.ilike(pat, escape="\\") | MasterChecklistTemplate.display_id.ilike(pat, escape="\\"))
+
+    counts = {
+        "causes": (await session.execute(select(func.count(MasterCause.id)))).scalar_one(),
+        "risks": (await session.execute(select(func.count(MasterRisk.id)))).scalar_one(),
+        "controls": (await session.execute(select(func.count(MasterControl.id)))).scalar_one(),
+        "indent_templates": (await session.execute(select(func.count(MasterIndentTemplate.id)))).scalar_one(),
+        "checklist_templates": (await session.execute(select(func.count(MasterChecklistTemplate.id)))).scalar_one(),
+    }
+
+    causes = (await session.execute(cau_stmt.order_by(MasterCause.id.desc()).offset(offset).limit(limit))).scalars().all()
+    risks = (await session.execute(rsk_stmt.order_by(MasterRisk.id.desc()).offset(offset).limit(limit))).scalars().all()
+    controls = (await session.execute(ctr_stmt.order_by(MasterControl.id.desc()).offset(offset).limit(limit))).scalars().all()
+    ind_tpls = (await session.execute(ind_stmt.order_by(MasterIndentTemplate.id.desc()).offset(offset).limit(limit))).scalars().all()
+    chk_tpls = (await session.execute(chk_stmt.order_by(MasterChecklistTemplate.id.desc()).offset(offset).limit(limit))).scalars().all()
     return {
+        "counts": counts,
         "causes": [{"id": c.id, "display_id": c.display_id, "title": c.title, "category": c.category, "status": c.status} for c in causes],
         "risks": [{"id": r.id, "display_id": r.display_id, "risk_event": r.risk_event, "potential_consequence": r.potential_consequence, "risk_statement": r.risk_statement, "cause_id": r.cause_id} for r in risks],
         "controls": [{"id": c.id, "display_id": c.display_id, "control_title": c.control_title, "control_type": c.control_type, "automation_level": c.automation_level, "risk_id": c.risk_id} for c in controls],

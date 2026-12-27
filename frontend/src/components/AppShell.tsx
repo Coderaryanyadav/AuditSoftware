@@ -42,7 +42,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/entities", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" },
   { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4" },
   { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8" },
-  { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion", "/cybersecurity"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
+  { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
   { href: "/admin/users", label: "Admin", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" },
 ];
 
@@ -57,10 +57,9 @@ const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[
     ],
   },
   {
-    prefixes: ["/universes", "/crosswalk", "/ingestion", "/cybersecurity"],
+    prefixes: ["/universes", "/crosswalk", "/ingestion"],
     tabs: [
       { href: "/universes", label: "Risk Library" },
-      { href: "/cybersecurity", label: "Cyber A–Z (6.5k)" },
       { href: "/crosswalk", label: "Regulations" },
       { href: "/ingestion", label: "Upload Circulars" },
     ],
@@ -91,7 +90,6 @@ const PAGE_TITLES: Record<string, string> = {
   "/risk-assessment": "Planning · Risk Assessment",
   "/planning": "Planning · Matrix & Plan",
   "/universes": "Libraries · Risk Library",
-  "/cybersecurity": "Libraries · Cyber A–Z (Chapter V)",
   "/crosswalk": "Libraries · Regulations",
   "/ingestion": "Libraries · Upload Circulars",
   "/audits": "Audits",

@@ -50,6 +50,13 @@ interface ChecklistTemplateRow {
 }
 
 interface UniversesData {
+  counts?: {
+    causes: number;
+    risks: number;
+    controls: number;
+    indent_templates: number;
+    checklist_templates: number;
+  };
   causes: CauseRow[];
   risks: RiskRow[];
   controls: ControlRow[];
@@ -70,6 +77,8 @@ const TABS: { key: TabKey; label: string; badge: string }[] = [
 export default function UniversesPage() {
   const [data, setData] = useState<UniversesData | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>("RSK");
+  const [searchQ, setSearchQ] = useState("");
+  const [domainFilter, setDomainFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -101,15 +110,21 @@ export default function UniversesPage() {
   const [chkProcedure, setChkProcedure] = useState("");
   const [chkType, setChkType] = useState("TOE");
 
-  function load() {
-    apiFetch<UniversesData>("/api/v1/universes")
+  function load(nextQ?: string, nextDomain?: string) {
+    const qs = new URLSearchParams({ limit: "200" });
+    const qVal = (nextQ ?? searchQ).trim();
+    const dVal = (nextDomain ?? domainFilter).trim();
+    if (qVal) qs.set("q", qVal);
+    if (dVal) qs.set("domain", dVal);
+    apiFetch<UniversesData>(`/api/v1/universes?${qs.toString()}`)
       .then(setData)
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load universes."));
   }
 
   useEffect(() => {
     load();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [domainFilter]);
 
   const causeById = new Map((data?.causes ?? []).map((c) => [c.id, c]));
   const riskById = new Map((data?.risks ?? []).map((r) => [r.id, r]));
@@ -238,11 +253,11 @@ export default function UniversesPage() {
   }
 
   const counts: Record<TabKey, number> = {
-    CAU: data?.causes.length ?? 0,
-    RSK: data?.risks.length ?? 0,
-    CTR: data?.controls.length ?? 0,
-    IND: data?.indent_templates.length ?? 0,
-    CHK: data?.checklist_templates.length ?? 0,
+    CAU: data?.counts?.causes ?? data?.causes.length ?? 0,
+    RSK: data?.counts?.risks ?? data?.risks.length ?? 0,
+    CTR: data?.counts?.controls ?? data?.controls.length ?? 0,
+    IND: data?.counts?.indent_templates ?? data?.indent_templates.length ?? 0,
+    CHK: data?.counts?.checklist_templates ?? data?.checklist_templates.length ?? 0,
   };
 
   return (
@@ -254,6 +269,40 @@ export default function UniversesPage() {
       />
       {error && <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
       {msg && <div role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
+
+      {/* Simple Filter Bar */}
+      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E9F0] bg-white p-3 shadow-sm">
+        <input
+          value={searchQ}
+          onChange={(e) => setSearchQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && load(e.currentTarget.value, domainFilter)}
+          placeholder="Search causes, risks, controls, templates, or ID…"
+          className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs focus:border-[#0F1E33] focus:outline-none"
+        />
+        <select
+          aria-label="Filter by Cybersecurity Domain A–Z"
+          value={domainFilter}
+          onChange={(e) => setDomainFilter(e.target.value)}
+          className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+        >
+          <option value="">All Domains (A–Z + Bank)</option>
+          {"ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((letter) => (
+            <option key={letter} value={letter}>Domain [{letter}]</option>
+          ))}
+        </select>
+        <button type="button" onClick={() => load()} className="h-9 rounded-lg bg-[#0F1E33] px-4 text-xs font-semibold text-white hover:bg-[#1E324B]">
+          Search
+        </button>
+        {(searchQ || domainFilter) && (
+          <button
+            type="button"
+            onClick={() => { setSearchQ(""); setDomainFilter(""); load("", ""); }}
+            className="h-9 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+          >
+            Clear
+          </button>
+        )}
+      </div>
 
       {/* 5-Tab Switcher matching Reference UI */}
       <div className="mb-4 flex flex-wrap gap-2">
