@@ -51,6 +51,8 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "SECRET_KEY must be a non-placeholder value of at least 32 characters in production."
                 )
+            if not self.cookie_secure:
+                raise ValueError("COOKIE_SECURE must be true when APP_ENV=production.")
         return self
 
 

@@ -9,8 +9,10 @@ from datetime import date
 
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal
 from app.core.ids import generate_display_id
+from app.core.time_utils import utc_now
 from app.models.foundation import DomainWhitelist, User
 
 
@@ -48,7 +50,7 @@ async def bootstrap_hia(email: str, domain: str, full_name: str) -> None:
             role="HIA_CAE",
             department="Internal Audit",
             is_audit_function=True,
-            audit_tenure_start_date=date.today(),
+            audit_tenure_start_date=utc_now().date(),
             is_active=True,
         )
         session.add(user)
@@ -76,9 +78,13 @@ def main() -> None:
     if args.command == "bootstrap-hia":
         asyncio.run(bootstrap_hia(args.email, args.domain, args.name))
     elif args.command == "seed-jana-demo":
+        if get_settings().app_env.strip().lower() == "production":
+            raise SystemExit("[BLOCKED] seed-jana-demo is strictly prohibited when APP_ENV=production.")
         from app.demo_seed import seed_jana_demo
         asyncio.run(seed_jana_demo())
     elif args.command == "reset-demo":
+        if get_settings().app_env.strip().lower() == "production":
+            raise SystemExit("[BLOCKED] reset-demo is strictly prohibited when APP_ENV=production.")
         from app.demo_seed import reset_demo_data
         asyncio.run(reset_demo_data(args.keep_email))
 

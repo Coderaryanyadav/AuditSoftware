@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 cd "$(dirname "$0")"
 
-echo "=== SENTINEL RBIA — Starting Production Stack ==="
+echo "=== PRAMAAN — Starting Production Stack ==="
 
 if [ ! -f .env ]; then
   cp .env.example .env
@@ -19,7 +19,7 @@ if ! docker info >/dev/null 2>&1; then
     echo "[INFO] Starting Docker Desktop..."
     open -a Docker
   fi
-  for i in $(seq 1 20); do
+  for _ in $(seq 1 20); do
     docker info >/dev/null 2>&1 && break
     sleep 2
   done
@@ -33,16 +33,25 @@ fi
 docker compose up --build -d
 
 echo "[INFO] Waiting for backend health check..."
-for i in $(seq 1 20); do
-  curl -sf http://localhost:8000/health >/dev/null 2>&1 && break
+HEALTHY=0
+for _ in $(seq 1 20); do
+  if curl -sf http://localhost:8000/healthz >/dev/null 2>&1; then
+    HEALTHY=1
+    break
+  fi
   sleep 2
 done
 
+if [ "$HEALTHY" -ne 1 ]; then
+  echo "[ERROR] Backend health check failed after 40s. Check 'docker compose logs backend'."
+  exit 1
+fi
+
 echo ""
-echo "SENTINEL RBIA is live:"
+echo "PRAMAAN is live:"
 echo "  App:     http://localhost:3000"
-echo "  API:     http://localhost:8000/docs"
-echo "  Mailpit: http://localhost:8025"
+echo "  API:     http://localhost:8000/docs (dev only)"
+echo "  Mailpit: http://localhost:8025 (dev profile only)"
 echo ""
 
 if command -v open >/dev/null 2>&1; then
