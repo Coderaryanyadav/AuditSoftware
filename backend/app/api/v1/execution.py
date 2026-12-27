@@ -112,11 +112,16 @@ async def launch_audit(
 ):
     if payload.start_date and payload.target_end_date and payload.target_end_date < payload.start_date:
         raise HTTPException(status_code=422, detail="target_end_date cannot be earlier than start_date.")
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == payload.entity_id))).scalar_one_or_none()
+    if not ent:
+        raise HTTPException(status_code=404, detail="Entity not found.")
     did = await generate_display_id(session, "AUD", year=utc_now().year)
     mandatory_100 = False
     comp_rating = None
     if payload.plan_id:
-        plan = (await session.execute(select(AnnualAuditPlan).where(AnnualAuditPlan.id == payload.plan_id))).scalar_one_or_none()
+        from app.models.rbia import EntityRiskAssessment
+
+        plan = (await session.execute(select(AnnualAuditPlan).where(AnnualAuditPlan.id == payload.plan_id).with_for_update())).scalar_one_or_none()
         if not plan:
             raise HTTPException(status_code=404, detail="Annual audit plan not found.")
         if plan.entity_id != payload.entity_id:
@@ -124,6 +129,12 @@ async def launch_audit(
         if plan.status in ("IN_PROGRESS", "COMPLETED"):
             raise HTTPException(status_code=409, detail=f"Annual audit plan is already {plan.status}.")
         mandatory_100 = plan.mandatory_100_pct_testing
+        if plan.era_id:
+            comp_rating = (
+                await session.execute(
+                    select(EntityRiskAssessment.composite_rating).where(EntityRiskAssessment.id == plan.era_id)
+                )
+            ).scalar_one_or_none()
         plan.status = "IN_PROGRESS"
     aud = Audit(
         display_id=did,
@@ -310,6 +321,22 @@ async def update_residual_risk(
     sr.control_effectiveness = eff
     sr.manager_signed_off = False
     sr.manager_signed_off_by = None
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AUD",
+        action_type="UPDATE",
+        record_id=aud.display_id,
+        audit_id_context=aud.display_id,
+        new_value_json={
+            "scope_risk_id": sr.id,
+            "residual_matrix_cell": placement.matrix_cell,
+            "residual_risk_score": placement.risk_score,
+            "control_effectiveness": eff,
+            "manager_signed_off_reset": True,
+        },
+    )
     await session.commit()
     return {"ok": True, "residual_matrix_cell": placement.matrix_cell, "residual_risk_score": placement.risk_score}
 
@@ -333,6 +360,16 @@ async def sign_off_scope_risk(
         raise HTTPException(status_code=404, detail="Scoped risk not found.")
     sr.manager_signed_off = True
     sr.manager_signed_off_by = principal.email
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AUD",
+        action_type="APPROVE",
+        record_id=aud.display_id,
+        audit_id_context=aud.display_id,
+        new_value_json={"scope_risk_id": sr.id, "manager_signed_off": True},
+    )
     await session.commit()
     return {"ok": True}
 
@@ -498,6 +535,8 @@ async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateI
         raise HTTPException(status_code=422, detail="exceptions_count cannot exceed sample_size.")
     if res == "PASS" and payload.sample_size == 0:
         raise HTTPException(status_code=422, detail="Cannot mark checklist PASS with sample_size of 0.")
+    if res == "PASS" and payload.exceptions_count > 0:
+        raise HTTPException(status_code=422, detail="Cannot mark checklist PASS when exceptions_count > 0.")
     aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
