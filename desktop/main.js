@@ -32,17 +32,21 @@ function saveConfig(cfg) {
 
 function checkBackendHealth(url) {
   return new Promise((resolve) => {
-    const target = `${url.replace(/\/$/, "")}/health`;
-    const mod = target.startsWith("https://") ? https : http;
-    const req = mod.get(target, { timeout: 3000 }, (res) => {
-      resolve(res.statusCode >= 200 && res.statusCode < 400);
-      res.resume();
-    });
-    req.on("error", () => resolve(false));
-    req.on("timeout", () => {
-      req.destroy();
+    try {
+      const target = `${String(url || "").replace(/\/$/, "")}/health`;
+      const mod = target.startsWith("https://") ? https : http;
+      const req = mod.get(target, { timeout: 3000 }, (res) => {
+        resolve(res.statusCode >= 200 && res.statusCode < 400);
+        res.resume();
+      });
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+    } catch {
       resolve(false);
-    });
+    }
   });
 }
 

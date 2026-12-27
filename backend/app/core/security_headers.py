@@ -14,8 +14,19 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.core.config import get_settings
 
 logger = logging.getLogger("sfb_rbia.security")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(_handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 settings = get_settings()
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
+_MAGIC_TOKEN_PATH_RE = re.compile(r"(/magic/)[^/]+")
+
+
+def _safe_log_path(path: str) -> str:
+    return _MAGIC_TOKEN_PATH_RE.sub(r"\1[REDACTED]", path)
 
 SECURITY_HEADERS = {
     "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
@@ -57,7 +68,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                     "CSRF_ORIGIN_BLOCKED",
                     request_id=request_id,
                     method=request.method,
-                    path=request.url.path,
+                    path=_safe_log_path(request.url.path),
                     origin=origin,
                 )
                 resp = JSONResponse(
@@ -70,8 +81,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
         except Exception:
-            logger.exception("UNHANDLED_EXCEPTION path=%s request_id=%s", request.url.path, request_id)
-            log_security_event("UNHANDLED_EXCEPTION", request_id=request_id, path=request.url.path)
+            safe_path = _safe_log_path(request.url.path)
+            logger.exception("UNHANDLED_EXCEPTION path=%s request_id=%s", safe_path, request_id)
+            log_security_event("UNHANDLED_EXCEPTION", request_id=request_id, path=safe_path)
             response = JSONResponse(
                 status_code=500,
                 content={"detail": "Internal server error.", "request_id": request_id},
@@ -87,6 +99,6 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                 request_id=request_id,
                 status=response.status_code,
                 method=request.method,
-                path=request.url.path,
+                path=_safe_log_path(request.url.path),
             )
         return response

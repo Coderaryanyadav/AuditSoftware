@@ -25,8 +25,8 @@ MAGIC_PREFIXES: dict[str, tuple[bytes, ...]] = {
 
 def validate_upload(filename: str, data: bytes) -> dict[str, str]:
     """Validate uploaded bytes and return safe UUID storage name + server-side SHA-256."""
-    if not filename or ".." in filename or "/" in filename or "\\" in filename:
-        raise ValueError("Path traversal or invalid filename rejected.")
+    if not filename or ".." in filename or "/" in filename or "\\" in filename or any(ord(ch) < 32 for ch in filename):
+        raise ValueError("Path traversal, control characters, or invalid filename rejected.")
 
     suffixes = [s.lower() for s in Path(filename).suffixes]
     # Allow dots in legitimate filenames (e.g. RBI.2026.Circular.pdf) while blocking executable double extensions
@@ -79,7 +79,7 @@ def is_safe_llm_url(url: str) -> bool:
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
     host = parsed.hostname.strip().lower()
-    if host == "metadata.google.internal" or host.endswith(".internal"):
+    if host in ("metadata.google.internal", "100.100.100.200", "169.254.170.2") or host.endswith(".internal"):
         return False
     try:
         ip = ipaddress.ip_address(host)

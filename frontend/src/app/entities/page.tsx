@@ -166,11 +166,19 @@ export default function EntitiesPage() {
                     </td>
                     <td className="px-5 py-3 font-mono text-[11px] tabular-nums text-slate-700">{e.last_closed_audit_date ?? "Never (Day-1)"}</td>
                     <td className="px-5 py-3">
-                      {e.last_closed_audit_date ? (
-                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">ACTIVE</span>
-                      ) : (
-                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">DAY1_UNAUDITED</span>
-                      )}
+                      {(() => {
+                        if (!e.last_closed_audit_date) {
+                          return <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">DAY1_UNAUDITED</span>;
+                        }
+                        const months = Math.floor((Date.now() - new Date(e.last_closed_audit_date).getTime()) / (1000 * 60 * 60 * 24 * 30.4375));
+                        if (months >= 36) {
+                          return <span className="rounded-full border border-rose-300 bg-rose-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-rose-800">BREACH_36M</span>;
+                        }
+                        if (months >= 30) {
+                          return <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">WATCH_{months}M</span>;
+                        }
+                        return <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">ACTIVE</span>;
+                      })()}
                     </td>
                   </tr>
                 ))}

@@ -7,7 +7,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-rbia_app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_prod}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - rbia_pgdata:/var/lib/postgresql/data
     mem_limit: 1024m
@@ -21,9 +21,12 @@ services:
   mailpit:
     image: axllent/mailpit:latest
     container_name: sfb_rbia_mailpit
+    profiles: ["dev"]
     ports:
-      - "1025:1025"
-      - "8025:8025"
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    mem_limit: 256m
+    cpus: 0.5
 
   backend:
     build:
@@ -34,8 +37,11 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rbia_app}:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/${POSTGRES_DB:-sfb_rbia}
+      UPLOAD_DIR: /app/uploads
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - rbia_uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -48,9 +54,11 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     container_name: sfb_rbia_frontend
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
       - "3000:3000"
     depends_on:
@@ -60,3 +68,4 @@ services:
 
 volumes:
   rbia_pgdata:
+  rbia_uploads:

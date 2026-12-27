@@ -23,7 +23,7 @@ from app.api.v1 import (
     upgrades,
 )
 from app.core.config import get_settings
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, engine
 from app.core.security_headers import SecurityHeadersMiddleware
 from app.core.time_utils import utc_now
 
@@ -52,6 +52,7 @@ async def lifespan(_app: FastAPI):
     except Exception:
         logger.exception("Failed to ensure monthly audit_logs partitions on startup")
     yield
+    await engine.dispose()
 
 
 _is_prod = settings.app_env.strip().lower() == "production"
@@ -65,7 +66,7 @@ app = FastAPI(
     openapi_url="/openapi.json" if _enable_docs else None,
 )
 app.add_middleware(SecurityHeadersMiddleware)
-cors_origins = [settings.frontend_origin]
+cors_origins = [settings.frontend_origin.rstrip("/")]
 if settings.app_env.strip().lower() in ("development", "dev", "local"):
     for dev_origin in ("http://localhost:3000", "http://127.0.0.1:3000"):
         if dev_origin not in cors_origins:
@@ -104,7 +105,9 @@ async def readiness():
     except Exception:
         return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})
 
-    usage = shutil.disk_usage("/")
+    upload_dir = os.getenv("UPLOAD_DIR", "/app/uploads")
+    usage_path = upload_dir if os.path.exists(upload_dir) else "/"
+    usage = shutil.disk_usage(usage_path)
     free_pct = (usage.free * 100) // max(usage.total, 1)
     checks["disk_free_pct"] = free_pct
     if free_pct < 5:

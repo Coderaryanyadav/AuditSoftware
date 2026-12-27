@@ -98,7 +98,7 @@ export default function UsersAdminPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = "sentinel_rbia_full_bank_export.zip";
+      a.download = "pramaan_full_bank_export.zip";
       a.click();
       URL.revokeObjectURL(url);
       setMsg("Full bank export ZIP downloaded and logged in WORM audit trail.");

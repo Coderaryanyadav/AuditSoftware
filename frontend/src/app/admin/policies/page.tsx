@@ -41,8 +41,8 @@ interface PolicyConfig {
 const RBI_DEFAULTS: PolicyConfig = {
   version: 0,
   policy_configured: false,
-  bank_name: "Jana Small Finance Bank",
-  primary_domain: "jana.bank.in",
+  bank_name: "Small Finance Bank",
+  primary_domain: "yourbank.com",
   financial_year_start_month: 4,
   currency_symbol: "₹",
   low_max: "1.66",
