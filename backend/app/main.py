@@ -30,7 +30,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0011_part2_schema_hardening"
+EXPECTED_ALEMBIC_HEAD = "0012_v21_status_and_kra_unique"
 
 
 @asynccontextmanager

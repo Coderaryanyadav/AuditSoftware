@@ -38,8 +38,8 @@
 | P2-05 | `0004` | Missing date/range & self-reference `CHECK`s | YES | `ck_ext_dates`, `ck_ts_man_days`, `ck_obs_no_self_carry`, `ck_std_no_self_supersede` (`0011`) |
 | P2-06 | `0005` | Zero DB-level validation on policy columns | YES | `ck_bpc_cutoffs_order`, `ck_bpc_ceilings`, `ck_bpc_nonneg_deductions`, `ck_bpc_auth_bounds` (`0009`) |
 | P2-07 | `0006` | Missing partial unique index for personal layouts | YES | `uq_dashboard_layouts_user_tab` (`0011`, `42e5e8d`) |
-| P2-08 | `0008` | Missing `CHAR(18)` regex & quarter/status checks | PARTIAL | Regex + `ck_kra_quarter` + `ck_blk_target_module` + `ck_kra_score_range` added (`0008`/`0011`); status checks open |
-| P2-09 | `0008` | Missing unique constraint on quarterly `kra_scorecards` | NO | Not yet added |
+| P2-08 | `0008` | Missing `CHAR(18)` regex & quarter/status checks | YES | Regex + `ck_kra_quarter` + `ck_blk_target_module` + `ck_kra_score_range` + `ck_knf_status` + `ck_blk_status` (`0008`, `0011`, `0012`) |
+| P2-09 | `0008` | Missing unique constraint on quarterly `kra_scorecards` | YES | `uq_kra_fy_q_owner` added in `0012` |
 | P2-10 | `0007` | Fragile `statement.split()[5]` in `downgrade()` | NO | Not yet refactored to `(name, ddl)` tuples |
 
 ## Part 3 — `deps.py` & `admin.py`
@@ -61,14 +61,14 @@
 | ID | Area | Issue Summary | Fixed? | Evidence / Commit |
 |---|---|---|---|---|
 | P4-01 | `auth.py`, `security.py` | Corporate NAT lockout (`email OR ip` max 3) | YES | Separate per-email limit & higher per-IP ceiling (`5042192`) |
-| P4-02 | `auth.py` | OTP committed before SMTP delivery | NO | Reordering commit after SMTP send open |
+| P4-02 | `auth.py` | OTP committed before SMTP delivery | YES | `send_smtp_email()` runs before `session.commit()` on portal login |
 | P4-03 | `auth.py` | User/domain enumeration via distinct 403s | NO | Uniform anti-enumeration response open |
 | P4-04 | `auth.py` | Missing `FOR UPDATE` on magic upload/ownership | YES | `.with_for_update()` added (`a68b40c`) |
 | P4-05 | `auth.py` | Missing `FINALIZED` guard & non-atomic write in magic upload | YES | `FINALIZED` check + atomic `os.replace()` (`a68b40c`, `5042192`) |
 | P4-06 | `auth.py` | `OPEN_DEEMED_ACCEPTED` overwritten via magic link | YES | Rejects whenever `ownership_status != "PENDING"` (`5042192`) |
 | P4-07 | `auth.py` | Missing `DomainWhitelist` check in `magic_request_otp` | YES | Re-checks `DomainWhitelist` before SMTP (`5042192`) |
 | P4-08 | `auth.py` | Missing `audit_logs` on `magic_refine_map` & LLM throttle | PARTIAL | `AI_ACTION` logged (`5042192`); per-user LLM rate limit open |
-| P4-09 | `ai.py` | Unvalidated LLM JSON & prompt delimiters | NO | Pydantic output schema & delimiters open |
+| P4-09 | `ai.py` | Unvalidated LLM JSON & prompt delimiters | YES | `<untrusted_input>` delimiters + strict key sanitization |
 | P4-10 | `audit_logs.py` | UTC date boundary drift & unescaped `ILIKE` | YES | `Asia/Kolkata` boundaries + `_escape_like()` (`5042192`) |
 | P4-11 | `audit_logs.py` | Leading-whitespace formula injection in `_csv_safe` | YES | `s.lstrip()` + `\t/\r/\n` check (`5042192`) |
 
@@ -115,8 +115,8 @@
 | P7-06 | `planning.py` | Matrix A–I duplicates entities & misses Cell C escalation | YES | Latest ERA per entity + Cell C parity (`c5723b1`) |
 | P7-07 | `planning.py` | Concurrency race & hardcoded cycles in `auto_generate_annual_plan` | PARTIAL | `pg_advisory_xact_lock(724092)` (`dce6654`); policy cycles & `next_audit_due` open |
 | P7-08 | `remediation.py` | Status enum conflict & missing row lock / role gate on close | PARTIAL | `FOR UPDATE` + `Audit_Manager`/`HIA_CAE` gate (`c5723b1`); enum split open |
-| P7-09 | `planning.py` | `ARCHIVED` methodologies still mutable | PARTIAL | Blocked in `upload_methodology_minutes` (`c5723b1`) |
-| P7-10 | `planning.py` | `clone_methodology` creates duplicate version numbers | NO | `MAX(version) + 1` fix open |
+| P7-09 | `planning.py` | `ARCHIVED` methodologies still mutable | YES | Blocked in `load_sfb_benchmark` & `upload_methodology_minutes` |
+| P7-10 | `planning.py` | `clone_methodology` creates duplicate version numbers | YES | Uses `MAX(version) + 1` per lineage name |
 | P7-11 | `planning.py` | `create_methodology` ignores `bank_policy_config` cutoffs | NO | Policy default lookup open |
 | P7-12 | `remediation.py` | Unvalidated `raising_workpaper_url`, bounds & IP/UA log | NO | Hardening enhancement open |
 | P7-13 | `planning.py` | N+1 query in `list_methodologies` | NO | Performance optimization open |

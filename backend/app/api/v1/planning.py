@@ -244,8 +244,8 @@ async def load_sfb_benchmark(
     mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
-    if mth.status == "ACB_APPROVED_LOCKED":
-        raise HTTPException(status_code=409, detail="Locked methodology cannot be mutated. Clone to v2.0.")
+    if mth.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="Only DRAFT methodologies can load benchmark weights.")
     params = (
         await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
     ).scalars().all()
@@ -280,8 +280,8 @@ async def update_methodology_weights(
     mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
-    if mth.status == "ACB_APPROVED_LOCKED":
-        raise HTTPException(status_code=409, detail="Locked methodology cannot be mutated. Clone to v2.0.")
+    if mth.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="Only DRAFT methodologies can load benchmark weights.")
     params = (
         await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
     ).scalars().all()
@@ -570,11 +570,14 @@ async def clone_methodology(
     src = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
     if not src:
         raise HTTPException(status_code=404, detail="Methodology not found.")
+    max_ver = (
+        await session.execute(select(func.coalesce(func.max(RbiaMethodology.version), 0)).where(RbiaMethodology.name == src.name))
+    ).scalar_one()
     did = await generate_display_id(session, "MTH", year=utc_now().year)
     cloned = RbiaMethodology(
         display_id=did,
         name=src.name,
-        version=src.version + 1,
+        version=int(max_ver) + 1,
         status="DRAFT",
         cutoff_low_max=src.cutoff_low_max,
         cutoff_medium_max=src.cutoff_medium_max,

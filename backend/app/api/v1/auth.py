@@ -85,13 +85,12 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
             request_ip=ip,
         )
     )
-    await session.commit()
-
     await send_smtp_email(
         recipient=email,
-        subject="SFB RBIA — 6-Digit Login OTP",
+        subject="PRAMAAN — 6-Digit Login OTP",
         body_text=f"Your verification code is {otp}. Expires in {ttl} minutes.",
     )
+    await session.commit()
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
 
 
