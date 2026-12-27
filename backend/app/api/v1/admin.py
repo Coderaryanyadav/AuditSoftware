@@ -178,7 +178,7 @@ async def add_domain(
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may manage domain whitelist.")
     clean_domain = payload.domain.strip().lower().lstrip("@")
     if not clean_domain or not re.match(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", clean_domain):
-        raise HTTPException(status_code=422, detail="Invalid domain format (e.g. yourbank.com or jana.bank.in).")
+        raise HTTPException(status_code=422, detail="Invalid domain format (e.g. yourbank.com or bank.in).")
     existing_domain = (
         await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == clean_domain))
     ).scalar_one_or_none()
