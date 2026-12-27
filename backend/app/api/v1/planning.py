@@ -616,12 +616,18 @@ async def create_era(
     inputs_log: list[dict] = []
 
     for p in params:
-        raw_score = score_map.get(p.param_number, 1)
-        if not (1 <= raw_score <= 3):
-            raise HTTPException(status_code=422, detail=f"Parameter {p.param_number} score must be between 1 and 3.")
         # Day-1 Unaudited Default Rule: Params (1) & (7) auto-default to 3
         if ent.last_closed_audit_date is None and p.param_number in (1, 7):
             raw_score = 3
+        elif p.param_number not in score_map:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Missing required score for RBI Para 22 parameter {p.param_number}.",
+            )
+        else:
+            raw_score = score_map[p.param_number]
+        if not (1 <= raw_score <= 3):
+            raise HTTPException(status_code=422, detail=f"Parameter {p.param_number} score must be between 1 and 3.")
         if p.axis == "INHERENT":
             inh_entries.append((raw_score, p.weightage_pct))
         elif p.axis == "CONTROL":

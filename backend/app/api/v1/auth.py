@@ -381,6 +381,11 @@ async def magic_upload_evidence(
         raise HTTPException(status_code=403, detail="ACB_Board_ReadOnly is restricted to read-only access.")
     if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target IND.")
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id))).scalar_one_or_none()
+    if not ind:
+        raise HTTPException(status_code=404, detail="Indent not found.")
+    if ind.status in ("SUBMITTED", "VERIFIED"):
+        raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
     _MAX_BYTES = 25 * 1024 * 1024
     raw = await file.read(_MAX_BYTES + 1)
     if len(raw) > _MAX_BYTES:
@@ -395,11 +400,6 @@ async def magic_upload_evidence(
     upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
     upload_dir.mkdir(parents=True, exist_ok=True)
     (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id))).scalar_one_or_none()
-    if not ind:
-        raise HTTPException(status_code=404, detail="Indent not found.")
-    if ind.status in ("SUBMITTED", "VERIFIED"):
-        raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email

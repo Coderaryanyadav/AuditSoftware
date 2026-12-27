@@ -227,6 +227,11 @@ async def add_scope_risk(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot add scoped risks to a FINALIZED audit.")
     try:
         m = compute_inherent_magnitude(payload.p1_fin, payload.p2_reg, payload.p3_ops, payload.p4_rep, payload.p5_cust)
         placement = place_on_mf_matrix(m, payload.frequency)
@@ -447,6 +452,8 @@ async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateI
         raise HTTPException(status_code=422, detail="sample_size cannot exceed population_size.")
     if payload.exceptions_count > payload.sample_size:
         raise HTTPException(status_code=422, detail="exceptions_count cannot exceed sample_size.")
+    if res == "PASS" and payload.sample_size == 0:
+        raise HTTPException(status_code=422, detail="Cannot mark checklist PASS with sample_size of 0.")
     chk = (await session.execute(select(AuditChecklist).where(AuditChecklist.id == chk_id, AuditChecklist.audit_id == audit_id))).scalar_one_or_none()
     if not chk:
         raise HTTPException(status_code=404, detail="Checklist not found.")
