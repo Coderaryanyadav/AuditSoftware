@@ -10,7 +10,7 @@ from app.core.database import get_db
 from app.core.policy import policy_int
 from app.core.security import set_session_cookie, sha256_hex
 from app.core.time_utils import utc_now
-from app.models.foundation import AuthSession, User
+from app.models.foundation import AuthSession, DomainWhitelist, User
 
 settings = get_settings()
 
@@ -45,6 +45,11 @@ async def get_current_principal(
         ).scalar_one_or_none()
         if not user_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account has been deactivated.")
+    email_domain = sess.actor_email.split("@")[-1].strip().lower()
+    if not (
+        await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == email_domain))
+    ).scalar_one_or_none():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Email domain is no longer whitelisted.")
     # Throttle sliding-session DB writes to avoid write locks on rapid read-only GETs
     if request.method != "GET" or (now - sess.last_activity_utc).total_seconds() >= 60:
         sess.last_activity_utc = now
