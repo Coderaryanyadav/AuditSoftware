@@ -36,8 +36,8 @@ def _clamd_scan(host: str, port: int, data: bytes) -> None:
                 sock.sendall(struct.pack("!I", len(chunk)) + chunk)
             sock.sendall(struct.pack("!I", 0))
             reply = b""
-            while not reply.endswith(b"\0"):
-                part = sock.recv(4096)
+            while not reply.endswith(b"\0") and len(reply) < 4096:
+                part = sock.recv(4096 - len(reply))
                 if not part:
                     break
                 reply += part
@@ -70,13 +70,23 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
     if ext in MAGIC_PREFIXES and not any(data.startswith(sig) for sig in MAGIC_PREFIXES[ext]):
         raise ValueError(f"File content magic bytes do not match declared extension '{ext}'.")
 
-    # OOXML / ZIP central-directory verification for .docx and .xlsx
+    # OOXML / ZIP central-directory & zip-bomb verification for .docx and .xlsx
     if ext in (".docx", ".xlsx"):
         import io
         import zipfile
 
-        if not zipfile.is_zipfile(io.BytesIO(data)):
-            raise ValueError(f"File content is not a valid OOXML/ZIP archive for '{ext}'.")
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                names = set(zf.namelist())
+                if "[Content_Types].xml" not in names:
+                    raise ValueError(f"Uploaded '{ext}' archive is missing [Content_Types].xml.")
+                expected_part = "word/document.xml" if ext == ".docx" else "xl/workbook.xml"
+                if expected_part not in names:
+                    raise ValueError(f"Uploaded '{ext}' archive is missing {expected_part}.")
+                if sum(info.file_size for info in zf.infolist()) > 100 * 1024 * 1024:
+                    raise ValueError(f"Uploaded '{ext}' exceeds 100 MB uncompressed limit (zip-bomb guard).")
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"File content is not a valid OOXML/ZIP archive for '{ext}'.") from exc
 
     # Text/binary guard for CSV uploads (block renamed executables)
     if ext == ".csv":
@@ -120,6 +130,8 @@ def is_safe_llm_url(url: str) -> bool:
         return False
 
     def _is_ip_allowed(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
         if str(ip_obj) in blocked_ips:
             return False
         if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:

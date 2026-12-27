@@ -69,8 +69,8 @@ def compute_100_point_audit_rating(
     if high_obs_count < 0 or medium_obs_count < 0 or low_obs_count < 0 or repeat_obs_count < 0:
         raise ValueError("Observation counts cannot be negative.")
     chk_fail = Decimal(str(chk_failure_rate_pct))
-    if chk_fail < Decimal("0.00") or chk_fail > Decimal("100.00"):
-        raise ValueError("chk_failure_rate_pct must be between 0.00 and 100.00.")
+    if not chk_fail.is_finite() or chk_fail < Decimal("0.00") or chk_fail > Decimal("100.00"):
+        raise ValueError("chk_failure_rate_pct must be a finite decimal between 0.00 and 100.00.")
     d = {"high": Decimal("15.00"), "medium": Decimal("5.00"), "low": Decimal("1.00"),
          "repeat": Decimal("5.00"), "chk": Decimal("0.50"), "cap": Decimal("69.99"), **(deductions or {})}
     score = Decimal("100.00")
@@ -81,6 +81,9 @@ def compute_100_point_audit_rating(
     score -= chk_fail * d["chk"]
 
     score = max(score, Decimal("0.00"))
+    # Anti-dilution guardrail: apply cap BEFORE deriving H/M/L rating so score & tier always agree
+    if high_obs_count >= 1:
+        score = min(score, d["cap"])
     score = score.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
     if score >= Decimal("80.00"):
@@ -90,11 +93,8 @@ def compute_100_point_audit_rating(
     else:
         rating = "H"  # High Risk / Unsatisfactory
 
-    # Anti-dilution guardrail: >=1 High OBS caps score at 69.99 and prevents rating from being L (Low Risk)
-    if high_obs_count >= 1:
-        score = min(score, d["cap"])
-        if rating == "L":
-            rating = "M"
+    if high_obs_count >= 1 and rating == "L":
+        rating = "M"
     if high_obs_count >= 2:
         rating = "H"
 
