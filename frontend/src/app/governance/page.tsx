@@ -20,15 +20,15 @@ const TAB_LABELS: Record<TabKey, string> = {
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const MATRIX_CONFIG: { key: string; title: string; bg: string; text: string }[] = [
-  { key: "C", title: "Extremely High", bg: "bg-[#DC2626]", text: "text-white" },
-  { key: "B", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
   { key: "A", title: "High", bg: "bg-[#F97316]", text: "text-white" },
-  { key: "F", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
-  { key: "E", title: "High", bg: "bg-[#F97316]", text: "text-white" },
+  { key: "B", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
+  { key: "C", title: "Extremely High", bg: "bg-[#DC2626]", text: "text-white" },
   { key: "D", title: "Medium", bg: "bg-[#FCD34D]", text: "text-slate-900" },
-  { key: "I", title: "High", bg: "bg-[#F97316]", text: "text-white" },
-  { key: "H", title: "Medium", bg: "bg-[#FCD34D]", text: "text-slate-900" },
+  { key: "E", title: "High", bg: "bg-[#F97316]", text: "text-white" },
+  { key: "F", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
   { key: "G", title: "Low", bg: "bg-[#0D9488]", text: "text-white" },
+  { key: "H", title: "Medium", bg: "bg-[#FCD34D]", text: "text-slate-900" },
+  { key: "I", title: "High", bg: "bg-[#F97316]", text: "text-white" },
 ];
 
 export default function GovernancePortalPage() {
@@ -38,15 +38,44 @@ export default function GovernancePortalPage() {
   const [metrics, setMetrics] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<"pptx" | "pdf" | null>(null);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
+    setMetrics(null);
     setError(null);
-    apiFetch<Record<string, unknown>>(`/api/v1/governance/metrics/${tab}`)
-      .then(setMetrics)
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load governance metrics."))
-      .finally(() => setLoading(false));
-  }, [tab]);
+    const qs = tab === "D2" ? `?financial_year=${encodeURIComponent(financialYear)}` : "";
+    apiFetch<Record<string, unknown>>(`/api/v1/governance/metrics/${tab}${qs}`)
+      .then((res) => { if (active) setMetrics(res); })
+      .catch((err) => { if (active) setError(err instanceof Error ? err.message : "Failed to load governance metrics."); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [tab, financialYear]);
+
+  async function handleExport(fmt: "pptx" | "pdf") {
+    setError(null);
+    setExporting(fmt);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/governance/export/${fmt}`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ACB_Governance_5_Slide_Pack.${fmt}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setExporting(null);
+    }
+  }
 
   return (
     <AppShell>
@@ -75,27 +104,33 @@ export default function GovernancePortalPage() {
           >
             {["Q1", "Q2", "Q3", "Q4"].map((q) => <option key={q} value={q}>Quarter: {q}</option>)}
           </select>
-          <a
-            href={`${API_BASE}/api/v1/governance/export/pptx`}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/30 bg-white/10 px-3 font-medium text-white hover:bg-white/20"
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={() => handleExport("pptx")}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/30 bg-white/10 px-3 font-medium text-white hover:bg-white/20 disabled:opacity-50"
           >
-            ↓ 5-Slide PPTX
-          </a>
-          <a
-            href={`${API_BASE}/api/v1/governance/export/pdf`}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 font-semibold text-[#0F2540] hover:bg-slate-100"
+            {exporting === "pptx" ? "Exporting…" : "↓ 5-Slide PPTX"}
+          </button>
+          <button
+            type="button"
+            disabled={exporting !== null}
+            onClick={() => handleExport("pdf")}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-white px-3 font-semibold text-[#0F2540] hover:bg-slate-100 disabled:opacity-50"
           >
-            ↓ 5-Slide PDF
-          </a>
+            {exporting === "pdf" ? "Exporting…" : "↓ 5-Slide PDF"}
+          </button>
         </div>
       </div>
 
       {/* Equal-Width 5-Tab Bar */}
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+      <div role="tablist" aria-label="ACB Governance Portal Tabs" className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
         {TABS.map((t) => (
           <button
             key={t}
             type="button"
+            role="tab"
+            aria-selected={tab === t}
             onClick={() => setTab(t)}
             className={`rounded-lg px-3 py-2.5 text-center text-xs font-semibold transition-colors ${
               tab === t
@@ -109,7 +144,7 @@ export default function GovernancePortalPage() {
       </div>
 
       {error && (
-        <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">{error}</div>
+        <div role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">{error}</div>
       )}
 
       {loading || !metrics ? (
