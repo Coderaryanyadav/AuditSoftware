@@ -56,8 +56,8 @@ async def lifespan(_app: FastAPI):
     await engine.dispose()
 
 
-_is_prod = settings.app_env.strip().lower() == "production"
-_enable_docs = (not _is_prod) or (os.getenv("ENABLE_API_DOCS", "false").lower() == "true")
+_is_dev = settings.app_env.strip().lower() in ("development", "dev", "local")
+_enable_docs = settings.enable_api_docs or _is_dev
 app = FastAPI(
     title="PRAMAAN RBIA Production API",
     version="1.0.0",
@@ -77,7 +77,7 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["*"],
+    allow_headers=["Content-Type", "X-Request-ID", "X-Requested-With"],
 )
 
 
@@ -104,10 +104,14 @@ async def readiness():
             if ver != EXPECTED_ALEMBIC_HEAD:
                 return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
             now = utc_now()
+            ny, nm = automation._month_add(now.year, now.month, 1)
             cur_part = f"audit_logs_{now.year}_{now.month:02d}"
-            part_exists = (await session.execute(text("SELECT to_regclass(:p)"), {"p": cur_part})).scalar_one_or_none()
-            checks["audit_log_partition"] = cur_part if part_exists else "missing"
-            if not part_exists:
+            nxt_part = f"audit_logs_{ny}_{nm:02d}"
+            cur_exists = (await session.execute(text("SELECT to_regclass(:p)"), {"p": cur_part})).scalar_one_or_none()
+            nxt_exists = (await session.execute(text("SELECT to_regclass(:p)"), {"p": nxt_part})).scalar_one_or_none()
+            checks["audit_log_partition"] = cur_part if cur_exists else "missing"
+            checks["next_audit_log_partition"] = nxt_part if nxt_exists else "missing"
+            if not cur_exists or not nxt_exists:
                 return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
     except Exception:
         return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})

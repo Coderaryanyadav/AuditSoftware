@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "llama3.1:8b"
     llm_timeout_seconds: int = 30
+    enable_api_docs: bool = False
 
     @model_validator(mode="after")
     def _validate_production_secrets(self) -> "Settings":

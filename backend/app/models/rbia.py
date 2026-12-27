@@ -240,7 +240,7 @@ class Observation(Base):
     severity: Mapped[str] = mapped_column(CHAR(1), nullable=False)
     is_repeat_finding: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     observation_owner_email: Mapped[str] = mapped_column(String(320), nullable=False)
-    ownership_status: Mapped[str] = mapped_column(String(20), nullable=False, default="PENDING")
+    ownership_status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING")
     raising_workpaper_url: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(28), nullable=False, default="OPEN")
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
