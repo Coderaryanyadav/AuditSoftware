@@ -16,7 +16,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-docker compose up --build -d
+docker compose --profile dev up --build -d
 if errorlevel 1 (
   echo [ERROR] docker compose failed.
   pause

@@ -217,11 +217,14 @@ def evaluate_risk_exposure(
     *,
     prior_inherent_score: Decimal | None = None,
     prior_control_score: Decimal | None = None,
+    cutoff_low_max: Decimal | None = None,
+    cutoff_medium_max: Decimal | None = None,
 ) -> ExposureResult:
     inh_score = compute_weighted_axis_score(inherent_entries)
     ctl_score = compute_weighted_axis_score(control_entries)
-    inh_rating = rating_from_numeric_score(inh_score)
-    ctl_rating = rating_from_numeric_score(ctl_score)
+    cutoffs = {"cutoff_low_max": cutoff_low_max, "cutoff_medium_max": cutoff_medium_max}
+    inh_rating = rating_from_numeric_score(inh_score, **cutoffs)
+    ctl_rating = rating_from_numeric_score(ctl_score, **cutoffs)
     cell, composite, cycle = RISK_EXPOSURE_MATRIX[(inh_rating, ctl_rating)]
 
     inh_trend = compute_trend(inh_score, prior_inherent_score)

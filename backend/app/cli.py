@@ -5,7 +5,6 @@ Usage:
 """
 import argparse
 import asyncio
-from datetime import date
 
 from sqlalchemy import select
 

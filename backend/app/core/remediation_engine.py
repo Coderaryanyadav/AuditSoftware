@@ -63,6 +63,7 @@ def compute_100_point_audit_rating(
     low_obs_count: int = 0,
     repeat_obs_count: int = 0,
     chk_failure_rate_pct: Decimal = Decimal("0.00"),
+    deductions: dict[str, Decimal] | None = None,
 ) -> dict:
     """Pure-Decimal 100.00-point Control Health Score with anti-dilution guardrail caps."""
     if high_obs_count < 0 or medium_obs_count < 0 or low_obs_count < 0 or repeat_obs_count < 0:
@@ -70,12 +71,14 @@ def compute_100_point_audit_rating(
     chk_fail = Decimal(str(chk_failure_rate_pct))
     if chk_fail < Decimal("0.00") or chk_fail > Decimal("100.00"):
         raise ValueError("chk_failure_rate_pct must be between 0.00 and 100.00.")
+    d = {"high": Decimal("15.00"), "medium": Decimal("5.00"), "low": Decimal("1.00"),
+         "repeat": Decimal("5.00"), "chk": Decimal("0.50"), "cap": Decimal("69.99"), **(deductions or {})}
     score = Decimal("100.00")
-    score -= Decimal(high_obs_count) * Decimal("15.00")
-    score -= Decimal(medium_obs_count) * Decimal("5.00")
-    score -= Decimal(low_obs_count) * Decimal("1.00")
-    score -= Decimal(repeat_obs_count) * Decimal("5.00")
-    score -= chk_fail * Decimal("0.50")
+    score -= Decimal(high_obs_count) * d["high"]
+    score -= Decimal(medium_obs_count) * d["medium"]
+    score -= Decimal(low_obs_count) * d["low"]
+    score -= Decimal(repeat_obs_count) * d["repeat"]
+    score -= chk_fail * d["chk"]
 
     score = max(score, Decimal("0.00"))
     score = score.quantize(TWO_DP, rounding=ROUND_HALF_UP)
@@ -89,7 +92,7 @@ def compute_100_point_audit_rating(
 
     # Anti-dilution guardrail: >=1 High OBS caps score at 69.99 and prevents rating from being L (Low Risk)
     if high_obs_count >= 1:
-        score = min(score, Decimal("69.99"))
+        score = min(score, d["cap"])
         if rating == "L":
             rating = "M"
     if high_obs_count >= 2:

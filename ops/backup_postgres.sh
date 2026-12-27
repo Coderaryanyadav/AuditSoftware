@@ -9,7 +9,7 @@ TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${BACKUP_DIR}/${DB_NAME}_${TIMESTAMP}.sql.gz"
 
 mkdir -p "${BACKUP_DIR}"
-pg_dump -U "${DB_USER}" -d "${DB_NAME}" | gzip > "${OUT_FILE}"
+pg_dump --clean --if-exists -U "${DB_USER}" -d "${DB_NAME}" | gzip > "${OUT_FILE}"
 
 if [[ -n "${BACKUP_PASSPHRASE:-}" ]]; then
   openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_PASSPHRASE \

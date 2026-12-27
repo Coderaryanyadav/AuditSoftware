@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.policy import policy_int
 from app.core.security import set_session_cookie, sha256_hex
 from app.core.time_utils import utc_now
 from app.models.foundation import AuthSession, User
@@ -47,7 +48,10 @@ async def get_current_principal(
     # Throttle sliding-session DB writes to avoid write locks on rapid read-only GETs
     if request.method != "GET" or (now - sess.last_activity_utc).total_seconds() >= 60:
         sess.last_activity_utc = now
-        ttl = settings.magic_session_ttl_minutes if sess.session_tier == "AUDITEE_SCOPED" else settings.session_timeout_minutes
+        if sess.session_tier == "AUDITEE_SCOPED":
+            ttl = settings.magic_session_ttl_minutes
+        else:
+            ttl = await policy_int(session, "session_timeout_minutes", settings.session_timeout_minutes)
         sess.expires_at_utc = now + timedelta(minutes=ttl)
         await session.commit()
         set_session_cookie(response, raw, ttl * 60)

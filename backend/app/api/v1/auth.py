@@ -489,4 +489,5 @@ async def magic_refine_map(
         system_prompt="Polish the auditee action plan into a SMART plan in JSON with key smart_map. Do not invent facts.",
         user_prompt=f"Draft MAP: {payload.draft_comment}",
     )
-    return {"ok": True, "refined_map": refined}
+    smart_map = refined.get("smart_map") if isinstance(refined, dict) else refined
+    return {"ok": True, "refined_map": str(smart_map) if smart_map is not None else ""}

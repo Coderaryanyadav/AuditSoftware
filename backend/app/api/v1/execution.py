@@ -14,8 +14,6 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.email_service import send_smtp_email
 from app.core.execution_engine import compute_inherent_magnitude, place_on_mf_matrix
-
-settings = get_settings()
 from app.core.ids import generate_display_id
 from app.core.remediation_engine import validate_residual_risk_change
 from app.core.security import generate_opaque_token, sha256_hex
@@ -25,6 +23,7 @@ from app.models.foundation import MagicLink
 from app.models.modules import AuditChecklist, AuditIndent, MasterCause, MasterControl, MasterRisk
 from app.models.rbia import AnnualAuditPlan, Audit, AuditEntity, AuditScopeRisk, Observation
 
+settings = get_settings()
 router = APIRouter(prefix="/audits", tags=["execution"])
 
 
@@ -281,6 +280,11 @@ async def update_residual_risk(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Audit is FINALIZED and can no longer be changed.")
     sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
     if not sr:
         raise HTTPException(status_code=404, detail="Scoped risk not found.")
@@ -304,6 +308,8 @@ async def update_residual_risk(
     sr.residual_risk_score = placement.risk_score
     sr.residual_matrix_cell = placement.matrix_cell
     sr.control_effectiveness = eff
+    sr.manager_signed_off = False
+    sr.manager_signed_off_by = None
     await session.commit()
     return {"ok": True, "residual_matrix_cell": placement.matrix_cell, "residual_risk_score": placement.risk_score}
 
@@ -317,6 +323,11 @@ async def sign_off_scope_risk(
 ):
     if principal.role not in ("Audit_Manager", "HIA_CAE"):
         raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may sign off P1-P5 risks.")
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Audit is FINALIZED and can no longer be changed.")
     sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
     if not sr:
         raise HTTPException(status_code=404, detail="Scoped risk not found.")

@@ -29,7 +29,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0006_worm_truncate_and_uniques"
+EXPECTED_ALEMBIC_HEAD = "0007_fk_and_log_indexes"
 
 
 @asynccontextmanager

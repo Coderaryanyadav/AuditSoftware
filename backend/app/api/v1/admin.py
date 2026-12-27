@@ -310,7 +310,7 @@ async def full_bank_export(
     manifest: dict[str, int] = {}
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for tbl in table_names:
-            rows = (await session.execute(text(f'SELECT * FROM "{tbl}"'))).mappings().all()
+            rows = (await session.execute(text(f'SELECT * FROM "{tbl}"'))).mappings().all()  # noqa: S608
             data = [dict(r) for r in rows]
             manifest[tbl] = len(data)
             zf.writestr(f"tables/{tbl}.json", json.dumps(data, indent=2, default=str))
@@ -432,6 +432,7 @@ async def save_policy_config(
     session: AsyncSession = Depends(get_db),
 ):
     from decimal import Decimal, InvalidOperation
+
     from sqlalchemy import text
 
     if principal.role != "HIA_CAE":

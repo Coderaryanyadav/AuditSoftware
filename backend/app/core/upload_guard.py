@@ -1,9 +1,12 @@
 """Secure file upload defense: extension allowlist, magic-byte MIME check, size cap, UUID naming, SHA-256."""
 from __future__ import annotations
 
+import codecs
 import hashlib
 import ipaddress
 import os
+import socket
+import struct
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -21,6 +24,27 @@ MAGIC_PREFIXES: dict[str, tuple[bytes, ...]] = {
     ".jpg": (b"\xff\xd8\xff",),
     ".jpeg": (b"\xff\xd8\xff",),
 }
+
+
+def _clamd_scan(host: str, port: int, data: bytes) -> None:
+    """Stream bytes to clamd (INSTREAM). Anything other than a clean reply rejects the file."""
+    try:
+        with socket.create_connection((host, port), timeout=30) as sock:
+            sock.sendall(b"zINSTREAM\0")
+            for i in range(0, len(data), 65536):
+                chunk = data[i : i + 65536]
+                sock.sendall(struct.pack("!I", len(chunk)) + chunk)
+            sock.sendall(struct.pack("!I", 0))
+            reply = b""
+            while not reply.endswith(b"\0"):
+                part = sock.recv(4096)
+                if not part:
+                    break
+                reply += part
+    except OSError as exc:
+        raise ValueError("Antivirus scan unavailable (failing closed).") from exc
+    if not reply.rstrip(b"\0\n").endswith(b"OK"):
+        raise ValueError("File rejected by antivirus scan.")
 
 
 def validate_upload(filename: str, data: bytes) -> dict[str, str]:
@@ -51,7 +75,8 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
         if b"\x00" in data[:4096]:
             raise ValueError("CSV upload appears to contain binary data.")
         try:
-            data[:8192].decode("utf-8")
+            # A multi-byte character may straddle the 8 KB cut; only a complete file is "final".
+            codecs.getincrementaldecoder("utf-8")().decode(data[:8192], final=len(data) <= 8192)
         except UnicodeDecodeError as exc:
             raise ValueError("CSV upload must be valid UTF-8 text.") from exc
 
@@ -60,6 +85,7 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
         clamd_host = os.getenv("CLAMD_HOST", "").strip()
         if not clamd_host:
             raise ValueError("AV_SCAN_ENABLED=true but CLAMD_HOST is not configured (failing closed).")
+        _clamd_scan(clamd_host, int(os.getenv("CLAMD_PORT", "3310")), data)
 
     safe_name = f"{uuid.uuid4().hex}{ext}"
     digest = hashlib.sha256(data).hexdigest()
