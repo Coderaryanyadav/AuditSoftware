@@ -550,6 +550,18 @@ async def download_audit_report(audit_id: int, fmt: str, request: Request, princ
     f = fmt.lower()
     if f not in ("pptx", "docx", "pdf"):
         raise HTTPException(status_code=400, detail="Format must be pptx, docx, or pdf.")
+    if f == "pptx":
+        content = build_executive_summary_pptx(data)
+        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        fname = f"{aud.display_id}_Executive_Summary.pptx"
+    elif f == "docx":
+        content = build_audit_report_docx(data)
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        fname = f"{aud.display_id}_Audit_Report.docx"
+    else:
+        content = build_audit_report_pdf(data)
+        media_type = "application/pdf"
+        fname = f"{aud.display_id}_Audit_Report.pdf"
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -563,8 +575,4 @@ async def download_audit_report(audit_id: int, fmt: str, request: Request, princ
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    if f == "pptx":
-        return Response(content=build_executive_summary_pptx(data), media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Executive_Summary.pptx"'})
-    if f == "docx":
-        return Response(content=build_audit_report_docx(data), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.docx"'})
-    return Response(content=build_audit_report_pdf(data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.pdf"'})
+    return Response(content=content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{fname}"'})

@@ -55,7 +55,7 @@
 | P3-08 | `admin.py` | `sample_size_map` & `overdue_buckets_days` reset on save | YES | Preserved from prior policy row on save |
 | P3-09 | `admin.py` | Incomplete `audit_logs` diff on policy save | PARTIAL | Non-empty `acb_resolution_note` required; full old/new diff JSON open |
 | P3-10 | `deps.py` | Refreshed cookie lost on direct `StreamingResponse` | NO | Middleware cookie propagation not yet added |
-| P3-11 | `admin.py` | Whitespace-only strings / unwhitelisted domain in `create_user` | NO | Strict Pydantic `min_length` / domain check open |
+| P3-11 | `admin.py` | Whitespace-only strings / unwhitelisted domain in `create_user` | PARTIAL | Blank `full_name`/`department` now rejected (`422`) |
 
 ## Part 4 — `ai.py`, `audit_logs.py`, `auth.py`
 | ID | Area | Issue Summary | Fixed? | Evidence / Commit |
@@ -131,7 +131,7 @@
 | P8-04 | `remediation.py` | Allows adding ACT to `VERIFIED_CLOSED` OBS + no audit log | YES | `409` on closed OBS / `FINALIZED` audit + `write_audit_log` (`2a2e90b`) |
 | P8-05 | `remediation.py` | Missing `obs_id` check & audit log on `add_rca` | YES | `404`, `VERIFIED_CLOSED` `409`, `write_audit_log` (`a68b40c`) |
 | P8-06 | `remediation.py` | Non-atomic writes & missing locks on workpaper uploads | YES | `FOR UPDATE`, `FINALIZED` guard, atomic `os.replace()` on raising & closure uploads |
-| P8-07 | `remediation.py` | Full-table loads & phantom `EXPORT` log in `download_audit_report` | NO | Open |
+| P8-07 | `remediation.py` | Full-table loads & phantom `EXPORT` log in `download_audit_report` | PARTIAL | `EXPORT` audit log moved **after** render |
 | P8-08 | `search.py` | 14 sequential `ILIKE '%...%'` full scans | NO | Performance optimization open |
 | P8-09 | `universes.py` | Unvalidated enums / FK checks on universe create endpoints | NO | Open |
 | P8-10 | `universes.py` | Missing audit logs on template creation | YES | `write_audit_log` + `control_id` 404 + `test_type` check |
@@ -151,7 +151,7 @@
 | P9-07 | `universes.py` | Unwired circular ingestion pipeline | NO | Feature enhancement open |
 | P9-08 | `universes.py` | Missing FK/dup check & audit log in `create_mapping` | YES | `404`, `409`, `write_audit_log` (`2a2e90b`) |
 | P9-09 | `universes.py` | Accepts images/CSVs as circulars & non-atomic write | YES | Restricts to `.pdf`/`.docx`, validates `framework_name`, atomic `os.replace()` |
-| P9-10 | `upgrades.py` | Carry-forward includes future/parallel audits | NO | Open |
+| P9-10 | `upgrades.py` | Carry-forward includes future/parallel audits | YES | Restricted to prior audits (`a.id < :audit_id`) |
 | P9-11 | `universes.py` | Redundant full-table scan in `list_crosswalk` | NO | Performance optimization open |
 | P9-12 | `upgrades.py` | `replaced_by` truncates multiple superseding clauses | YES | Returns `replaced_by` as list (`.all()`) |
 | P9-13 | `v21_workflows.py` | Hardcoded KRA band thresholds | NO | Policy-table parameterization open |

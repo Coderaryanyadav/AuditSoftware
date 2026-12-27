@@ -117,6 +117,8 @@ async def create_user(
             status_code=403,
             detail="Sys_Admin may only provision non-audit roles (is_audit_function=false).",
         )
+    if not payload.full_name.strip() or not payload.department.strip():
+        raise HTTPException(status_code=422, detail="full_name and department cannot be empty.")
     valid_roles = {"HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly", "Sys_Admin"}
     if payload.role not in valid_roles:
         raise HTTPException(status_code=422, detail=f"Invalid role '{payload.role}'. Must be one of: {', '.join(sorted(valid_roles))}.")

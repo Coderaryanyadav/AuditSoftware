@@ -35,7 +35,7 @@ async def list_carried_forward_observations(
                 SELECT o.id, o.display_id, o.title, o.severity, o.status, o.due_date, o.extension_count, a.display_id AS origin_audit_display_id
                 FROM observations o
                 JOIN audits a ON a.id = o.audit_id
-                WHERE a.entity_id = :entity_id AND a.id != :audit_id AND o.status != 'VERIFIED_CLOSED'
+                WHERE a.entity_id = :entity_id AND a.id < :audit_id AND o.status != 'VERIFIED_CLOSED'
                 ORDER BY o.id DESC
                 """
             ),
