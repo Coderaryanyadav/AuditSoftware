@@ -41,18 +41,9 @@ body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
-/* Sharper light-mode contrast for cards, inputs, and muted labels */
+/* Sharper light-mode borders (text utilities untouched so dark panels keep full contrast) */
 .border-\[\#E5E9F0\] {
   border-color: #cbd5e1;
-}
-.text-slate-500 {
-  color: #334155;
-}
-.text-slate-400 {
-  color: #475569;
-}
-.text-slate-600 {
-  color: #1e293b;
 }
 
 .tabular-nums {
@@ -69,10 +60,14 @@ textarea:focus-visible {
   box-shadow: 0 0 0 2px #f5f7fa, 0 0 0 4px #0f2540;
 }
 
-button,
+button:not(:disabled),
 a,
 [role="button"] {
   cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -96,7 +91,6 @@ a,
   aside,
   header,
   nav,
-  button,
   .print\:hidden {
     display: none !important;
   }
