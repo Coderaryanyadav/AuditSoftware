@@ -30,6 +30,14 @@ fi
 export DATABASE_URL="postgresql+asyncpg://${DB_USER}:${DB_PASS}@127.0.0.1:${DB_PORT}/${DB_NAME}"
 export UPLOAD_DIR="${LOCAL_UPLOAD_DIR:-${ROOT_DIR}/backend/local_uploads}"
 export NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8000}"
+# Local dev fake SMTP catcher (prints OTPs & Magic Links right in this terminal)
+export SMTP_HOST="127.0.0.1"
+export SMTP_PORT="1025"
+export SMTP_USER=""
+export SMTP_PASS=""
+export SMTP_USE_TLS="false"
+export SMTP_STARTTLS="false"
+export SMTP_FROM="noreply@xyzbank.in"
 mkdir -p "${UPLOAD_DIR}"
 
 # 1. Local PostgreSQL 16
@@ -49,10 +57,14 @@ fi
 
 cleanup() {
   echo ""
-  echo "==> Stopping local backend & frontend..."
-  kill "${BACKEND_PID:-}" "${FRONTEND_PID:-}" 2>/dev/null || true
+  echo "==> Stopping local fake SMTP, backend & frontend..."
+  kill "${SMTP_PID:-}" "${BACKEND_PID:-}" "${FRONTEND_PID:-}" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
+
+echo "==> Starting local dev fake SMTP catcher on 127.0.0.1:1025..."
+"${VENV_PY}" "${ROOT_DIR}/ops/dev_smtp_catcher.py" &
+SMTP_PID=$!
 
 echo "==> Starting FastAPI backend natively on http://127.0.0.1:8000..."
 (cd "${ROOT_DIR}/backend" && exec "${ROOT_DIR}/backend/.venv/bin/uvicorn" app.main:app --host 127.0.0.1 --port 8000 --reload) &
@@ -87,6 +99,7 @@ echo "============================================================"
 echo " READY (Native Local Mode — Zero Docker)"
 echo "  Frontend:      http://localhost:3000"
 echo "  Backend API:   http://localhost:8000/readyz"
+echo "  Dev SMTP Log:  Printed live in this terminal (127.0.0.1:1025)"
 echo "  XYZ Bank Data: ${ROOT_DIR}/xyzbank_data/"
 echo "  Logins Guide:  ${ROOT_DIR}/xyzbank_data/XYZ_BANK_LOGINS_AND_GUIDE.md"
 echo "  Press Ctrl+C to stop Backend & Frontend."

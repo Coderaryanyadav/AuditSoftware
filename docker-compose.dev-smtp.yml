@@ -1,0 +1,12 @@
+# Dev-only SMTP override routing backend emails to local Mailpit (http://localhost:8025).
+# NEVER use this file in production.
+services:
+  backend:
+    environment:
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_USER: ""
+      SMTP_PASS: ""
+      SMTP_USE_TLS: "false"
+      SMTP_STARTTLS: "false"
+      SMTP_FROM: noreply@xyzbank.in

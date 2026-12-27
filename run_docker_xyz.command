@@ -14,8 +14,8 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Starting PostgreSQL, migrator, backend, and frontend containers..."
-docker compose up --build -d
+echo "==> Starting PostgreSQL, Mailpit (dev SMTP), migrator, backend, and frontend containers..."
+docker compose --profile dev -f docker-compose.yml -f docker-compose.dev-smtp.yml up --build -d
 
 echo "==> Waiting for backend /readyz..."
 for _ in $(seq 1 30); do
@@ -33,6 +33,7 @@ echo "============================================================"
 echo " READY (Docker Mode)"
 echo "  Frontend:      http://localhost:3000"
 echo "  Backend API:   http://localhost:8000/readyz"
+echo "  Mailpit Inbox: http://localhost:8025   (view all OTPs & Magic Links)"
 echo "  XYZ Bank Data: ${ROOT_DIR}/xyzbank_data/"
 echo "  Logins Guide:  ${ROOT_DIR}/xyzbank_data/XYZ_BANK_LOGINS_AND_GUIDE.md"
 echo "============================================================"
