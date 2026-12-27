@@ -114,13 +114,20 @@ async def create_entity(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    valid_entity_types = {"HO_DEPT", "BRANCH", "REGIONAL_OFFICE", "IT_SYSTEM", "PRODUCT", "OUTSOURCED_BC_VENDOR"}
+    clean_entity_type = payload.entity_type.strip().upper()
+    if clean_entity_type not in valid_entity_types:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid entity_type '{payload.entity_type}'. Must be one of: {', '.join(sorted(valid_entity_types))}.",
+        )
     if payload.last_closed_audit_date and payload.last_closed_audit_date > utc_now().date():
         raise HTTPException(status_code=422, detail="last_closed_audit_date cannot be in the future.")
     did = await generate_display_id(session, "ENT", year=utc_now().year)
     ent = AuditEntity(
         display_id=did,
         entity_name=payload.entity_name.strip(),
-        entity_type=payload.entity_type.upper(),
+        entity_type=clean_entity_type,
         business_activity=payload.business_activity.strip(),
         department_head_email=payload.department_head_email.strip().lower(),
         is_fraud_prone=payload.is_fraud_prone,
@@ -279,6 +286,10 @@ async def update_methodology_weights(
         await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
     ).scalars().all()
     by_num = {p.param_number: p for p in params}
+    old_weights = [
+        {"param_number": p.param_number, "axis": p.axis, "weightage_pct": str(p.weightage_pct)}
+        for p in sorted(params, key=lambda x: x.param_number)
+    ]
     for u in updates:
         if u.param_number not in by_num:
             raise HTTPException(status_code=422, detail=f"Unknown param_number {u.param_number} for methodology.")
@@ -288,6 +299,22 @@ async def update_methodology_weights(
         validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    new_weights = [
+        {"param_number": p.param_number, "axis": p.axis, "weightage_pct": str(p.weightage_pct)}
+        for p in sorted(params, key=lambda x: x.param_number)
+    ]
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="UPDATE",
+        record_id=mth.display_id,
+        old_value_json={"weights": old_weights},
+        new_value_json={"weights": new_weights},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {
         "inherent_sum": str(validation["inherent_sum"]),
@@ -350,6 +377,9 @@ async def auto_generate_annual_plan(
     session: AsyncSession = Depends(get_db),
 ):
     """Auto-generate PLN-YYYY-000000001 rows from ERA records into Q1-Q4 tiers."""
+    from sqlalchemy import text
+
+    await session.execute(text("SELECT pg_advisory_xact_lock(724092)"))
     eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
     existing_fy_entity = set(
         (await session.execute(select(AnnualAuditPlan.financial_year, AnnualAuditPlan.entity_id))).all()
@@ -431,11 +461,14 @@ async def lock_methodology(
 ):
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may lock an RBIA Methodology.")
-    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id).with_for_update())).scalar_one_or_none()
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
     if mth.status == "ACB_APPROVED_LOCKED":
         raise HTTPException(status_code=409, detail="Methodology is already locked.")
+    pdf_url = payload.acb_minutes_pdf_url.strip()
+    if not pdf_url.startswith("upload://") and not (mth.acb_minutes_pdf_url and mth.acb_minutes_pdf_url.startswith("upload://")):
+        raise HTTPException(status_code=422, detail="Upload a verified ACB Minutes PDF before locking methodology.")
     params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
     validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     if not validation["is_valid"]:
@@ -443,7 +476,7 @@ async def lock_methodology(
     mth.status = "ACB_APPROVED_LOCKED"
     mth.acb_resolution_date = payload.acb_resolution_date
     mth.acb_reference_number = payload.acb_reference_number.strip()
-    mth.acb_minutes_pdf_url = payload.acb_minutes_pdf_url.strip()
+    mth.acb_minutes_pdf_url = mth.acb_minutes_pdf_url if (mth.acb_minutes_pdf_url and mth.acb_minutes_pdf_url.startswith("upload://")) else pdf_url
     mth.locked_at_utc = utc_now()
     await write_audit_log(
         session,
