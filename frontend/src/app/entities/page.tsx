@@ -35,6 +35,7 @@ export default function EntitiesPage() {
   const [isAml, setIsAml] = useState(false);
   const [isIt, setIsIt] = useState(false);
   const [isOutsourced, setIsOutsourced] = useState(false);
+  const [lastClosedDate, setLastClosedDate] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   function load() {
@@ -60,9 +61,10 @@ export default function EntitiesPage() {
           is_aml_cft: isAml,
           is_critical_it: isIt,
           is_outsourced: isOutsourced,
+          last_closed_audit_date: lastClosedDate || null,
         }),
       });
-      setEntityName(""); setActivity(""); setOwnerEmail("");
+      setEntityName(""); setActivity(""); setOwnerEmail(""); setLastClosedDate("");
       setIsFraud(false); setIsAml(false); setIsIt(false); setIsOutsourced(false);
       setShowAdd(false);
       load();
@@ -76,6 +78,7 @@ export default function EntitiesPage() {
     setEntityName("");
     setActivity("");
     setOwnerEmail("");
+    setLastClosedDate("");
     setIsFraud(false);
     setIsAml(false);
     setIsIt(false);

@@ -255,6 +255,9 @@ async def list_review_notes(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    aud = (await session.execute(text("SELECT id FROM audits WHERE id = :aid"), {"aid": audit_id})).first()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
     rows = (
         await session.execute(
             text("SELECT id, target_module, target_id, author_email, note_text, status, resolved_by_email, created_at_utc FROM workpaper_review_notes WHERE audit_id = :aid ORDER BY id DESC"),
@@ -271,6 +274,14 @@ async def create_review_note(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    aud = (await session.execute(text("SELECT id FROM audits WHERE id = :aid"), {"aid": audit_id})).first()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    mod = payload.target_module.strip().upper()
+    if mod not in {"AUD", "RSK", "IND", "CHK", "OBS", "ACT"}:
+        raise HTTPException(status_code=422, detail="target_module must be one of AUD, RSK, IND, CHK, OBS, or ACT.")
+    if not payload.note_text.strip():
+        raise HTTPException(status_code=422, detail="note_text cannot be empty.")
     res = await session.execute(
         text(
             """
@@ -279,7 +290,7 @@ async def create_review_note(
             RETURNING id
             """
         ),
-        {"aid": audit_id, "mod": payload.target_module.upper(), "tid": payload.target_id, "email": principal.email, "txt": payload.note_text.strip()},
+        {"aid": audit_id, "mod": mod, "tid": payload.target_id.strip(), "email": principal.email, "txt": payload.note_text.strip()},
     )
     note_id = res.scalar_one()
     await session.commit()
@@ -292,12 +303,20 @@ async def resolve_review_note(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    res = await session.execute(
-        text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id RETURNING id"),
+    cur = (
+        await session.execute(
+            text("SELECT id, status FROM workpaper_review_notes WHERE id = :id"),
+            {"id": note_id},
+        )
+    ).mappings().first()
+    if not cur:
+        raise HTTPException(status_code=404, detail="Review note not found.")
+    if cur["status"] == "RESOLVED":
+        raise HTTPException(status_code=409, detail="Review note is already RESOLVED.")
+    await session.execute(
+        text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id"),
         {"email": principal.email, "id": note_id},
     )
-    if not res.first():
-        raise HTTPException(status_code=404, detail="Review note not found.")
     await session.commit()
     return {"ok": True, "status": "RESOLVED"}
 
@@ -315,6 +334,9 @@ async def list_timesheets(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    aud = (await session.execute(text("SELECT id FROM audits WHERE id = :aid"), {"aid": audit_id})).first()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
     rows = (
         await session.execute(
             text("SELECT id, auditor_email, work_date, man_days, notes FROM audit_timesheets WHERE audit_id = :aid ORDER BY work_date DESC"),
