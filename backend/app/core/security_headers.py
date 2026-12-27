@@ -29,7 +29,6 @@ def _safe_log_path(path: str) -> str:
     return _MAGIC_TOKEN_PATH_RE.sub(r"\1[REDACTED]", path)
 
 SECURITY_HEADERS = {
-    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -91,6 +90,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
         for header, value in SECURITY_HEADERS.items():
             response.headers[header] = value
+        if settings.cookie_secure or request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         response.headers["X-Request-ID"] = request_id
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store, private"

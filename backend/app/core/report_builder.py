@@ -17,7 +17,7 @@ def build_executive_summary_pptx(audit_data: dict) -> bytes:
         f"Title: {audit_data.get('audit_title', '')}",
         f"Control Health Score: {audit_data.get('control_health_score', 'N/A')} / 100.00",
         f"Report Rating (H/M/L): {audit_data.get('report_rating', 'N/A')}",
-        f"Open Observations: {len(audit_data.get('observations', []))}",
+        f"Total Observations: {len(audit_data.get('observations', []))}",
     ]:
         p = body.add_paragraph()
         p.text = line
