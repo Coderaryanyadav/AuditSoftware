@@ -7,6 +7,7 @@ import { IdBadge } from "@/components/IdBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { apiFetch } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
 
 interface EntityRow { id: number; display_id: string; entity_name: string; last_closed_audit_date: string | null; }
 interface MthParam { param_number: number; parameter_name: string; axis: string; weightage_pct: string; }
@@ -19,6 +20,7 @@ interface EraRow {
 }
 
 export default function RiskAssessmentPage() {
+  const { financialYear } = useAuthStore();
   const [entities, setEntities] = useState<EntityRow[]>([]);
   const [mths, setMths] = useState<MthRow[]>([]);
   const [eras, setEras] = useState<EraRow[]>([]);
@@ -61,7 +63,7 @@ export default function RiskAssessmentPage() {
       const payload = {
         entity_id: entityId,
         methodology_id: mthId,
-        financial_year: "FY 2026-27",
+        financial_year: financialYear,
         scores: Object.entries(scores).map(([num, score]) => ({ param_number: Number(num), score })),
       };
       const res = await apiFetch<{ display_id: string; matrix_cell: string; composite_rating: string }>("/api/v1/eras", {

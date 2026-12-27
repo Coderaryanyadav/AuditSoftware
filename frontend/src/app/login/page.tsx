@@ -116,6 +116,7 @@ export default function LoginPage() {
                 <input
                   type="email"
                   required
+                  maxLength={320}
                   autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
