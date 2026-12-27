@@ -1,3 +1,13 @@
+from app.models.cyber import (
+    CyberAuditFinding,
+    CyberCause,
+    CyberChecklist,
+    CyberChecklistResponse,
+    CyberControl,
+    CyberDomain,
+    CyberRisk,
+    CyberSeedRun,
+)
 from app.models.foundation import (
     AuditLog,
     AuthSession,
@@ -40,6 +50,14 @@ from app.models.v21 import BlockerShift, KickoffNomination, KraScorecard
 __all__ = [
     "ActionPlan",
     "AnnualAuditPlan",
+    "CyberAuditFinding",
+    "CyberCause",
+    "CyberChecklist",
+    "CyberChecklistResponse",
+    "CyberControl",
+    "CyberDomain",
+    "CyberRisk",
+    "CyberSeedRun",
     "BlockerShift",
     "KickoffNomination",
     "KraScorecard",
