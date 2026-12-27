@@ -202,11 +202,14 @@ async def upload_raising_workpaper(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id).with_for_update())).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
     if obs.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Cannot overwrite raising workpaper on a VERIFIED_CLOSED observation.")
+    aud = (await session.execute(select(Audit).where(Audit.id == obs.audit_id))).scalar_one_or_none()
+    if aud and aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot overwrite raising workpaper on a FINALIZED audit.")
     _MAX_BYTES = 25 * 1024 * 1024
     raw = await file.read(_MAX_BYTES + 1)
     if len(raw) > _MAX_BYTES:
@@ -218,9 +221,14 @@ async def upload_raising_workpaper(
     import os
     from pathlib import Path
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
     obs.raising_workpaper_url = f"upload://{meta['safe_filename']}"
     await write_audit_log(
         session,
@@ -355,7 +363,7 @@ async def upload_closure_workpaper(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id))).scalar_one_or_none()
+    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id).with_for_update())).scalar_one_or_none()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
     if act.status == "VERIFIED_CLOSED":
@@ -371,9 +379,14 @@ async def upload_closure_workpaper(
     import os
     from pathlib import Path
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
     act.closure_workpaper_url = f"upload://{meta['safe_filename']}"
     await write_audit_log(
         session,

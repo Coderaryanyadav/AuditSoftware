@@ -134,18 +134,27 @@ async def create_control(payload: ControlIn, request: Request, principal: Princi
 
 @router.post("/universes/indents", status_code=201)
 async def create_indent_template(payload: IndentTemplateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    if not (await session.execute(select(MasterControl.id).where(MasterControl.id == payload.control_id))).scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Master control not found.")
     did = await generate_display_id(session, "IND", year=utc_now().year)
     row = MasterIndentTemplate(display_id=did, control_id=payload.control_id, title=payload.title.strip(), request_description=payload.request_description.strip())
     session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="IND", action_type="CREATE", record_id=did, new_value_json={"control_id": payload.control_id})
     await session.commit()
     return {"id": row.id, "display_id": did}
 
 
 @router.post("/universes/checklists", status_code=201)
 async def create_checklist_template(payload: ChecklistTemplateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    if not (await session.execute(select(MasterControl.id).where(MasterControl.id == payload.control_id))).scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Master control not found.")
+    tt = payload.test_type.strip().upper()
+    if tt not in {"TOD", "TOE", "SUBSTANTIVE"}:
+        raise HTTPException(status_code=422, detail="test_type must be TOD, TOE, or SUBSTANTIVE.")
     did = await generate_display_id(session, "CHK", year=utc_now().year)
-    row = MasterChecklistTemplate(display_id=did, control_id=payload.control_id, step_title=payload.step_title.strip(), test_procedure=payload.test_procedure.strip(), test_type=payload.test_type.upper())
+    row = MasterChecklistTemplate(display_id=did, control_id=payload.control_id, step_title=payload.step_title.strip(), test_procedure=payload.test_procedure.strip(), test_type=tt)
     session.add(row)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="CREATE", record_id=did, new_value_json={"control_id": payload.control_id, "test_type": tt})
     await session.commit()
     return {"id": row.id, "display_id": did}
 

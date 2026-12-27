@@ -52,7 +52,7 @@
 | P3-05 | `admin.py` | Unsynchronized `MAX(version) + 1` policy race | YES | `pg_advisory_xact_lock(724091)` + `uq_bank_policy_version` (`cd5d7e5`, `42e5e8d`) |
 | P3-06 | `admin.py` | Missing validation on `create_custom_field` | YES | Module, type, `field_key` regex, label, `DROPDOWN` `options_json` (`c033d51`) |
 | P3-07 | `admin.py` | Missing bounds on cutoffs & integer thresholds | YES | `1.00 <= low < med < high <= 3.00`, non-empty strings, `>= 1` (`c033d51`) |
-| P3-08 | `admin.py` | `sample_size_map` & `overdue_buckets_days` reset on save | NO | `PolicyConfigUpdateIn` still omits both fields |
+| P3-08 | `admin.py` | `sample_size_map` & `overdue_buckets_days` reset on save | YES | Preserved from prior policy row on save |
 | P3-09 | `admin.py` | Incomplete `audit_logs` diff on policy save | PARTIAL | Non-empty `acb_resolution_note` required; full old/new diff JSON open |
 | P3-10 | `deps.py` | Refreshed cookie lost on direct `StreamingResponse` | NO | Middleware cookie propagation not yet added |
 | P3-11 | `admin.py` | Whitespace-only strings / unwhitelisted domain in `create_user` | NO | Strict Pydantic `min_length` / domain check open |
@@ -76,7 +76,7 @@
 | ID | Area | Issue Summary | Fixed? | Evidence / Commit |
 |---|---|---|---|---|
 | P5-01 | `execution.py`, `automation.py` | Post-finalization writes allowed on `FINALIZED` audits | YES | Blocked across indents, checklists, residual, sign-off, bulk dispatch (`676cb3f`) |
-| P5-02 | `automation.py`, `execution.py` | SMTP sent before DB commit | PARTIAL | Fixed in `bulk_dispatch_indents` (`676cb3f`); single dispatch open |
+| P5-02 | `automation.py`, `execution.py` | SMTP sent before DB commit | YES | Committed before `send_smtp_email()` on both bulk and single dispatch |
 | P5-03 | `execution.py`, `automation.py` | Missing `audit_logs` on risk/sign-off/bulk dispatch | PARTIAL | Added on `update_residual_risk`, `sign_off_scope_risk`, `bulk_dispatch_indents` (`676cb3f`, `f24ed14`) |
 | P5-04 | `execution.py` | Concurrent duplicate `plan_id` launch & missing `entity_id` check | YES | `AuditEntity` 404 + `AnnualAuditPlan` `FOR UPDATE` (`f24ed14`) |
 | P5-05 | `automation.py`, `execution.py` | Re-dispatch doesn't revoke prior magic links | YES | Revokes prior active `IND` links (`676cb3f`) |
@@ -130,11 +130,11 @@
 | P8-03 | `remediation.py` | Missing `VERIFIED_CLOSED` / `OPEN_DEEMED_ACCEPTED` guard & lock | YES | `FOR UPDATE` + `!= "PENDING"` + `VERIFIED_CLOSED` (`0347441`) |
 | P8-04 | `remediation.py` | Allows adding ACT to `VERIFIED_CLOSED` OBS + no audit log | YES | `409` on closed OBS / `FINALIZED` audit + `write_audit_log` (`2a2e90b`) |
 | P8-05 | `remediation.py` | Missing `obs_id` check & audit log on `add_rca` | YES | `404`, `VERIFIED_CLOSED` `409`, `write_audit_log` (`a68b40c`) |
-| P8-06 | `remediation.py` | Non-atomic writes & missing locks on workpaper uploads | NO | Open |
+| P8-06 | `remediation.py` | Non-atomic writes & missing locks on workpaper uploads | YES | `FOR UPDATE`, `FINALIZED` guard, atomic `os.replace()` on raising & closure uploads |
 | P8-07 | `remediation.py` | Full-table loads & phantom `EXPORT` log in `download_audit_report` | NO | Open |
 | P8-08 | `search.py` | 14 sequential `ILIKE '%...%'` full scans | NO | Performance optimization open |
 | P8-09 | `universes.py` | Unvalidated enums / FK checks on universe create endpoints | NO | Open |
-| P8-10 | `universes.py` | Missing audit logs on template creation | NO | Open |
+| P8-10 | `universes.py` | Missing audit logs on template creation | YES | `write_audit_log` + `control_id` 404 + `test_type` check |
 | P8-11 | `universes.py` | Missing email/length/role checks on universe schemas | NO | Open |
 | P8-12 | `search.py` | Missing `ING`, `RCA`, `USR`, `KNF`, `BLK`, `KRA` in search | NO | Feature enhancement open |
 | P8-13 | `universes.py` | Unpaginated `get_all_universes` | NO | Performance optimization open |

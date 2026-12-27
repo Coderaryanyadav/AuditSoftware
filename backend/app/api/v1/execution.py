@@ -477,12 +477,6 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
             issued_by_email=principal.email,
         )
     )
-    link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
-    await send_smtp_email(
-        recipient=ind.spoc_email,
-        subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
-        body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
-    )
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -490,9 +484,16 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
         module_name="IND",
         action_type="DISPATCH",
         record_id=ind.display_id,
+        audit_id_context=aud.display_id,
         new_value_json={"spoc_email": ind.spoc_email, "emailed": True},
     )
     await session.commit()
+    link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
+    await send_smtp_email(
+        recipient=ind.spoc_email,
+        subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
+        body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
+    )
     return {"ok": True, "emailed": True, "spoc_email": ind.spoc_email, "indent_display_id": ind.display_id}
 
 

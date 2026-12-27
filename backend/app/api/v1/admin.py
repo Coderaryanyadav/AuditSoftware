@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from datetime import date
 
@@ -518,8 +519,15 @@ async def save_policy_config(
             detail="A non-empty acb_resolution_note is required when saving policy configuration.",
         )
     await session.execute(text("SELECT pg_advisory_xact_lock(724091)"))
-    cur_ver = (await session.execute(text("SELECT COALESCE(MAX(version), 0) FROM bank_policy_config"))).scalar_one()
-    next_ver = int(cur_ver) + 1
+    prev_row = (
+        await session.execute(
+            text("SELECT version, sample_size_map, overdue_buckets_days FROM bank_policy_config ORDER BY version DESC LIMIT 1")
+        )
+    ).mappings().first()
+    cur_ver = int(prev_row["version"]) if prev_row else 0
+    next_ver = cur_ver + 1
+    prev_sample_map = prev_row["sample_size_map"] if prev_row and prev_row["sample_size_map"] else {"P1": 100, "P2": 60, "P3": 100, "P4": 100, "P5": 30, "S1": 15, "S2": 10, "S3": 5, "S4": 5}
+    prev_overdue = prev_row["overdue_buckets_days"] if prev_row and prev_row["overdue_buckets_days"] else [30, 60]
 
     await session.execute(
         text(
@@ -530,6 +538,7 @@ async def save_policy_config(
                 freq_eh_vh_h_months, freq_medium_months, freq_low_months,
                 regulatory_ceiling_months, ceiling_watch_months, ceiling_warn_months,
                 fin_low_max_inr, fin_med_max_inr, rbi_fmr_threshold_inr, customer_high_threshold,
+                sample_size_map, overdue_buckets_days,
                 deduct_high_obs, deduct_med_obs, deduct_low_obs, deduct_repeat_obs, deduct_chk_fail_per_pct, high_obs_anti_dilution_cap,
                 extension_abuse_threshold, staff_tenure_min_years,
                 otp_ttl_minutes, otp_max_attempts, session_timeout_minutes, magic_link_expiry_days,
@@ -540,6 +549,7 @@ async def save_policy_config(
                 :f_h, :f_m, :f_l,
                 :f_ceil, :f_watch, :f_warn,
                 :fin_l, :fin_m, :fmr, :cust_h,
+                CAST(:sample_map AS jsonb), CAST(:overdue AS jsonb),
                 :d_h, :d_m, :d_l, :d_rep, :d_chk, :cap,
                 :ext_t, :ten_y,
                 :otp_t, :otp_m, :sess_m, :ml_d,
@@ -549,6 +559,8 @@ async def save_policy_config(
         ),
         {
             "ver": next_ver,
+            "sample_map": json.dumps(prev_sample_map),
+            "overdue": json.dumps(prev_overdue),
             "bank_name": payload.bank_name.strip(),
             "primary_domain": payload.primary_domain.strip().lower().lstrip("@"),
             "fy_m": payload.financial_year_start_month,
