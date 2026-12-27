@@ -10,6 +10,7 @@ from app.core.audit_logger import write_audit_log
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.email_service import send_smtp_email
+from app.core.policy import policy_int
 from app.core.security import (
     check_otp_rate_limit,
     clear_session_cookie,
@@ -59,7 +60,9 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
 
     otp = generate_otp_code()
     now = utc_now()
-    expires_at = now + timedelta(minutes=settings.otp_ttl_minutes)
+    ttl = await policy_int(session, "otp_ttl_minutes", settings.otp_ttl_minutes)
+    max_attempts = await policy_int(session, "otp_max_attempts", settings.otp_max_attempts)
+    expires_at = now + timedelta(minutes=ttl)
     prior_otps = (
         await session.execute(
             select(OtpChallenge).where(
@@ -77,6 +80,7 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
             purpose="PORTAL_LOGIN",
             otp_hash=hash_otp(email, otp, "PORTAL_LOGIN"),
             expires_at_utc=expires_at,
+            max_attempts=max_attempts,
             request_ip=ip,
         )
     )
@@ -85,7 +89,7 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
     await send_smtp_email(
         recipient=email,
         subject="SFB RBIA — 6-Digit Login OTP",
-        body_text=f"Your verification code is {otp}. Expires in {settings.otp_ttl_minutes} minutes.",
+        body_text=f"Your verification code is {otp}. Expires in {ttl} minutes.",
     )
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
 
@@ -146,7 +150,8 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
 
     ch.consumed_at_utc = now
     raw_token = generate_opaque_token()
-    expires_at = now + timedelta(minutes=settings.session_timeout_minutes)
+    timeout = await policy_int(session, "session_timeout_minutes", settings.session_timeout_minutes)
+    expires_at = now + timedelta(minutes=timeout)
     session.add(
         AuthSession(
             token_hash=sha256_hex(raw_token),
@@ -172,7 +177,7 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    set_session_cookie(response, raw_token, settings.session_timeout_minutes * 60)
+    set_session_cookie(response, raw_token, timeout * 60)
     return {"ok": True, "role": user.role, "email": user.email, "expires_at_utc": expires_at.isoformat()}
 
 
@@ -245,7 +250,9 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
     otp = generate_otp_code()
     now = utc_now()
-    expires_at = now + timedelta(minutes=settings.otp_ttl_minutes)
+    ttl = await policy_int(session, "otp_ttl_minutes", settings.otp_ttl_minutes)
+    max_attempts = await policy_int(session, "otp_max_attempts", settings.otp_max_attempts)
+    expires_at = now + timedelta(minutes=ttl)
     prior_otps = (
         await session.execute(
             select(OtpChallenge).where(
@@ -265,6 +272,7 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
             magic_link_token_hash=token_hash,
             otp_hash=hash_otp(link.auditee_email, otp, "MAGIC_LINK", token_hash),
             expires_at_utc=expires_at,
+            max_attempts=max_attempts,
             request_ip=ip,
         )
     )
@@ -272,7 +280,7 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     await send_smtp_email(
         recipient=link.auditee_email,
         subject=f"SFB RBIA — Verification OTP for {link.target_record_id}",
-        body_text=f"Your verification code for {link.target_record_id} is {otp}. Expires in {settings.otp_ttl_minutes} minutes.",
+        body_text=f"Your verification code for {link.target_record_id} is {otp}. Expires in {ttl} minutes.",
     )
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
 

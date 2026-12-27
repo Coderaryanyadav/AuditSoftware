@@ -604,6 +604,8 @@ async def create_era(
     mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == payload.methodology_id))).scalar_one_or_none()
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
+    if mth.status != "ACB_APPROVED_LOCKED":
+        raise HTTPException(status_code=409, detail="ERA scoring requires an ACB_APPROVED_LOCKED methodology.")
     params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
     validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     if not validation["is_valid"]:
