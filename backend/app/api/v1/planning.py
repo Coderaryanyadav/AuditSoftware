@@ -572,6 +572,7 @@ async def list_eras(
             "display_id": r.display_id,
             "entity_id": r.entity_id,
             "entity_name": entities.get(r.entity_id, ""),
+            "methodology_id": r.methodology_id,
             "financial_year": r.financial_year,
             "inherent_numeric_score": str(r.inherent_numeric_score),
             "control_numeric_score": str(r.control_numeric_score),
@@ -579,8 +580,12 @@ async def list_eras(
             "control_rating": r.control_rating,
             "matrix_cell": r.matrix_cell,
             "composite_rating": r.composite_rating,
+            "inherent_trend": r.inherent_trend,
+            "control_trend": r.control_trend,
             "escalated_to_cell_c": r.escalated_to_cell_c,
             "mandatory_100_pct_testing": r.mandatory_100_pct_testing,
+            "is_hia_override": r.is_hia_override,
+            "parameter_inputs_json": r.parameter_inputs_json,
         }
         for r in rows
     ]

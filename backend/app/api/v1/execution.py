@@ -227,8 +227,11 @@ async def add_scope_risk(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    m = compute_inherent_magnitude(payload.p1_fin, payload.p2_reg, payload.p3_ops, payload.p4_rep, payload.p5_cust)
-    placement = place_on_mf_matrix(m, payload.frequency)
+    try:
+        m = compute_inherent_magnitude(payload.p1_fin, payload.p2_reg, payload.p3_ops, payload.p4_rep, payload.p5_cust)
+        placement = place_on_mf_matrix(m, payload.frequency)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     rsk_did = await generate_display_id(session, "RSK", year=utc_now().year)
     if payload.promote_to_master:
         cau_id = None
