@@ -1,15 +1,15 @@
 from dataclasses import dataclass
 from datetime import timedelta
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.security import sha256_hex
+from app.core.security import set_session_cookie, sha256_hex
 from app.core.time_utils import utc_now
-from app.models.foundation import AuthSession
+from app.models.foundation import AuthSession, User
 
 settings = get_settings()
 
@@ -28,6 +28,7 @@ class Principal:
 
 async def get_current_principal(
     request: Request,
+    response: Response,
     session: AsyncSession = Depends(get_db),
 ) -> Principal:
     raw = request.cookies.get(settings.session_cookie_name)
@@ -37,12 +38,19 @@ async def get_current_principal(
     now = utc_now()
     if not sess or sess.is_revoked or sess.expires_at_utc < now:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked.")
+    if sess.session_tier == "PORTAL" and sess.user_id is not None:
+        user_active = (
+            await session.execute(select(User.is_active).where(User.id == sess.user_id))
+        ).scalar_one_or_none()
+        if not user_active:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account has been deactivated.")
     # Throttle sliding-session DB writes to avoid write locks on rapid read-only GETs
     if request.method != "GET" or (now - sess.last_activity_utc).total_seconds() >= 60:
         sess.last_activity_utc = now
         ttl = settings.magic_session_ttl_minutes if sess.session_tier == "AUDITEE_SCOPED" else settings.session_timeout_minutes
         sess.expires_at_utc = now + timedelta(minutes=ttl)
         await session.commit()
+        set_session_cookie(response, raw, ttl * 60)
     return Principal(
         session_id=sess.id,
         session_tier=sess.session_tier,

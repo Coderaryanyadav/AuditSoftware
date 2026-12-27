@@ -297,7 +297,9 @@ async def full_bank_export(
     )
     table_names = [
         row[0] for row in tables_res.fetchall()
-        if row[0] not in excluded_tables and ident_re.match(row[0])
+        if row[0] not in excluded_tables
+        and not row[0].startswith("audit_logs_")
+        and ident_re.match(row[0])
     ]
 
     buf = io.BytesIO()

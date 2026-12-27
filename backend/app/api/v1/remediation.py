@@ -296,6 +296,12 @@ async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Pr
         act.closure_evidence_url = payload.closure_evidence_url
     if payload.closure_workpaper_url is not None:
         act.closure_workpaper_url = payload.closure_workpaper_url
+    await session.flush()
+    obs = (await session.execute(select(Observation).where(Observation.id == act.observation_id))).scalar_one_or_none()
+    if obs:
+        all_acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs.id))).scalars().all()
+        obs.due_date = calculate_parent_due_date([{"status": a.status, "target_date": a.target_date} for a in all_acts])
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="ACT", action_type="UPDATE", record_id=act.display_id, new_value_json={"status": new_status})
     await session.commit()
     return {"ok": True, "status": act.status}
 
@@ -310,12 +316,32 @@ async def upload_closure_workpaper(
     act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id))).scalar_one_or_none()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
-    raw = await file.read()
+    if act.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot overwrite closure workpaper on a VERIFIED_CLOSED action plan.")
+    _MAX_BYTES = 25 * 1024 * 1024
+    raw = await file.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
     try:
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    import os
+    from pathlib import Path
+
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
     act.closure_workpaper_url = f"upload://{meta['safe_filename']}"
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="UPLOAD",
+        record_id=act.display_id,
+        new_value_json={"safe_filename": meta["safe_filename"], "sha256": meta["sha256"]},
+    )
     await session.commit()
     return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
 
@@ -334,18 +360,35 @@ async def promote_rca_to_cau(rca_id: int, principal: Principal = Depends(require
     rca = (await session.execute(select(ObservationRca).where(ObservationRca.id == rca_id))).scalar_one_or_none()
     if not rca:
         raise HTTPException(status_code=404, detail="RCA not found.")
+    if rca.promoted_cause_display_id:
+        raise HTTPException(status_code=409, detail=f"RCA already promoted to {rca.promoted_cause_display_id}.")
     cau_did = await generate_display_id(session, "CAU", year=utc_now().year)
     session.add(MasterCause(display_id=cau_did, title=rca.why_summary[:200], description=rca.why_summary, category=rca.category))
     rca.promoted_cause_display_id = cau_did
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CAU", action_type="CREATE", record_id=cau_did, new_value_json={"promoted_from_rca": rca.display_id})
     await session.commit()
     return {"ok": True, "cause_display_id": cau_did}
 
 
 @router.post("/audits/{audit_id}/finalize")
 async def finalize_audit(audit_id: int, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    from sqlalchemy import text
+
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may finalize an audit.")
     aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Audit is already FINALIZED.")
+    open_notes = (
+        await session.execute(
+            text("SELECT COUNT(*) FROM workpaper_review_notes WHERE audit_id = :aid AND status = 'OPEN'"),
+            {"aid": audit_id},
+        )
+    ).scalar_one()
+    if int(open_notes) > 0:
+        raise HTTPException(status_code=422, detail=f"Cannot finalize audit while {open_notes} OPEN review note(s) remain unresolved.")
     risks = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id))).scalars().all()
     unsigned = check_p1_p5_manager_signoff([{"risk_display_id": r.risk_display_id, "inherent_matrix_cell": r.inherent_matrix_cell, "manager_signed_off": r.manager_signed_off} for r in risks])
     if unsigned:
@@ -373,7 +416,7 @@ async def finalize_audit(audit_id: int, request: Request, principal: Principal =
     # Closed-loop feedback to Entity
     ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
     if ent:
-        ent.last_closed_audit_date = date.today()
+        ent.last_closed_audit_date = utc_now().date()
 
     await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="AUD", action_type="LOCK", record_id=aud.display_id, audit_id_context=aud.display_id, new_value_json={"score": str(aud.control_health_score), "rating": aud.report_rating}, ip_address=request.client.host if request.client else None)
     await session.commit()
@@ -381,37 +424,58 @@ async def finalize_audit(audit_id: int, request: Request, principal: Principal =
 
 
 @router.get("/audits/{audit_id}/report/{fmt}")
-async def download_audit_report(audit_id: int, fmt: str, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+async def download_audit_report(audit_id: int, fmt: str, request: Request, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
     aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
     ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == aud.entity_id))).scalar_one_or_none()
     obs_rows = (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all()
+    scope_risks = {sr.id: sr for sr in (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.audit_id == audit_id))).scalars().all()}
+    master_risks = {mr.display_id: mr for mr in (await session.execute(select(MasterRisk))).scalars().all()}
+    rcas_by_obs: dict[int, list[str]] = {}
+    for r in (await session.execute(select(ObservationRca))).scalars().all():
+        tag = f" [{r.promoted_cause_display_id}]" if r.promoted_cause_display_id else ""
+        rcas_by_obs.setdefault(r.observation_id, []).append(f"{r.category}: {r.why_summary}{tag}")
+    obs_payload = []
+    for o in obs_rows:
+        sr = scope_risks.get(o.scope_risk_id) if o.scope_risk_id else None
+        mr = master_risks.get(sr.risk_display_id) if sr else None
+        obs_payload.append({
+            "display_id": o.display_id,
+            "title": o.title,
+            "severity": o.severity,
+            "criteria_condition": o.criteria_condition,
+            "recommendation": o.recommendation,
+            "risk_statement": (mr.risk_statement if mr else sr.risk_title) if sr else "",
+            "impact_summary": (mr.potential_consequence if mr else f"Severity {o.severity} (H/M/L)") if mr else f"Severity {o.severity} (H/M/L)",
+            "rca_summary": "; ".join(rcas_by_obs.get(o.id, [])),
+        })
     data = {
         "display_id": aud.display_id,
         "entity_name": ent.entity_name if ent else "N/A",
         "audit_title": aud.audit_title,
         "control_health_score": str(aud.control_health_score or "100.00"),
         "report_rating": aud.report_rating or "L",
-        "observations": [
-            {
-                "display_id": o.display_id,
-                "title": o.title,
-                "severity": o.severity,
-                "criteria_condition": o.criteria_condition,
-                "recommendation": o.recommendation,
-                "risk_statement": "",
-                "impact_summary": "",
-                "rca_summary": "",
-            }
-            for o in obs_rows
-        ],
+        "observations": obs_payload,
     }
     f = fmt.lower()
+    if f not in ("pptx", "docx", "pdf"):
+        raise HTTPException(status_code=400, detail="Format must be pptx, docx, or pdf.")
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AUD",
+        action_type="EXPORT",
+        record_id=aud.display_id,
+        audit_id_context=aud.display_id,
+        new_value_json={"format": f},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
     if f == "pptx":
         return Response(content=build_executive_summary_pptx(data), media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Executive_Summary.pptx"'})
     if f == "docx":
         return Response(content=build_audit_report_docx(data), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.docx"'})
-    if f == "pdf":
-        return Response(content=build_audit_report_pdf(data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.pdf"'})
-    raise HTTPException(status_code=400, detail="Format must be pptx, docx, or pdf.")
+    return Response(content=build_audit_report_pdf(data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{aud.display_id}_Audit_Report.pdf"'})

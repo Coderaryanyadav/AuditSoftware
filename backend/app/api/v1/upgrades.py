@@ -192,6 +192,8 @@ async def decide_extension(
         raise HTTPException(status_code=404, detail="Extension request not found.")
     if ext["status"] != "PENDING":
         raise HTTPException(status_code=409, detail="Extension request already decided.")
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may approve or reject extension requests.")
     if principal.email.lower() == ext["requested_by_email"].lower():
         raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Requester cannot approve their own extension.")
     dec = payload.decision.strip().upper()
@@ -230,7 +232,7 @@ async def decide_extension(
         actor_email=principal.email,
         actor_role=principal.role,
         module_name="ACT",
-        action_type="APPROVE" if dec == "APPROVED" else "OVERRIDE",
+        action_type="APPROVE" if dec == "APPROVED" else "STATUS_CHANGE",
         record_id=ext["display_id"],
         new_value_json={"decision": dec, "new_target_date": ext["new_target_date"].isoformat()},
         ip_address=request.client.host if request.client else None,

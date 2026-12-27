@@ -255,11 +255,20 @@ async def upload_circular(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    raw = await file.read()
+    _MAX_BYTES = 25 * 1024 * 1024
+    raw = await file.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 25 MB limit.")
     try:
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    import os
+    from pathlib import Path
+
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
     did = await generate_display_id(session, "ING", year=utc_now().year)
     ing = RegulatoryIngestion(
         display_id=did,
@@ -294,7 +303,19 @@ async def commit_staging_item(
     item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id))).scalar_one_or_none()
     if not item:
         raise HTTPException(status_code=404, detail="Staging item not found.")
+    if item.status == "APPROVED":
+        raise HTTPException(status_code=409, detail="Staging item has already been committed.")
+    ing = (await session.execute(select(RegulatoryIngestion).where(RegulatoryIngestion.id == item.ingestion_id))).scalar_one_or_none()
     std_did = await generate_display_id(session, "STD", year=utc_now().year)
+    clause = StandardClause(
+        display_id=std_did,
+        framework_name=ing.framework_name if ing else "RBI SFB 2026",
+        version="2026",
+        clause_number=item.clause_number,
+        clause_title=item.requirement_text[:120],
+        requirement_text=item.requirement_text,
+    )
+    session.add(clause)
     item.status = "APPROVED"
     item.committed_ids_json = {"std_display_id": std_did}
     await write_audit_log(

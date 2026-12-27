@@ -118,6 +118,7 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
             .where(OtpChallenge.email == email, OtpChallenge.purpose == "PORTAL_LOGIN", OtpChallenge.consumed_at_utc.is_(None))
             .order_by(OtpChallenge.id.desc())
             .limit(1)
+            .with_for_update()
         )
     ).scalar_one_or_none()
 
@@ -300,6 +301,7 @@ async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, request: Reque
             .where(OtpChallenge.email == link.auditee_email, OtpChallenge.magic_link_token_hash == token_hash, OtpChallenge.consumed_at_utc.is_(None))
             .order_by(OtpChallenge.id.desc())
             .limit(1)
+            .with_for_update()
         )
     ).scalar_one_or_none()
     now = utc_now()
@@ -333,6 +335,8 @@ async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, request: Reque
             is_audit_function=False,
             scoped_target_module=link.target_module,
             scoped_target_record_id=link.target_record_id,
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
             last_activity_utc=now,
             expires_at_utc=expires_at,
         )

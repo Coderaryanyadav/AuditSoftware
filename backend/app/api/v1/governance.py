@@ -35,17 +35,28 @@ class LayoutSaveIn(BaseModel):
     layout_json: list[dict]
 
 
+_VALID_TABS = frozenset({"D1", "D2", "D3", "D4", "D5"})
+
+
+def _valid_tab(tab: str) -> str:
+    key = tab.strip().upper()
+    if key not in _VALID_TABS:
+        raise HTTPException(status_code=400, detail="Tab must be one of D1, D2, D3, D4, D5.")
+    return key
+
+
 @router.get("/metrics/{tab}")
 async def governance_metrics(
     tab: str,
+    financial_year: str | None = None,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    key = tab.upper()
+    key = _valid_tab(tab)
     if key == "D1":
         obs_rows = (await session.execute(select(Observation))).scalars().all()
         open_obs = [o for o in obs_rows if o.status != "VERIFIED_CLOSED"]
-        today = date.today()
+        today = utc_now().date()
         by_owner: dict[str, dict[str, int]] = {}
         aging = {
             "Not Due": {"H": 0, "M": 0, "L": 0},
@@ -76,9 +87,18 @@ async def governance_metrics(
         }
 
     if key == "D2":
-        plans = (await session.execute(select(AnnualAuditPlan))).scalars().all()
+        plan_stmt = select(AnnualAuditPlan)
+        if financial_year:
+            plan_stmt = plan_stmt.where(AnnualAuditPlan.financial_year == financial_year.strip())
+        plans = (await session.execute(plan_stmt)).scalars().all()
         audits = (await session.execute(select(Audit))).scalars().all()
         entities = (await session.execute(select(AuditEntity))).scalars().all()
+        today = utc_now().date()
+        ceiling_watch = sum(
+            1
+            for e in entities
+            if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days / 30) >= 30
+        )
         q_summary = []
         for q in ("Q1", "Q2", "Q3", "Q4"):
             planned = sum(1 for p in plans if p.planned_quarter == q)
@@ -86,19 +106,24 @@ async def governance_metrics(
             q_summary.append({"quarter": q, "planned": planned, "actual": actual})
         return {
             "tab": "D2",
+            "financial_year": financial_year,
             "plan_vs_actual": q_summary,
             "mandatory_100_pct_count": sum(1 for p in plans if p.mandatory_100_pct_testing),
             "surprise_checks": sum(1 for p in plans if p.is_surprise_check),
             "outsourced_bc_entities": sum(1 for e in entities if e.is_outsourced),
             "total_audits": len(audits),
-            "ceiling_36m_watchlist": sum(1 for p in plans if p.cycle_months >= 36),
+            "ceiling_36m_watchlist": ceiling_watch,
         }
 
     if key == "D3":
-        eras = (await session.execute(select(EntityRiskAssessment))).scalars().all()
+        era_rows = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+        latest_by_entity: dict[int, EntityRiskAssessment] = {}
+        for era in era_rows:
+            if era.entity_id not in latest_by_entity:
+                latest_by_entity[era.entity_id] = era
         audits = (await session.execute(select(Audit).where(Audit.status == "FINALIZED"))).scalars().all()
         cells = {c: 0 for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
-        for era in eras:
+        for era in latest_by_entity.values():
             if era.matrix_cell in cells:
                 cells[era.matrix_cell] += 1
         scores = [Decimal(str(a.control_health_score)) for a in audits if a.control_health_score is not None]
@@ -143,12 +168,20 @@ async def governance_metrics(
             if actions
             else Decimal("0.00")
         )
-        users = (await session.execute(select(User).where(User.is_audit_function.is_(True)))).scalars().all()
-        today = date.today()
+        users = (
+            await session.execute(
+                select(User).where(
+                    User.is_audit_function.is_(True),
+                    User.is_active.is_(True),
+                    User.role != "ACB_Board_ReadOnly",
+                )
+            )
+        ).scalars().all()
+        today = utc_now().date()
         tenure_ok = sum(
             1 for u in users if u.audit_tenure_start_date and (today - u.audit_tenure_start_date).days >= 3 * 365
         )
-        mths = (await session.execute(select(RbiaMethodology))).scalars().all()
+        mths = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
         locked_mth = next((m for m in mths if m.status == "ACB_APPROVED_LOCKED"), None)
         return {
             "tab": "D5",
@@ -169,7 +202,7 @@ async def get_layout(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    key = tab.upper()
+    key = _valid_tab(tab)
     personal = (
         await session.execute(
             select(DashboardLayout)
@@ -198,7 +231,7 @@ async def save_personal_layout(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    key = tab.upper()
+    key = _valid_tab(tab)
     existing = (
         await session.execute(
             select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
@@ -228,7 +261,7 @@ async def reset_layout(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    key = tab.upper()
+    key = _valid_tab(tab)
     rows = (
         await session.execute(
             select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
@@ -250,7 +283,7 @@ async def lock_official_layout(
 ):
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may lock the Official ACB Default Layout.")
-    key = tab.upper()
+    key = _valid_tab(tab)
     existing = (
         await session.execute(
             select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.is_official_default.is_(True))
@@ -286,6 +319,7 @@ async def lock_official_layout(
 
 @router.get("/export/pptx")
 async def export_acb_pack_pptx(
+    request: Request,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
@@ -293,7 +327,7 @@ async def export_acb_pack_pptx(
 
     prs = Presentation()
     for tab in ("D1", "D2", "D3", "D4", "D5"):
-        data = await governance_metrics(tab, principal, session)
+        data = await governance_metrics(tab, None, principal, session)
         slide = prs.slides.add_slide(prs.slide_layouts[1])
         slide.shapes.title.text = f"ACB Governance Pack — {tab}"
         tf = slide.placeholders[1].text_frame
@@ -303,6 +337,17 @@ async def export_acb_pack_pptx(
                 continue
             p = tf.add_paragraph()
             p.text = f"{k}: {v}"
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="DSH",
+        action_type="EXPORT",
+        record_id="ACB_5_SLIDE_PPTX",
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
     buf = BytesIO()
     prs.save(buf)
     buf.seek(0)
@@ -315,6 +360,7 @@ async def export_acb_pack_pptx(
 
 @router.get("/export/pdf")
 async def export_acb_pack_pdf(
+    request: Request,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
@@ -324,7 +370,7 @@ async def export_acb_pack_pdf(
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=landscape(A4))
     for tab in ("D1", "D2", "D3", "D4", "D5"):
-        data = await governance_metrics(tab, principal, session)
+        data = await governance_metrics(tab, None, principal, session)
         c.setFont("Helvetica-Bold", 16)
         c.drawString(40, 540, f"ACB Governance Pack — {tab}")
         y = 500
@@ -332,9 +378,24 @@ async def export_acb_pack_pdf(
         for k, v in data.items():
             if k == "tab":
                 continue
+            if y < 60:
+                c.showPage()
+                c.setFont("Helvetica", 11)
+                y = 540
             c.drawString(40, y, f"{k}: {v}"[:120])
             y -= 20
         c.showPage()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="DSH",
+        action_type="EXPORT",
+        record_id="ACB_5_SLIDE_PDF",
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
     c.save()
     buf.seek(0)
     return StreamingResponse(
