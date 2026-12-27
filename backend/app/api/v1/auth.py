@@ -390,7 +390,7 @@ async def magic_upload_evidence(
         raise HTTPException(status_code=403, detail="ACB_Board_ReadOnly is restricted to read-only access.")
     if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target IND.")
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id))).scalar_one_or_none()
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
     if ind.status in ("SUBMITTED", "VERIFIED"):
@@ -406,9 +406,14 @@ async def magic_upload_evidence(
     import os
     from pathlib import Path
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email
@@ -449,7 +454,7 @@ async def magic_decide_ownership(
         raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
     if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
         raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
-    obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id))).scalar_one_or_none()
+    obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id).with_for_update())).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
     if obs.status == "VERIFIED_CLOSED":

@@ -7,6 +7,7 @@ from decimal import Decimal
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Numeric,
@@ -47,6 +48,9 @@ class BlockerShift(Base):
     """BLK: Universal Blocker-Shift protecting SPOC, Obs Owner & Action Owner SLA clocks."""
 
     __tablename__ = "blocker_shifts"
+    __table_args__ = (
+        CheckConstraint("target_module IN ('IND', 'OBS', 'ACT')", name="ck_blk_target_module"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     display_id: Mapped[str] = mapped_column(String(18), unique=True, nullable=False, index=True)
@@ -66,6 +70,9 @@ class KraScorecard(Base):
     """KRA: Quarterly pure-Decimal 0-100 HR accountability scorecard (no floats)."""
 
     __tablename__ = "kra_scorecards"
+    __table_args__ = (
+        CheckConstraint("final_score >= 0 AND final_score <= 100", name="ck_kra_score_range"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     display_id: Mapped[str] = mapped_column(String(18), unique=True, nullable=False, index=True)

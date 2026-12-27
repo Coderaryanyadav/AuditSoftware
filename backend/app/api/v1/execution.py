@@ -339,6 +339,11 @@ async def sign_off_scope_risk(
 
 @router.post("/{audit_id}/indents", status_code=201)
 async def create_indent(audit_id: int, payload: IndentCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot raise indents on a FINALIZED audit.")
     if payload.scope_risk_id is not None:
         sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == payload.scope_risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
         if not sr:
@@ -346,7 +351,7 @@ async def create_indent(audit_id: int, payload: IndentCreateIn, principal: Princ
     did = await generate_display_id(session, "IND", year=utc_now().year)
     ind = AuditIndent(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, display_id=did, title=payload.title.strip(), request_description=payload.request_description.strip(), spoc_email=payload.spoc_email.strip().lower())
     session.add(ind)
-    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="IND", action_type="CREATE", record_id=did)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="IND", action_type="CREATE", record_id=did, audit_id_context=aud.display_id)
     await session.commit()
     return {"id": ind.id, "display_id": did}
 
@@ -433,6 +438,11 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
 
 @router.post("/{audit_id}/checklists", status_code=201)
 async def create_checklist(audit_id: int, payload: ChecklistCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot add checklists to a FINALIZED audit.")
     test_type = payload.test_type.strip().upper()
     if test_type not in {"TOD", "TOE", "SUBSTANTIVE"}:
         raise HTTPException(status_code=422, detail="test_type must be one of TOD, TOE, or SUBSTANTIVE.")
@@ -447,7 +457,7 @@ async def create_checklist(audit_id: int, payload: ChecklistCreateIn, principal:
     did = await generate_display_id(session, "CHK", year=utc_now().year)
     chk = AuditChecklist(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, indent_id=payload.indent_id, display_id=did, step_title=payload.step_title.strip(), test_type=test_type)
     session.add(chk)
-    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="CREATE", record_id=did, new_value_json={"test_type": test_type})
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="CREATE", record_id=did, audit_id_context=aud.display_id, new_value_json={"test_type": test_type})
     await session.commit()
     return {"id": chk.id, "display_id": did}
 

@@ -371,9 +371,15 @@ async def upload_closure_workpaper(
 
 @router.post("/observations/{obs_id}/rcas", status_code=201)
 async def add_rca(obs_id: int, payload: RcaCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot add RCA to a VERIFIED_CLOSED observation.")
     did = await generate_display_id(session, "RCA", year=utc_now().year)
     rca = ObservationRca(display_id=did, observation_id=obs_id, category=payload.category.upper(), why_summary=payload.why_summary.strip())
     session.add(rca)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="RCA", action_type="CREATE", record_id=did, new_value_json={"observation_display_id": obs.display_id, "category": rca.category})
     await session.commit()
     return {"id": rca.id, "display_id": did}
 

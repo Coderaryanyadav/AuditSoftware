@@ -25,8 +25,10 @@ def sha256_hex(value: str) -> str:
 
 
 def hash_otp(email: str, otp_code: str, purpose: str, scope_hash: str = "") -> str:
+    if not settings.secret_key:
+        raise RuntimeError("SECRET_KEY must be configured before hashing OTPs.")
     msg = f"{email.strip().lower()}|{otp_code.strip()}|{purpose}|{scope_hash}".encode("utf-8")
-    key = (settings.secret_key or "dev-only-secret-key").encode("utf-8")
+    key = settings.secret_key.encode("utf-8")
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
