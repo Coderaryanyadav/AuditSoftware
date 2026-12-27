@@ -7,7 +7,7 @@ from pydantic import BaseModel, EmailStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import Principal, require_audit_function
+from app.api.deps import Principal, require_admin_or_audit_function, require_audit_function
 from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.ids import generate_display_id
@@ -105,11 +105,13 @@ async def list_users(
 async def create_user(
     payload: UserCreateIn,
     request: Request,
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     if principal.role not in ("HIA_CAE", "Sys_Admin"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may register users.")
+    if principal.role == "Sys_Admin" and payload.role == "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Sys_Admin cannot create HIA_CAE accounts.")
     valid_roles = {"HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly", "Sys_Admin"}
     if payload.role not in valid_roles:
         raise HTTPException(status_code=422, detail=f"Invalid role '{payload.role}'. Must be one of: {', '.join(sorted(valid_roles))}.")
@@ -399,7 +401,7 @@ async def get_policy_config(
             "fin_med_max_inr": "10000000.00",
             "rbi_fmr_threshold_inr": "100000.00",
             "customer_high_threshold": 100,
-            "sample_size_map": {"P1": 100, "P2": 75, "P3": 50, "P4": 100, "P5": 40, "S1": 15, "S2": 10, "S3": 5, "S4": 5},
+            "sample_size_map": {"P1": 100, "P2": 60, "P3": 100, "P4": 100, "P5": 30, "S1": 15, "S2": 10, "S3": 5, "S4": 5},
             "overdue_buckets_days": [30, 60],
             "deduct_high_obs": "15.00",
             "deduct_med_obs": "5.00",
@@ -447,10 +449,20 @@ async def save_policy_config(
         d_cap = Decimal(payload.high_obs_anti_dilution_cap)
     except InvalidOperation as exc:
         raise HTTPException(status_code=422, detail="One or more numeric policy fields contain an invalid decimal value.") from exc
+    for _dec in (d_low_max, d_med_max, d_high_max, d_fin_l, d_fin_m, d_fmr, d_h, d_m, d_l, d_rep, d_chk, d_cap):
+        if not _dec.is_finite():
+            raise HTTPException(status_code=422, detail="Numeric policy fields must be finite decimals (no NaN/Infinity).")
+    if d_h < 0 or d_m < 0 or d_l < 0 or d_rep < 0 or d_chk < 0 or d_cap < 0:
+        raise HTTPException(status_code=422, detail="Deduction and cap policy values cannot be negative.")
     if not (d_low_max < d_med_max < d_high_max):
         raise HTTPException(status_code=422, detail="Scoring cutoffs must satisfy low_max < medium_max < high_max.")
-    if payload.freq_low_months > 36 or payload.regulatory_ceiling_months > 36:
-        raise HTTPException(status_code=422, detail="Audit cycle frequency cannot exceed the 36-month RBI regulatory ceiling.")
+    if not (
+        1 <= payload.freq_eh_vh_h_months <= 36
+        and 1 <= payload.freq_medium_months <= 36
+        and 1 <= payload.freq_low_months <= 36
+        and 1 <= payload.regulatory_ceiling_months <= 36
+    ):
+        raise HTTPException(status_code=422, detail="All audit cycle frequencies must be between 1 and 36 months.")
     if not (1 <= payload.financial_year_start_month <= 12):
         raise HTTPException(status_code=422, detail="financial_year_start_month must be between 1 and 12.")
     if (
