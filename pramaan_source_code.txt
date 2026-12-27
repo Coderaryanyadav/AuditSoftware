@@ -1,6 +1,7 @@
-PRAMAAN SOURCE CODE EXPORT (92 code files — no .md, no node_modules, no lockfiles)
+PRAMAAN SOURCE CODE EXPORT (97 code files — no .md, no node_modules, no lockfiles)
 FILES:
   - .env.example
+  - .github/workflows/ci.yml
   - backend/Dockerfile
   - backend/alembic/versions/0001_clean_production_schema.py
   - backend/alembic/versions/0002_rbia_modules_and_rbi_params.py
@@ -10,6 +11,7 @@ FILES:
   - backend/alembic/versions/0006_worm_truncate_and_uniques.py
   - backend/alembic/versions/0007_fk_and_log_indexes.py
   - backend/alembic/versions/0008_v21_zero_stall_and_kra.py
+  - backend/alembic/versions/0009_policy_checks_and_sequences.py
   - backend/app/api/deps.py
   - backend/app/api/v1/admin.py
   - backend/app/api/v1/ai.py
@@ -90,6 +92,9 @@ FILES:
   - ops/archive_audit_logs.sh
   - ops/backup_postgres.sh
   - ops/restore_postgres.sh
+  - scripts/export_source.py
+  - scripts/ralph/prd.json
+  - scripts/ralph/ralph.sh
   - start_rbia.bat
   - start_rbia.command
 
@@ -149,6 +154,52 @@ LLM_ALLOWED_HOSTS=
 LLM_API_KEY=
 LLM_MODEL=llama3.1:8b
 LLM_TIMEOUT_SECONDS=30
+
+========================================================================
+FILE: .github/workflows/ci.yml
+========================================================================
+name: PRAMAAN CI
+
+on:
+  push:
+    branches: [main, "fix/**", "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install ruff
+      - name: Run backend production invariants
+        run: python3 -m unittest backend/tests/test_production_invariants.py -v
+      - name: Run ruff lint
+        run: ruff check backend/app
+      - name: Validate ops scripts syntax
+        run: bash -n ops/backup_postgres.sh ops/restore_postgres.sh ops/archive_audit_logs.sh
+      - name: Validate Docker Compose config
+        run: docker compose config -q
+
+  frontend-gates:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm run build
 
 ========================================================================
 FILE: backend/Dockerfile
@@ -1193,6 +1244,81 @@ def downgrade() -> None:
     op.drop_table("kickoff_nominations")
 
 ========================================================================
+FILE: backend/alembic/versions/0009_policy_checks_and_sequences.py
+========================================================================
+"""Add bank_policy_config CheckConstraints, DEFAULT audit_logs partition, and 26-prefix sequence seeds."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from alembic import op
+
+revision = "0009_policy_checks_and_sequences"
+down_revision = "0008_v21_zero_stall_and_kra"
+branch_labels = None
+depends_on = None
+
+ALL_PREFIXES = (
+    "ENT", "MTH", "ERA", "PLN", "AUD", "CAU", "RSK", "CTR", "STD",
+    "CSM", "ING", "IND", "CHK", "OBS", "ACT", "RCA", "USR", "DSH", "LOG",
+    "KNF", "BLK", "KRA", "ESC", "AFI", "EXT", "RVN",
+)
+
+
+def upgrade() -> None:
+    # 1. DB-level CheckConstraints on bank_policy_config
+    op.create_check_constraint(
+        "ck_bpc_cutoffs_order",
+        "bank_policy_config",
+        "low_max > 0 AND low_max < medium_max AND medium_max < high_max",
+    )
+    op.create_check_constraint(
+        "ck_bpc_ceilings",
+        "bank_policy_config",
+        "freq_eh_vh_h_months BETWEEN 1 AND 36 "
+        "AND freq_medium_months BETWEEN 1 AND 36 "
+        "AND freq_low_months BETWEEN 1 AND 36 "
+        "AND regulatory_ceiling_months BETWEEN 1 AND 36 "
+        "AND ceiling_watch_months < ceiling_warn_months "
+        "AND ceiling_warn_months <= regulatory_ceiling_months",
+    )
+    op.create_check_constraint(
+        "ck_bpc_nonneg_deductions",
+        "bank_policy_config",
+        "deduct_high_obs >= 0 AND deduct_med_obs >= 0 AND deduct_low_obs >= 0 "
+        "AND deduct_repeat_obs >= 0 AND deduct_chk_fail_per_pct >= 0 "
+        "AND high_obs_anti_dilution_cap BETWEEN 0 AND 100",
+    )
+    op.create_check_constraint(
+        "ck_bpc_auth_bounds",
+        "bank_policy_config",
+        "otp_ttl_minutes > 0 AND otp_max_attempts > 0 "
+        "AND session_timeout_minutes > 0 AND magic_link_expiry_days > 0",
+    )
+
+    # 2. DEFAULT partition on audit_logs so inserts never fail between rollovers
+    op.execute(
+        "CREATE TABLE IF NOT EXISTS audit_logs_default PARTITION OF audit_logs DEFAULT;"
+    )
+
+    # 3. Dynamically pre-seed all 26 prefixes for current + next year (idempotent)
+    current_year = datetime.now(UTC).year
+    for year in (current_year, current_year + 1):
+        for prefix in ALL_PREFIXES:
+            op.execute(
+                f"INSERT INTO id_sequences (prefix, year, last_val) "
+                f"VALUES ('{prefix}', {year}, 0) "
+                f"ON CONFLICT (prefix, year) DO NOTHING;"
+            )
+
+
+def downgrade() -> None:
+    op.drop_constraint("ck_bpc_auth_bounds", "bank_policy_config", type_="check")
+    op.drop_constraint("ck_bpc_nonneg_deductions", "bank_policy_config", type_="check")
+    op.drop_constraint("ck_bpc_ceilings", "bank_policy_config", type_="check")
+    op.drop_constraint("ck_bpc_cutoffs_order", "bank_policy_config", type_="check")
+
+========================================================================
 FILE: backend/app/api/deps.py
 ========================================================================
 from dataclasses import dataclass
@@ -1207,7 +1333,7 @@ from app.core.database import get_db
 from app.core.policy import policy_int
 from app.core.security import set_session_cookie, sha256_hex
 from app.core.time_utils import utc_now
-from app.models.foundation import AuthSession, User
+from app.models.foundation import AuthSession, DomainWhitelist, User
 
 settings = get_settings()
 
@@ -1242,6 +1368,11 @@ async def get_current_principal(
         ).scalar_one_or_none()
         if not user_active:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account has been deactivated.")
+    email_domain = sess.actor_email.split("@")[-1].strip().lower()
+    if not (
+        await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == email_domain))
+    ).scalar_one_or_none():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Email domain is no longer whitelisted.")
     # Throttle sliding-session DB writes to avoid write locks on rapid read-only GETs
     if request.method != "GET" or (now - sess.last_activity_utc).total_seconds() >= 60:
         sess.last_activity_utc = now
@@ -1405,8 +1536,11 @@ async def create_user(
 ):
     if principal.role not in ("HIA_CAE", "Sys_Admin"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may register users.")
-    if principal.role == "Sys_Admin" and payload.role == "HIA_CAE":
-        raise HTTPException(status_code=403, detail="Sys_Admin cannot create HIA_CAE accounts.")
+    if principal.role == "Sys_Admin" and (payload.role in {"HIA_CAE", "Audit_Manager", "Auditor"} or payload.is_audit_function):
+        raise HTTPException(
+            status_code=403,
+            detail="Sys_Admin may only provision non-audit roles (is_audit_function=false).",
+        )
     valid_roles = {"HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly", "Sys_Admin"}
     if payload.role not in valid_roles:
         raise HTTPException(status_code=422, detail=f"Invalid role '{payload.role}'. Must be one of: {', '.join(sorted(valid_roles))}.")
@@ -1576,7 +1710,6 @@ async def full_bank_export(
     session: AsyncSession = Depends(get_db),
 ):
     """RBI Outsourcing Clean-Exit: HIA_CAE-only full bank data export as ZIP (JSON tables + manifest)."""
-    import io
     import json
     import re
     import zipfile
@@ -1601,14 +1734,18 @@ async def full_bank_export(
         and ident_re.match(row[0])
     ]
 
-    buf = io.BytesIO()
-    manifest: dict[str, int] = {}
+    import hashlib
+    import tempfile
+
+    buf = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024)
+    manifest: dict[str, dict[str, object]] = {}
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for tbl in table_names:
             rows = (await session.execute(text(f'SELECT * FROM "{tbl}"'))).mappings().all()  # noqa: S608
             data = [dict(r) for r in rows]
-            manifest[tbl] = len(data)
-            zf.writestr(f"tables/{tbl}.json", json.dumps(data, indent=2, default=str))
+            payload_bytes = json.dumps(data, indent=2, default=str).encode("utf-8")
+            manifest[tbl] = {"rows": len(data), "sha256": hashlib.sha256(payload_bytes).hexdigest()}
+            zf.writestr(f"tables/{tbl}.json", payload_bytes)
         zf.writestr("manifest.json", json.dumps({"exported_by": principal.email, "excluded_ephemeral": sorted(excluded_tables), "tables": manifest}, indent=2))
 
     await write_audit_log(
@@ -1624,8 +1761,16 @@ async def full_bank_export(
     )
     await session.commit()
     buf.seek(0)
+
+    def _iter_zip():
+        try:
+            while chunk := buf.read(65536):
+                yield chunk
+        finally:
+            buf.close()
+
     return StreamingResponse(
-        buf,
+        _iter_zip(),
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="pramaan_full_bank_export.zip"'},
     )
@@ -1777,6 +1922,12 @@ async def save_policy_config(
             status_code=422,
             detail="otp_ttl_minutes, otp_max_attempts, session_timeout_minutes, and magic_link_expiry_days must all be > 0.",
         )
+    if not (payload.acb_resolution_note and payload.acb_resolution_note.strip()):
+        raise HTTPException(
+            status_code=422,
+            detail="A non-empty acb_resolution_note is required when saving policy configuration.",
+        )
+    await session.execute(text("SELECT pg_advisory_xact_lock(724091)"))
     cur_ver = (await session.execute(text("SELECT COALESCE(MAX(version), 0) FROM bank_policy_config"))).scalar_one()
     next_ver = int(cur_ver) + 1
 
@@ -2476,7 +2627,7 @@ async def magic_upload_evidence(
         raise HTTPException(status_code=403, detail="ACB_Board_ReadOnly is restricted to read-only access.")
     if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target IND.")
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id))).scalar_one_or_none()
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
     if ind.status in ("SUBMITTED", "VERIFIED"):
@@ -2492,9 +2643,14 @@ async def magic_upload_evidence(
     import os
     from pathlib import Path
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email
@@ -2535,7 +2691,7 @@ async def magic_decide_ownership(
         raise HTTPException(status_code=422, detail="Decision must be ACCEPTED or DENIED.")
     if dec == "DENIED" and not (payload.reason and payload.reason.strip()):
         raise HTTPException(status_code=422, detail="Mandatory reason required when denying ownership.")
-    obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id))).scalar_one_or_none()
+    obs = (await session.execute(select(Observation).where(Observation.display_id == link.target_record_id).with_for_update())).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
     if obs.status == "VERIFIED_CLOSED":
@@ -2600,6 +2756,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_admin_or_audit_function, require_audit_function
+from app.core.audit_logger import write_audit_log
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.email_service import send_smtp_email
@@ -2700,12 +2857,26 @@ async def bulk_dispatch_indents(
     aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot dispatch upload links on a FINALIZED audit.")
     indents = (
         await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id, AuditIndent.status == "OPEN"))
     ).scalars().all()
     dispatched: list[dict] = []
     expires_at = utc_now() + timedelta(days=7)
+    pending_emails: list[tuple[str, str, str, str]] = []
     for ind in indents:
+        prior_links = (
+            await session.execute(
+                select(MagicLink).where(
+                    MagicLink.target_module == "IND",
+                    MagicLink.target_record_id == ind.display_id,
+                    MagicLink.is_revoked.is_(False),
+                )
+            )
+        ).scalars().all()
+        for pl in prior_links:
+            pl.is_revoked = True
         raw_token = generate_opaque_token()
         session.add(
             MagicLink(
@@ -2719,13 +2890,25 @@ async def bulk_dispatch_indents(
             )
         )
         link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
-        await send_smtp_email(
-            recipient=ind.spoc_email,
-            subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
-            body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
+        pending_emails.append((ind.display_id, ind.title, ind.spoc_email, link_url))
+        await write_audit_log(
+            session,
+            actor_email=principal.email,
+            actor_role=principal.role,
+            module_name="IND",
+            action_type="DISPATCH",
+            record_id=ind.display_id,
+            audit_id_context=aud.display_id,
+            new_value_json={"spoc_email": ind.spoc_email},
         )
-        dispatched.append({"indent_display_id": ind.display_id, "spoc_email": ind.spoc_email, "emailed": True})
     await session.commit()
+    for did, title, spoc_email, link_url in pending_emails:
+        await send_smtp_email(
+            recipient=spoc_email,
+            subject=f"PRAMAAN — Audit Evidence Request ({did})",
+            body_text=f"Please submit evidence for {did} ({title}) via:\n{link_url}\n",
+        )
+        dispatched.append({"indent_display_id": did, "spoc_email": spoc_email, "emailed": True})
     return {"dispatched_count": len(dispatched), "links": dispatched}
 
 ========================================================================
@@ -3072,6 +3255,11 @@ async def sign_off_scope_risk(
 
 @router.post("/{audit_id}/indents", status_code=201)
 async def create_indent(audit_id: int, payload: IndentCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot raise indents on a FINALIZED audit.")
     if payload.scope_risk_id is not None:
         sr = (await session.execute(select(AuditScopeRisk).where(AuditScopeRisk.id == payload.scope_risk_id, AuditScopeRisk.audit_id == audit_id))).scalar_one_or_none()
         if not sr:
@@ -3079,7 +3267,7 @@ async def create_indent(audit_id: int, payload: IndentCreateIn, principal: Princ
     did = await generate_display_id(session, "IND", year=utc_now().year)
     ind = AuditIndent(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, display_id=did, title=payload.title.strip(), request_description=payload.request_description.strip(), spoc_email=payload.spoc_email.strip().lower())
     session.add(ind)
-    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="IND", action_type="CREATE", record_id=did)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="IND", action_type="CREATE", record_id=did, audit_id_context=aud.display_id)
     await session.commit()
     return {"id": ind.id, "display_id": did}
 
@@ -3089,13 +3277,16 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
     import os
     from pathlib import Path
 
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot upload evidence to a FINALIZED audit.")
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
     if ind.status != "OPEN":
-        raise HTTPException(status_code=409, detail=f"Cannot dispatch upload link when indent status is {ind.status}.")
-    if ind.status in ("SUBMITTED", "VERIFIED"):
-        raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
+        raise HTTPException(status_code=409, detail=f"Cannot upload evidence when indent status is {ind.status}.")
     _MAX_BYTES = 25 * 1024 * 1024
     raw = await file.read(_MAX_BYTES + 1)
     if len(raw) > _MAX_BYTES:
@@ -3104,10 +3295,14 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    target_path = upload_dir / Path(meta["safe_filename"]).name
-    target_path.write_bytes(raw)
+    target_path = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if target_path.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+    tmp_path.write_bytes(raw)
+    os.replace(tmp_path, target_path)
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email
@@ -3128,11 +3323,27 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
 
 @router.post("/{audit_id}/indents/{ind_id}/dispatch-link")
 async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
-    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id))).scalar_one_or_none()
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot dispatch upload links on a FINALIZED audit.")
+    ind = (await session.execute(select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
     if ind.status != "OPEN":
         raise HTTPException(status_code=409, detail=f"Cannot dispatch upload link when indent status is {ind.status}.")
+    prior_links = (
+        await session.execute(
+            select(MagicLink).where(
+                MagicLink.target_module == "IND",
+                MagicLink.target_record_id == ind.display_id,
+                MagicLink.is_revoked.is_(False),
+            )
+        )
+    ).scalars().all()
+    for pl in prior_links:
+        pl.is_revoked = True
     raw_token = generate_opaque_token()
     session.add(
         MagicLink(
@@ -3166,6 +3377,11 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
 
 @router.post("/{audit_id}/checklists", status_code=201)
 async def create_checklist(audit_id: int, payload: ChecklistCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot add checklists to a FINALIZED audit.")
     test_type = payload.test_type.strip().upper()
     if test_type not in {"TOD", "TOE", "SUBSTANTIVE"}:
         raise HTTPException(status_code=422, detail="test_type must be one of TOD, TOE, or SUBSTANTIVE.")
@@ -3180,7 +3396,7 @@ async def create_checklist(audit_id: int, payload: ChecklistCreateIn, principal:
     did = await generate_display_id(session, "CHK", year=utc_now().year)
     chk = AuditChecklist(audit_id=audit_id, scope_risk_id=payload.scope_risk_id, indent_id=payload.indent_id, display_id=did, step_title=payload.step_title.strip(), test_type=test_type)
     session.add(chk)
-    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="CREATE", record_id=did, new_value_json={"test_type": test_type})
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="CREATE", record_id=did, audit_id_context=aud.display_id, new_value_json={"test_type": test_type})
     await session.commit()
     return {"id": chk.id, "display_id": did}
 
@@ -3198,6 +3414,11 @@ async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateI
         raise HTTPException(status_code=422, detail="exceptions_count cannot exceed sample_size.")
     if res == "PASS" and payload.sample_size == 0:
         raise HTTPException(status_code=422, detail="Cannot mark checklist PASS with sample_size of 0.")
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot update checklists on a FINALIZED audit.")
     chk = (await session.execute(select(AuditChecklist).where(AuditChecklist.id == chk_id, AuditChecklist.audit_id == audit_id))).scalar_one_or_none()
     if not chk:
         raise HTTPException(status_code=404, detail="Checklist not found.")
@@ -3206,7 +3427,7 @@ async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateI
     chk.exceptions_count = payload.exceptions_count
     chk.result = res
     chk.notes = payload.notes
-    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="UPDATE", record_id=chk.display_id, new_value_json={"result": res, "exceptions_count": payload.exceptions_count})
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="UPDATE", record_id=chk.display_id, audit_id_context=aud.display_id, new_value_json={"result": res, "exceptions_count": payload.exceptions_count})
     await session.commit()
     return {"ok": True, "result": chk.result}
 
@@ -3742,13 +3963,20 @@ async def create_entity(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    valid_entity_types = {"HO_DEPT", "BRANCH", "REGIONAL_OFFICE", "IT_SYSTEM", "PRODUCT", "OUTSOURCED_BC_VENDOR"}
+    clean_entity_type = payload.entity_type.strip().upper()
+    if clean_entity_type not in valid_entity_types:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid entity_type '{payload.entity_type}'. Must be one of: {', '.join(sorted(valid_entity_types))}.",
+        )
     if payload.last_closed_audit_date and payload.last_closed_audit_date > utc_now().date():
         raise HTTPException(status_code=422, detail="last_closed_audit_date cannot be in the future.")
     did = await generate_display_id(session, "ENT", year=utc_now().year)
     ent = AuditEntity(
         display_id=did,
         entity_name=payload.entity_name.strip(),
-        entity_type=payload.entity_type.upper(),
+        entity_type=clean_entity_type,
         business_activity=payload.business_activity.strip(),
         department_head_email=payload.department_head_email.strip().lower(),
         is_fraud_prone=payload.is_fraud_prone,
@@ -3907,6 +4135,10 @@ async def update_methodology_weights(
         await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
     ).scalars().all()
     by_num = {p.param_number: p for p in params}
+    old_weights = [
+        {"param_number": p.param_number, "axis": p.axis, "weightage_pct": str(p.weightage_pct)}
+        for p in sorted(params, key=lambda x: x.param_number)
+    ]
     for u in updates:
         if u.param_number not in by_num:
             raise HTTPException(status_code=422, detail=f"Unknown param_number {u.param_number} for methodology.")
@@ -3916,6 +4148,22 @@ async def update_methodology_weights(
         validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    new_weights = [
+        {"param_number": p.param_number, "axis": p.axis, "weightage_pct": str(p.weightage_pct)}
+        for p in sorted(params, key=lambda x: x.param_number)
+    ]
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="UPDATE",
+        record_id=mth.display_id,
+        old_value_json={"weights": old_weights},
+        new_value_json={"weights": new_weights},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {
         "inherent_sum": str(validation["inherent_sum"]),
@@ -3978,6 +4226,9 @@ async def auto_generate_annual_plan(
     session: AsyncSession = Depends(get_db),
 ):
     """Auto-generate PLN-YYYY-000000001 rows from ERA records into Q1-Q4 tiers."""
+    from sqlalchemy import text
+
+    await session.execute(text("SELECT pg_advisory_xact_lock(724092)"))
     eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
     existing_fy_entity = set(
         (await session.execute(select(AnnualAuditPlan.financial_year, AnnualAuditPlan.entity_id))).all()
@@ -4059,11 +4310,14 @@ async def lock_methodology(
 ):
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may lock an RBIA Methodology.")
-    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id).with_for_update())).scalar_one_or_none()
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
     if mth.status == "ACB_APPROVED_LOCKED":
         raise HTTPException(status_code=409, detail="Methodology is already locked.")
+    pdf_url = payload.acb_minutes_pdf_url.strip()
+    if not pdf_url.startswith("upload://") and not (mth.acb_minutes_pdf_url and mth.acb_minutes_pdf_url.startswith("upload://")):
+        raise HTTPException(status_code=422, detail="Upload a verified ACB Minutes PDF before locking methodology.")
     params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
     validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     if not validation["is_valid"]:
@@ -4071,7 +4325,7 @@ async def lock_methodology(
     mth.status = "ACB_APPROVED_LOCKED"
     mth.acb_resolution_date = payload.acb_resolution_date
     mth.acb_reference_number = payload.acb_reference_number.strip()
-    mth.acb_minutes_pdf_url = payload.acb_minutes_pdf_url.strip()
+    mth.acb_minutes_pdf_url = mth.acb_minutes_pdf_url if (mth.acb_minutes_pdf_url and mth.acb_minutes_pdf_url.startswith("upload://")) else pdf_url
     mth.locked_at_utc = utc_now()
     await write_audit_log(
         session,
@@ -4602,6 +4856,11 @@ async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Princ
     obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot add action plan to a VERIFIED_CLOSED observation.")
+    aud = (await session.execute(select(Audit).where(Audit.id == obs.audit_id))).scalar_one_or_none()
+    if aud and aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot add action plan on a FINALIZED audit.")
     did = await generate_display_id(session, "ACT", year=utc_now().year)
     act = ActionPlan(
         display_id=did,
@@ -4616,6 +4875,16 @@ async def add_action_plan(obs_id: int, payload: ActionCreateIn, principal: Princ
     await session.flush()
     all_acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
     obs.due_date = calculate_parent_due_date([{"status": a.status, "target_date": a.target_date} for a in all_acts])
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="CREATE",
+        record_id=did,
+        audit_id_context=aud.display_id if aud else None,
+        new_value_json={"observation_display_id": obs.display_id, "target_date": payload.target_date.isoformat()},
+    )
     await session.commit()
     return {"id": act.id, "display_id": did, "parent_due_date": obs.due_date.isoformat() if obs.due_date else None}
 
@@ -4694,9 +4963,15 @@ async def upload_closure_workpaper(
 
 @router.post("/observations/{obs_id}/rcas", status_code=201)
 async def add_rca(obs_id: int, payload: RcaCreateIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    if not obs:
+        raise HTTPException(status_code=404, detail="Observation not found.")
+    if obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot add RCA to a VERIFIED_CLOSED observation.")
     did = await generate_display_id(session, "RCA", year=utc_now().year)
     rca = ObservationRca(display_id=did, observation_id=obs_id, category=payload.category.upper(), why_summary=payload.why_summary.strip())
     session.add(rca)
+    await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="RCA", action_type="CREATE", record_id=did, new_value_json={"observation_display_id": obs.display_id, "category": rca.category})
     await session.commit()
     return {"id": rca.id, "display_id": did}
 
@@ -5158,9 +5433,34 @@ async def create_standard_clause(payload: StandardClauseIn, principal: Principal
 
 @router.post("/crosswalk/mappings", status_code=201)
 async def create_mapping(payload: MappingIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+    ctr = (await session.execute(select(MasterControl).where(MasterControl.id == payload.control_id))).scalar_one_or_none()
+    if not ctr:
+        raise HTTPException(status_code=404, detail="Master control not found.")
+    clause = (await session.execute(select(StandardClause).where(StandardClause.id == payload.standard_clause_id))).scalar_one_or_none()
+    if not clause:
+        raise HTTPException(status_code=404, detail="Standard clause not found.")
+    dup = (
+        await session.execute(
+            select(ControlStandardMapping.id).where(
+                ControlStandardMapping.control_id == payload.control_id,
+                ControlStandardMapping.standard_clause_id == payload.standard_clause_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=409, detail="This control-to-clause mapping already exists.")
     did = await generate_display_id(session, "CSM", year=utc_now().year)
     row = ControlStandardMapping(display_id=did, control_id=payload.control_id, standard_clause_id=payload.standard_clause_id)
     session.add(row)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="CSM",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"control_display_id": ctr.display_id, "clause_display_id": clause.display_id},
+    )
     await session.commit()
     return {"id": row.id, "display_id": did}
 
@@ -5252,7 +5552,7 @@ async def commit_staging_item(
 ):
     if principal.role not in ("HIA_CAE", "Audit_Manager"):
         raise HTTPException(status_code=403, detail="Maker-Checker: Only Audit_Manager or HIA_CAE may commit.")
-    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id))).scalar_one_or_none()
+    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id).with_for_update())).scalar_one_or_none()
     if not item:
         raise HTTPException(status_code=404, detail="Staging item not found.")
     if item.status == "APPROVED":
@@ -5364,12 +5664,14 @@ async def request_extension(
 ):
     act = (
         await session.execute(
-            text("SELECT id, display_id, target_date FROM action_plans WHERE id = :id"),
+            text("SELECT id, display_id, target_date, status FROM action_plans WHERE id = :id FOR UPDATE"),
             {"id": act_id},
         )
     ).mappings().first()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
+    if act["status"] == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot request an extension on a VERIFIED_CLOSED action plan.")
     if payload.new_target_date <= act["target_date"]:
         raise HTTPException(status_code=422, detail="new_target_date must be after current target_date.")
     if not payload.justification.strip():
@@ -5383,7 +5685,7 @@ async def request_extension(
     if existing_pending:
         raise HTTPException(status_code=409, detail="A PENDING extension request already exists for this action plan.")
 
-    did = await generate_display_id(session, "ACT", year=utc_now().year)
+    did = await generate_display_id(session, "EXT", year=utc_now().year)
     res = await session.execute(
         text(
             """
@@ -5591,7 +5893,7 @@ async def resolve_review_note(
 ):
     cur = (
         await session.execute(
-            text("SELECT id, status FROM workpaper_review_notes WHERE id = :id"),
+            text("SELECT id, status, display_id FROM workpaper_review_notes WHERE id = :id FOR UPDATE"),
             {"id": note_id},
         )
     ).mappings().first()
@@ -5602,6 +5904,15 @@ async def resolve_review_note(
     await session.execute(
         text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id"),
         {"email": principal.email, "id": note_id},
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="RVN",
+        action_type="APPROVE",
+        record_id=cur["display_id"],
+        new_value_json={"status": "RESOLVED"},
     )
     await session.commit()
     return {"ok": True, "status": "RESOLVED"}
@@ -7215,8 +7526,10 @@ def sha256_hex(value: str) -> str:
 
 
 def hash_otp(email: str, otp_code: str, purpose: str, scope_hash: str = "") -> str:
+    if not settings.secret_key:
+        raise RuntimeError("SECRET_KEY must be configured before hashing OTPs.")
     msg = f"{email.strip().lower()}|{otp_code.strip()}|{purpose}|{scope_hash}".encode("utf-8")
-    key = (settings.secret_key or "dev-only-secret-key").encode("utf-8")
+    key = settings.secret_key.encode("utf-8")
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
@@ -7495,6 +7808,14 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
     if ext in MAGIC_PREFIXES and not any(data.startswith(sig) for sig in MAGIC_PREFIXES[ext]):
         raise ValueError(f"File content magic bytes do not match declared extension '{ext}'.")
 
+    # OOXML / ZIP central-directory verification for .docx and .xlsx
+    if ext in (".docx", ".xlsx"):
+        import io
+        import zipfile
+
+        if not zipfile.is_zipfile(io.BytesIO(data)):
+            raise ValueError(f"File content is not a valid OOXML/ZIP archive for '{ext}'.")
+
     # Text/binary guard for CSV uploads (block renamed executables)
     if ext == ".csv":
         if b"\x00" in data[:4096]:
@@ -7523,28 +7844,49 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
 
 
 def is_safe_llm_url(url: str) -> bool:
-    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local IPs."""
+    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local / reserved IPs (including DNS)."""
+    import socket
+
     if not url:
         return False
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
     host = parsed.hostname.strip().lower()
-    if host in ("metadata.google.internal", "100.100.100.200", "169.254.170.2") or host.endswith(".internal"):
+    blocked_ips = {"169.254.169.254", "169.254.170.2", "100.100.100.200"}
+    if host in ("metadata.google.internal", *blocked_ips) or host.endswith(".internal"):
         return False
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+
+    def _is_ip_allowed(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        if str(ip_obj) in blocked_ips:
             return False
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:
+            return False
+        return True
+
+    try:
+        return _is_ip_allowed(ipaddress.ip_address(host))
     except ValueError:
         # Handle decimal/hex obfuscated IPv4 literals like 0xa9fea9fe or 2852039166
         try:
             ip_int = int(host, 0)
-            ip = ipaddress.ip_address(ip_int)
-            if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-                return False
+            return _is_ip_allowed(ipaddress.ip_address(ip_int))
         except ValueError:
             pass
+
+    # Resolve DNS to guard against metadata / link-local DNS aliases (best-effort if offline/air-gapped)
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr = info[4][0]
+            try:
+                if not _is_ip_allowed(ipaddress.ip_address(addr)):
+                    return False
+            except ValueError:
+                return False
+    except OSError:
+        # Air-gapped environments may resolve later or fail at request time
+        pass
     return True
 
 ========================================================================
@@ -7582,7 +7924,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0008_v21_zero_stall_and_kra"
+EXPECTED_ALEMBIC_HEAD = "0009_policy_checks_and_sequences"
 
 
 @asynccontextmanager
@@ -7654,6 +7996,12 @@ async def readiness():
             checks["database"] = "ok"
             checks["alembic_head"] = ver or "unknown"
             if ver != EXPECTED_ALEMBIC_HEAD:
+                return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
+            now = utc_now()
+            cur_part = f"audit_logs_{now.year}_{now.month:02d}"
+            part_exists = (await session.execute(text("SELECT to_regclass(:p)"), {"p": cur_part})).scalar_one_or_none()
+            checks["audit_log_partition"] = cur_part if part_exists else "missing"
+            if not part_exists:
                 return JSONResponse(status_code=503, content={"status": "not_ready", **checks})
     except Exception:
         return JSONResponse(status_code=503, content={"status": "not_ready", "database": "error"})
@@ -8433,6 +8781,7 @@ from decimal import Decimal
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Numeric,
@@ -8473,6 +8822,9 @@ class BlockerShift(Base):
     """BLK: Universal Blocker-Shift protecting SPOC, Obs Owner & Action Owner SLA clocks."""
 
     __tablename__ = "blocker_shifts"
+    __table_args__ = (
+        CheckConstraint("target_module IN ('IND', 'OBS', 'ACT')", name="ck_blk_target_module"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     display_id: Mapped[str] = mapped_column(String(18), unique=True, nullable=False, index=True)
@@ -8492,6 +8844,9 @@ class KraScorecard(Base):
     """KRA: Quarterly pure-Decimal 0-100 HR accountability scorecard (no floats)."""
 
     __tablename__ = "kra_scorecards"
+    __table_args__ = (
+        CheckConstraint("final_score >= 0 AND final_score <= 100", name="ck_kra_score_range"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     display_id: Mapped[str] = mapped_column(String(18), unique=True, nullable=False, index=True)
@@ -8751,8 +9106,8 @@ FILE: desktop/package.json
     "dist:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dmg"
   },
   "devDependencies": {
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron": "33.2.0",
+    "electron-builder": "25.1.8"
   }
 }
 
@@ -8761,9 +9116,18 @@ FILE: desktop/preload.js
 ========================================================================
 const { contextBridge, ipcRenderer } = require("electron");
 
-contextBridge.exposeInMainWorld("sentinelDesktop", {
+const ALLOWED_CONFIG_KEYS = new Set(["backendUrl", "frontendUrl", "windowBounds"]);
+
+contextBridge.exposeInMainWorld("pramaanDesktop", {
   getConfig: () => ipcRenderer.invoke("config:get"),
-  setConfig: (patch) => ipcRenderer.invoke("config:set", patch),
+  setConfig: (patch) => {
+    if (!patch || typeof patch !== "object") return Promise.reject(new Error("Invalid config patch"));
+    const safe = {};
+    for (const key of Object.keys(patch)) {
+      if (ALLOWED_CONFIG_KEYS.has(key)) safe[key] = patch[key];
+    }
+    return ipcRenderer.invoke("config:set", safe);
+  },
   checkHealth: () => ipcRenderer.invoke("backend:health"),
 });
 
@@ -8824,6 +9188,7 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-rbia_app}:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/${POSTGRES_DB:-sfb_rbia}
       UPLOAD_DIR: /app/uploads
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -8896,24 +9261,28 @@ RUN npm run build
 FROM node:20-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000 \
     NODE_OPTIONS=--max-old-space-size=512
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/next.config.mjs ./next.config.mjs
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/.next ./.next
-RUN mkdir -p /app/.next/cache && chown -R appuser:appgroup /app/.next/cache
+COPY --from=builder --chown=appuser:appgroup /app/.next/standalone ./
+COPY --from=builder --chown=appuser:appgroup /app/.next/static ./.next/static
 USER appuser
 EXPOSE 3000
-CMD ["./node_modules/.bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]
+CMD ["node", "server.js"]
 
 ========================================================================
 FILE: frontend/next.config.mjs
 ========================================================================
 /** @type {import('next').NextConfig} */
 const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const isDev = process.env.NODE_ENV !== "production";
 const connectSrc = Array.from(
-  new Set(["'self'", apiUrl.replace(/\/$/, ""), "http://localhost:8000", "http://127.0.0.1:8000"])
+  new Set([
+    "'self'",
+    apiUrl.replace(/\/$/, ""),
+    ...(isDev ? ["http://localhost:8000", "http://127.0.0.1:8000"] : []),
+  ])
 ).join(" ");
 
 const securityHeaders = [
@@ -8929,6 +9298,7 @@ const securityHeaders = [
 ];
 
 const nextConfig = {
+  output: "standalone",
   reactStrictMode: true,
   poweredByHeader: false,
   images: { unoptimized: true },
@@ -8953,7 +9323,7 @@ FILE: frontend/package.json
     "lint": "next lint"
   },
   "dependencies": {
-    "next": "^15.5.12",
+    "next": "15.5.12",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-grid-layout": "1.4.4",
@@ -14614,21 +14984,28 @@ FILE: ops/backup_postgres.sh
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Daily encrypted PostgreSQL backup with SHA-256 integrity manifest (BCP/DR RPO)
+# Daily authenticated-encrypted PostgreSQL backup with SHA-256 manifest (BCP/DR RPO)
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 DB_NAME="${POSTGRES_DB:-sfb_rbia}"
 DB_USER="${POSTGRES_USER:-rbia_app}"
+PGHOST="${PGHOST:-localhost}"
+PGPORT="${PGPORT:-5432}"
+export PGSSLMODE="${PGSSLMODE:-require}"
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${BACKUP_DIR}/${DB_NAME}_${TIMESTAMP}.sql.gz"
 
 mkdir -p "${BACKUP_DIR}"
-pg_dump --clean --if-exists -U "${DB_USER}" -d "${DB_NAME}" | gzip > "${OUT_FILE}"
+pg_dump --clean --if-exists -h "${PGHOST}" -p "${PGPORT}" -U "${DB_USER}" -d "${DB_NAME}" | gzip > "${OUT_FILE}"
 
-if [[ -n "${BACKUP_PASSPHRASE:-}" ]]; then
-  openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_PASSPHRASE \
-    -in "${OUT_FILE}" -out "${OUT_FILE}.enc"
+if [[ -n "${AGE_RECIPIENT:-}" ]] && command -v age >/dev/null 2>&1; then
+  age -r "${AGE_RECIPIENT}" -o "${OUT_FILE}.age" "${OUT_FILE}"
   rm -f "${OUT_FILE}"
-  OUT_FILE="${OUT_FILE}.enc"
+  OUT_FILE="${OUT_FILE}.age"
+elif [[ -n "${BACKUP_PASSPHRASE:-}" ]]; then
+  printf '%s' "${BACKUP_PASSPHRASE}" | gpg --batch --yes --symmetric --cipher-algo AES256 \
+    --passphrase-fd 0 --output "${OUT_FILE}.gpg" "${OUT_FILE}"
+  rm -f "${OUT_FILE}"
+  OUT_FILE="${OUT_FILE}.gpg"
 fi
 
 sha256sum "${OUT_FILE}" > "${OUT_FILE}.sha256"
@@ -14642,27 +15019,282 @@ set -euo pipefail
 
 # Verified PostgreSQL restore procedure (BCP/DR RTO drill)
 if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <backup_file.sql.gz[.enc]>" >&2
+  echo "Usage: $0 <backup_file.sql.gz[.age|.gpg]>" >&2
   exit 1
 fi
 
 BACKUP_FILE="$1"
 DB_NAME="${POSTGRES_DB:-sfb_rbia}"
 DB_USER="${POSTGRES_USER:-rbia_app}"
+PGHOST="${PGHOST:-localhost}"
+PGPORT="${PGPORT:-5432}"
+export PGSSLMODE="${PGSSLMODE:-require}"
 
 if [[ -f "${BACKUP_FILE}.sha256" ]]; then
   sha256sum -c "${BACKUP_FILE}.sha256"
 fi
 
-if [[ "${BACKUP_FILE}" == *.enc ]]; then
-  : "${BACKUP_PASSPHRASE:?Set BACKUP_PASSPHRASE to decrypt backup}"
-  openssl enc -d -aes-256-cbc -pbkdf2 -pass env:BACKUP_PASSPHRASE -in "${BACKUP_FILE}" \
-    | gunzip | psql -v ON_ERROR_STOP=1 -U "${DB_USER}" -d "${DB_NAME}"
+if [[ "${BACKUP_FILE}" == *.age ]]; then
+  : "${AGE_IDENTITY:?Set AGE_IDENTITY path to decrypt .age backup}"
+  age -d -i "${AGE_IDENTITY}" "${BACKUP_FILE}" \
+    | gunzip | psql -v ON_ERROR_STOP=1 -h "${PGHOST}" -p "${PGPORT}" -U "${DB_USER}" -d "${DB_NAME}"
+elif [[ "${BACKUP_FILE}" == *.gpg ]]; then
+  : "${BACKUP_PASSPHRASE:?Set BACKUP_PASSPHRASE to decrypt .gpg backup}"
+  printf '%s' "${BACKUP_PASSPHRASE}" | gpg --batch --yes --decrypt --passphrase-fd 0 "${BACKUP_FILE}" \
+    | gunzip | psql -v ON_ERROR_STOP=1 -h "${PGHOST}" -p "${PGPORT}" -U "${DB_USER}" -d "${DB_NAME}"
 else
-  gunzip -c "${BACKUP_FILE}" | psql -v ON_ERROR_STOP=1 -U "${DB_USER}" -d "${DB_NAME}"
+  gunzip -c "${BACKUP_FILE}" | psql -v ON_ERROR_STOP=1 -h "${PGHOST}" -p "${PGPORT}" -U "${DB_USER}" -d "${DB_NAME}"
 fi
 
 echo "Restore completed into database: ${DB_NAME}"
+
+========================================================================
+FILE: scripts/export_source.py
+========================================================================
+#!/usr/bin/env python3
+"""Export only essential PRAMAAN source code into a single untruncated TXT file."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+INCLUDE_ROOTS = ("backend/app", "backend/alembic/versions", "frontend/src", "desktop", "ops", "scripts")
+INCLUDE_TOP_FILES = (
+    "docker-compose.yml",
+    ".env.example",
+    ".github/workflows/ci.yml",
+    "backend/Dockerfile",
+    "backend/requirements.txt",
+    "backend/ruff.toml",
+    "frontend/Dockerfile",
+    "frontend/next.config.mjs",
+    "frontend/package.json",
+    "frontend/tsconfig.json",
+    "desktop/package.json",
+    "desktop/electron-builder.yml",
+    "start_rbia.command",
+    "start_rbia.bat",
+)
+EXTS = {".py", ".ts", ".tsx", ".js", ".mjs", ".css", ".sh", ".sql", ".json", ".yml", ".yaml", ".toml", ".bat", ".command"}
+IGNORE_DIRS = {"node_modules", "dist", "build", ".next", "__pycache__", ".venv", ".ruff_cache", "coverage"}
+IGNORE_FILES = {"package-lock.json", "tsconfig.tsbuildinfo"}
+OUTPUT_FILE = Path("pramaan_source_code.txt")
+
+
+def collect_files() -> list[str]:
+    files: list[str] = [f for f in INCLUDE_TOP_FILES if os.path.isfile(f)]
+    for root_dir in INCLUDE_ROOTS:
+        if not os.path.isdir(root_dir):
+            continue
+        for root, dirs, filenames in os.walk(root_dir):
+            dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS)
+            for fn in sorted(filenames):
+                if fn in IGNORE_FILES or fn.endswith(".md"):
+                    continue
+                if os.path.splitext(fn)[1] in EXTS:
+                    p = os.path.join(root, fn)
+                    if p not in files:
+                        files.append(p)
+    return sorted(set(files))
+
+
+def main() -> None:
+    files = collect_files()
+    sep = "=" * 72
+    with OUTPUT_FILE.open("w", encoding="utf-8") as out:
+        out.write(f"PRAMAAN SOURCE CODE EXPORT ({len(files)} code files — no .md, no node_modules, no lockfiles)\n")
+        out.write("FILES:\n" + "\n".join(f"  - {p}" for p in files) + "\n")
+        for p in files:
+            out.write(f"\n{sep}\nFILE: {p}\n{sep}\n")
+            out.write(Path(p).read_text(encoding="utf-8", errors="ignore").rstrip() + "\n")
+    size_kb = OUTPUT_FILE.stat().st_size / 1024
+    print(f"Created {OUTPUT_FILE}: {len(files)} files, {size_kb:.1f} KB")
+
+
+if __name__ == "__main__":
+    main()
+
+========================================================================
+FILE: scripts/ralph/prd.json
+========================================================================
+{
+  "project": "Sentinel RBIA",
+  "branchName": "ralph/bank-hardening",
+  "description": "Close remaining Bank Evaluation Committee gaps identified by GSD + CodeRabbit audit",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Enforce server-side session revocation on logout",
+      "description": "As a CISO, logging out must invalidate the session token server-side in PostgreSQL, not merely delete the browser cookie.",
+      "acceptanceCriteria": [
+        "POST /api/v1/auth/logout revokes the active AuthSession row in PostgreSQL (is_revoked=True) using the session cookie hash",
+        "Logout writes a LOGOUT audit_logs event",
+        "Replaying the revoked session cookie returns 401 Unauthorized",
+        "Backend unit and security tests pass"
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": "Implemented in backend/app/api/v1/auth.py logout()."
+    },
+    {
+      "id": "US-002",
+      "title": "Expose Full Bank Clean-Exit Export button in Admin UI",
+      "description": "As HIA_CAE, I need a one-click Full Bank Data Export (ZIP) button in the Admin Console wired to POST /api/v1/admin/full-bank-export.",
+      "acceptanceCriteria": [
+        "Button appears in /admin/users for HIA_CAE",
+        "Triggers authenticated POST /api/v1/admin/full-bank-export with credentials: 'include' and downloads sentinel_rbia_full_bank_export.zip",
+        "Shows clean error banner if non-HIA user receives 403",
+        "npx tsc --noEmit and npm run build exit 0"
+      ],
+      "priority": 2,
+      "passes": true,
+      "notes": "Implemented in frontend/src/app/admin/users/page.tsx."
+    },
+    {
+      "id": "US-003",
+      "title": "Add Maker-Checker guard on external vendor domain override",
+      "description": "As a bank evaluation committee, toggling is_external_vendor_override must record approval justification and prevent silent single-click bypass.",
+      "acceptanceCriteria": [
+        "POST /api/v1/admin/domains records action_type='OVERRIDE' in audit_logs when is_external_vendor_override=True",
+        "Enforces HIA_CAE role strictly",
+        "All backend invariant & security tests pass"
+      ],
+      "priority": 3,
+      "passes": true,
+      "notes": "Implemented in backend/app/api/v1/admin.py add_domain()."
+    },
+    {
+      "id": "US-004",
+      "title": "Verify validate_upload covers every upload route and add regression tests",
+      "description": "As an AppSec engineer, every UploadFile route must enforce validate_upload and have automated checks.",
+      "acceptanceCriteria": [
+        "Every @router route accepting UploadFile imports and calls validate_upload",
+        "Security test verifies path traversal, double extension, empty file, and bad magic bytes are rejected",
+        "test_security_hardening.py passes inside Docker container"
+      ],
+      "priority": 4,
+      "passes": true,
+      "notes": "Added test_all_upload_endpoints_call_validate_upload in backend/tests/test_security_hardening.py."
+    }
+  ]
+}
+
+========================================================================
+FILE: scripts/ralph/ralph.sh
+========================================================================
+#!/bin/bash
+# Ralph Wiggum - Long-running AI agent loop
+# Usage: ./ralph.sh [--tool amp|claude] [max_iterations]
+
+set -e
+
+# Parse arguments
+TOOL="amp"  # Default to amp for backwards compatibility
+MAX_ITERATIONS=10
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --tool)
+      TOOL="$2"
+      shift 2
+      ;;
+    --tool=*)
+      TOOL="${1#*=}"
+      shift
+      ;;
+    *)
+      # Assume it's max_iterations if it's a number
+      if [[ "$1" =~ ^[0-9]+$ ]]; then
+        MAX_ITERATIONS="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+# Validate tool choice
+if [[ "$TOOL" != "amp" && "$TOOL" != "claude" ]]; then
+  echo "Error: Invalid tool '$TOOL'. Must be 'amp' or 'claude'."
+  exit 1
+fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PRD_FILE="$SCRIPT_DIR/prd.json"
+PROGRESS_FILE="$SCRIPT_DIR/progress.txt"
+ARCHIVE_DIR="$SCRIPT_DIR/archive"
+LAST_BRANCH_FILE="$SCRIPT_DIR/.last-branch"
+
+# Archive previous run if branch changed
+if [ -f "$PRD_FILE" ] && [ -f "$LAST_BRANCH_FILE" ]; then
+  CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
+  LAST_BRANCH=$(cat "$LAST_BRANCH_FILE" 2>/dev/null || echo "")
+  
+  if [ -n "$CURRENT_BRANCH" ] && [ -n "$LAST_BRANCH" ] && [ "$CURRENT_BRANCH" != "$LAST_BRANCH" ]; then
+    # Archive the previous run
+    DATE=$(date +%Y-%m-%d)
+    # Strip "ralph/" prefix from branch name for folder
+    FOLDER_NAME=$(echo "$LAST_BRANCH" | sed 's|^ralph/||')
+    ARCHIVE_FOLDER="$ARCHIVE_DIR/$DATE-$FOLDER_NAME"
+    
+    echo "Archiving previous run: $LAST_BRANCH"
+    mkdir -p "$ARCHIVE_FOLDER"
+    [ -f "$PRD_FILE" ] && cp "$PRD_FILE" "$ARCHIVE_FOLDER/"
+    [ -f "$PROGRESS_FILE" ] && cp "$PROGRESS_FILE" "$ARCHIVE_FOLDER/"
+    echo "   Archived to: $ARCHIVE_FOLDER"
+    
+    # Reset progress file for new run
+    echo "# Ralph Progress Log" > "$PROGRESS_FILE"
+    echo "Started: $(date)" >> "$PROGRESS_FILE"
+    echo "---" >> "$PROGRESS_FILE"
+  fi
+fi
+
+# Track current branch
+if [ -f "$PRD_FILE" ]; then
+  CURRENT_BRANCH=$(jq -r '.branchName // empty' "$PRD_FILE" 2>/dev/null || echo "")
+  if [ -n "$CURRENT_BRANCH" ]; then
+    echo "$CURRENT_BRANCH" > "$LAST_BRANCH_FILE"
+  fi
+fi
+
+# Initialize progress file if it doesn't exist
+if [ ! -f "$PROGRESS_FILE" ]; then
+  echo "# Ralph Progress Log" > "$PROGRESS_FILE"
+  echo "Started: $(date)" >> "$PROGRESS_FILE"
+  echo "---" >> "$PROGRESS_FILE"
+fi
+
+echo "Starting Ralph - Tool: $TOOL - Max iterations: $MAX_ITERATIONS"
+
+for i in $(seq 1 $MAX_ITERATIONS); do
+  echo ""
+  echo "==============================================================="
+  echo "  Ralph Iteration $i of $MAX_ITERATIONS ($TOOL)"
+  echo "==============================================================="
+
+  # Run the selected tool with the ralph prompt
+  if [[ "$TOOL" == "amp" ]]; then
+    OUTPUT=$(cat "$SCRIPT_DIR/prompt.md" | amp --dangerously-allow-all 2>&1 | tee /dev/stderr) || true
+  else
+    # Claude Code: use --dangerously-skip-permissions for autonomous operation, --print for output
+    OUTPUT=$(claude --dangerously-skip-permissions --print < "$SCRIPT_DIR/CLAUDE.md" 2>&1 | tee /dev/stderr) || true
+  fi
+  
+  # Check for completion signal
+  if echo "$OUTPUT" | grep -q "<promise>COMPLETE</promise>"; then
+    echo ""
+    echo "Ralph completed all tasks!"
+    echo "Completed at iteration $i of $MAX_ITERATIONS"
+    exit 0
+  fi
+  
+  echo "Iteration $i complete. Continuing..."
+  sleep 2
+done
+
+echo ""
+echo "Ralph reached max iterations ($MAX_ITERATIONS) without completing all tasks."
+echo "Check $PROGRESS_FILE for status."
+exit 1
 
 ========================================================================
 FILE: start_rbia.bat
