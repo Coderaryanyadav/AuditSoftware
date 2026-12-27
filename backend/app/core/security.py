@@ -51,6 +51,27 @@ def check_otp_rate_limit(key: str) -> bool:
     return True
 
 
+async def check_otp_rate_limit_db(session, email: str, ip: str | None = None) -> bool:
+    """Shared PostgreSQL-backed OTP rate limiter (multi-worker & restart safe)."""
+    from sqlalchemy import func, or_, select
+
+    from app.models.foundation import OtpChallenge
+
+    cutoff = datetime.now(UTC) - timedelta(minutes=settings.otp_rate_limit_window_minutes)
+    cond = OtpChallenge.email == email.strip().lower()
+    if ip:
+        cond = or_(cond, OtpChallenge.request_ip == ip)
+    count = (
+        await session.execute(
+            select(func.count(OtpChallenge.id)).where(
+                cond,
+                OtpChallenge.created_at_utc >= cutoff,
+            )
+        )
+    ).scalar_one()
+    return int(count or 0) < settings.otp_rate_limit_max
+
+
 def set_session_cookie(response: Response, raw_token: str, max_age_seconds: int) -> None:
     response.set_cookie(
         key=settings.session_cookie_name,

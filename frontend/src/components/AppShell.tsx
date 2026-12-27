@@ -119,16 +119,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
-    const savedCol = window.localStorage.getItem("sentinel_sidebar_collapsed");
+    const savedCol = window.localStorage.getItem("pramaan_sidebar_collapsed");
     if (savedCol === "1") setCollapsed(true);
-    const savedFy = window.localStorage.getItem("sentinel_fy");
+    const savedFy = window.localStorage.getItem("pramaan_fy");
     if (savedFy) setFinancialYear(savedFy);
   }, [setFinancialYear]);
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((prev) => {
       const next = !prev;
-      window.localStorage.setItem("sentinel_sidebar_collapsed", next ? "1" : "0");
+      window.localStorage.setItem("pramaan_sidebar_collapsed", next ? "1" : "0");
       return next;
     });
   }, []);

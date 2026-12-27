@@ -77,7 +77,7 @@ export default function DashboardPage() {
   }
 
   useEffect(() => {
-    if (window.localStorage.getItem("sentinel_setup_dismissed") === "1") {
+    if (window.localStorage.getItem("pramaan_setup_dismissed") === "1") {
       setDismissed(true);
     }
     load();
@@ -151,7 +151,7 @@ export default function DashboardPage() {
   }
 
   function dismissSetup() {
-    window.localStorage.setItem("sentinel_setup_dismissed", "1");
+    window.localStorage.setItem("pramaan_setup_dismissed", "1");
     setDismissed(true);
   }
 

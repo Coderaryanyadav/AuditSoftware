@@ -1,7 +1,7 @@
 """Automation endpoints: monthly WORM partition rollover, 36m ceiling alerts, overdue escalations, bulk IND dispatch."""
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, text
@@ -12,7 +12,7 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.email_service import send_smtp_email
 from app.core.security import generate_opaque_token, sha256_hex
-from app.core.time_utils import utc_now
+from app.core.time_utils import ist_today, utc_now
 from app.models.foundation import MagicLink
 from app.models.modules import AuditIndent
 from app.models.rbia import Audit, AuditEntity, Observation
@@ -58,7 +58,7 @@ async def get_36_month_ceiling_alerts(
     session: AsyncSession = Depends(get_db),
 ):
     """Flag entities approaching or breaching the 36-month RBI Para 51J(3) regulatory ceiling."""
-    today = date.today()
+    today = ist_today()
     entities = (await session.execute(select(AuditEntity))).scalars().all()
     alerts: list[dict] = []
     for e in entities:
@@ -84,7 +84,7 @@ async def get_overdue_escalations(
     session: AsyncSession = Depends(get_db),
 ):
     """Group open OBS by overdue bucket and flag extension_count >= 2 for ACB watchlist."""
-    today = date.today()
+    today = ist_today()
     obs_rows = (await session.execute(select(Observation).where(Observation.status != "VERIFIED_CLOSED"))).scalars().all()
     overdue: list[dict] = []
     ext_abuse: list[dict] = []

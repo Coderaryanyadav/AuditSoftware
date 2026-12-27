@@ -13,6 +13,7 @@ from app.core.email_service import send_smtp_email
 from app.core.policy import policy_int
 from app.core.security import (
     check_otp_rate_limit,
+    check_otp_rate_limit_db,
     clear_session_cookie,
     constant_time_equal,
     generate_opaque_token,
@@ -46,7 +47,7 @@ class MagicVerifyOtpIn(BaseModel):
 async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSession = Depends(get_db)):
     email = payload.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
-    if not check_otp_rate_limit(f"{email}:{ip}"):
+    if not check_otp_rate_limit(f"{email}:{ip}") or not await check_otp_rate_limit_db(session, email, ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
 
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
@@ -246,7 +247,7 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     if not link or link.is_revoked or link.expires_at < utc_now():
         raise HTTPException(status_code=410, detail="Magic link invalid or expired.")
     ip = request.client.host if request.client else "unknown"
-    if not check_otp_rate_limit(f"magic:{link.auditee_email}:{ip}"):
+    if not check_otp_rate_limit(f"magic:{link.auditee_email}:{ip}") or not await check_otp_rate_limit_db(session, link.auditee_email, ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
     otp = generate_otp_code()
     now = utc_now()

@@ -1,8 +1,8 @@
 @echo off
-title SENTINEL RBIA Launcher
+title PRAMAAN Launcher
 cd /d "%~dp0"
 
-echo === SENTINEL RBIA — Starting Production Stack ===
+echo === PRAMAAN — Starting Production Stack ===
 
 if not exist .env (
   copy .env.example .env >nul
@@ -24,10 +24,10 @@ if errorlevel 1 (
 )
 
 echo.
-echo SENTINEL RBIA is live:
+echo PRAMAAN is live:
 echo   App:     http://localhost:3000
-echo   API:     http://localhost:8000/docs
-echo   Mailpit: http://localhost:8025
+echo   API:     http://localhost:8000/docs (dev only)
+echo   Mailpit: http://localhost:8025 (dev profile only)
 echo.
 
 start http://localhost:3000

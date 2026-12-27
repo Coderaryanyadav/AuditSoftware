@@ -21,6 +21,7 @@ from app.api.v1 import (
     search,
     universes,
     upgrades,
+    v21_workflows,
 )
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal, engine
@@ -29,7 +30,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0007_fk_and_log_indexes"
+EXPECTED_ALEMBIC_HEAD = "0008_v21_zero_stall_and_kra"
 
 
 @asynccontextmanager
@@ -127,3 +128,4 @@ app.include_router(remediation.router, prefix="/api/v1")
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1")
 app.include_router(upgrades.router, prefix="/api/v1")
+app.include_router(v21_workflows.router, prefix="/api/v1")

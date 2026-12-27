@@ -473,7 +473,7 @@ async def upload_methodology_minutes(
         raise HTTPException(status_code=404, detail="Methodology not found.")
     if mth.status == "ACB_APPROVED_LOCKED":
         raise HTTPException(status_code=409, detail="Locked methodology minutes cannot be overwritten.")
-    raw = await file.read()
+    raw = await file.read(25 * 1024 * 1024 + 1)
     try:
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:

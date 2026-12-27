@@ -26,7 +26,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     }),
   setFinancialYear: (fy) => {
     if (typeof window !== "undefined") {
-      window.localStorage.setItem("sentinel_fy", fy);
+      window.localStorage.setItem("pramaan_fy", fy);
     }
     set({ financialYear: fy });
   },
