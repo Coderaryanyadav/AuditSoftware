@@ -40,6 +40,7 @@ class RiskIn(BaseModel):
 
 
 class ControlIn(BaseModel):
+    cause_id: int | None = None
     risk_id: int | None = None
     control_title: str = Field(min_length=2, max_length=240)
     control_description: str = Field(min_length=2, max_length=2000)
@@ -130,7 +131,7 @@ async def get_all_universes(
         "filtered_counts": filtered_counts,
         "causes": [{"id": c.id, "display_id": c.display_id, "title": c.title, "category": c.category, "status": c.status} for c in causes],
         "risks": [{"id": r.id, "display_id": r.display_id, "risk_event": r.risk_event, "potential_consequence": r.potential_consequence, "risk_statement": r.risk_statement, "cause_id": r.cause_id} for r in risks],
-        "controls": [{"id": c.id, "display_id": c.display_id, "control_title": c.control_title, "control_type": c.control_type, "automation_level": c.automation_level, "risk_id": c.risk_id} for c in controls],
+        "controls": [{"id": c.id, "display_id": c.display_id, "control_title": c.control_title, "control_type": c.control_type, "automation_level": c.automation_level, "cause_id": c.cause_id, "risk_id": c.risk_id} for c in controls],
         "indent_templates": [{"id": i.id, "display_id": i.display_id, "title": i.title, "request_description": i.request_description, "control_id": i.control_id} for i in ind_tpls],
         "checklist_templates": [{"id": c.id, "display_id": c.display_id, "step_title": c.step_title, "test_type": c.test_type, "control_id": c.control_id} for c in chk_tpls],
     }
@@ -170,11 +171,14 @@ async def create_control(payload: ControlIn, request: Request, principal: Princi
         raise HTTPException(status_code=422, detail="control_type must be PREVENTIVE, DETECTIVE, or CORRECTIVE.")
     if auto not in {"MANUAL", "SEMI_AUTOMATED", "AUTOMATED"}:
         raise HTTPException(status_code=422, detail="automation_level must be MANUAL, SEMI_AUTOMATED, or AUTOMATED.")
+    if payload.cause_id is not None and not (await session.execute(select(MasterCause.id).where(MasterCause.id == payload.cause_id))).scalar_one_or_none():
+        raise HTTPException(status_code=404, detail="Master cause not found.")
     if payload.risk_id is not None and not (await session.execute(select(MasterRisk.id).where(MasterRisk.id == payload.risk_id))).scalar_one_or_none():
         raise HTTPException(status_code=404, detail="Master risk not found.")
     did = await generate_display_id(session, "CTR", year=utc_now().year)
     row = MasterControl(
         display_id=did,
+        cause_id=payload.cause_id,
         risk_id=payload.risk_id,
         control_title=payload.control_title.strip(),
         control_description=payload.control_description.strip(),

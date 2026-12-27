@@ -59,7 +59,7 @@ const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[
   {
     prefixes: ["/universes", "/crosswalk", "/ingestion"],
     tabs: [
-      { href: "/universes", label: "Risk Library" },
+      { href: "/universes", label: "Library" },
       { href: "/crosswalk", label: "Regulations" },
       { href: "/ingestion", label: "Upload Circulars" },
     ],
@@ -89,7 +89,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/methodology": "Planning · Methodology",
   "/risk-assessment": "Planning · Risk Assessment",
   "/planning": "Planning · Matrix & Plan",
-  "/universes": "Libraries · Risk Library",
+  "/universes": "Libraries · Library",
   "/crosswalk": "Libraries · Regulations",
   "/ingestion": "Libraries · Upload Circulars",
   "/audits": "Audits",

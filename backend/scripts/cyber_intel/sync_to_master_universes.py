@@ -130,6 +130,7 @@ async def sync_to_master() -> dict:
             row = MasterControl(
                 display_id=did,
                 risk_id=rsk_map.get(cr_pairs.get(ct.id)),
+                cause_id=cau_map.get(rc_pairs.get(cr_pairs.get(ct.id))),
                 control_title=title,
                 control_description=f"{ct.description}\n\nTest Methodology: {ct.testing_methodology}",
                 control_type=ct.control_nature,

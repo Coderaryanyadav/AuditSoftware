@@ -69,6 +69,7 @@ class MasterControl(Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     display_id: Mapped[str] = mapped_column(CHAR(18), nullable=False, unique=True, index=True)
     risk_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_risks.id"), nullable=True)
+    cause_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("master_causes.id"), nullable=True)
     control_title: Mapped[str] = mapped_column(String(240), nullable=False)
     control_description: Mapped[str] = mapped_column(Text, nullable=False)
     control_type: Mapped[str] = mapped_column(String(20), nullable=False, default="PREVENTIVE")

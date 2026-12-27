@@ -30,6 +30,7 @@ interface ControlRow {
   control_title: string;
   control_type: string;
   automation_level?: string;
+  cause_id: number | null;
   risk_id: number | null;
 }
 
@@ -102,8 +103,8 @@ export default function UniversesPage() {
   const [rskEvent, setRskEvent] = useState("");
   const [rskConsequence, setRskConsequence] = useState("");
 
-  // CTR form
-  const [ctrRiskId, setCtrRiskId] = useState<string>("");
+  // CTR form (maps directly to Cause CAU)
+  const [ctrCauseId, setCtrCauseId] = useState<string>("");
   const [ctrTitle, setCtrTitle] = useState("");
   const [ctrDesc, setCtrDesc] = useState("");
   const [ctrType, setCtrType] = useState("PREVENTIVE");
@@ -202,7 +203,7 @@ export default function UniversesPage() {
       const res = await apiFetch<{ display_id: string }>("/api/v1/universes/controls", {
         method: "POST",
         body: JSON.stringify({
-          risk_id: ctrRiskId ? Number(ctrRiskId) : null,
+          cause_id: ctrCauseId ? Number(ctrCauseId) : null,
           control_title: ctrTitle,
           control_description: ctrDesc,
           control_type: ctrType,
@@ -211,7 +212,7 @@ export default function UniversesPage() {
       });
       setCtrTitle("");
       setCtrDesc("");
-      setCtrRiskId("");
+      setCtrCauseId("");
       setMsg(`Created Master Control ${res.display_id}`);
       load();
     } catch (err) {
@@ -301,9 +302,9 @@ export default function UniversesPage() {
   return (
     <AppShell>
       <PageHeader
-        title="5 Reusable Master Universes (CRCIC Chain)"
-        code="CAU → RSK → CTR → IND → CHK"
-        subtitle="Strict risk taxonomy: Cause (CAU) → Risk Event + Consequence/Impact → Risk Statement (RSK) → Control (CTR) → Templates (IND/CHK)."
+        title="Library (CRCIC Chain)"
+        code="CAU → CTR → IND / CHK"
+        subtitle="Cause (CAU) → Controls (CTR) mapped directly to Causes, plus Risks (RSK) and Audit Templates (IND/CHK)."
       />
       {error && <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
       {msg && <div role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
@@ -490,9 +491,9 @@ export default function UniversesPage() {
           <form onSubmit={addControl} className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
             <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">+ Add Master Control (CTR) Record</div>
             <div className="grid gap-2.5 sm:grid-cols-4">
-              <select value={ctrRiskId} onChange={(e) => setCtrRiskId(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
-                <option value="">— Optional Link to RSK —</option>
-                {(data?.risks ?? []).map((r) => <option key={r.id} value={r.id}>{r.display_id} — {r.risk_event || r.risk_statement.slice(0, 48)}</option>)}
+              <select value={ctrCauseId} onChange={(e) => setCtrCauseId(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
+                <option value="">— Link to Cause (CAU) —</option>
+                {(data?.causes ?? []).map((c) => <option key={c.id} value={c.id}>{c.display_id} — {c.title.slice(0, 48)}</option>)}
               </select>
               <input required value={ctrTitle} onChange={(e) => setCtrTitle(e.target.value)} placeholder="Control Title" className="h-9 rounded-lg border border-slate-300 px-3 text-[13px]" />
               <select value={ctrType} onChange={(e) => setCtrType(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[13px]">
@@ -515,17 +516,17 @@ export default function UniversesPage() {
             </div>
             <div className="divide-y divide-slate-100">
               {counts.CTR === 0 ? (
-                <div className="p-4"><EmptyState title="No Master Controls yet" description="Add preventive, detective, or corrective controls linked to risks (RSK)." /></div>
+                <div className="p-4"><EmptyState title="No Master Controls yet" description="Add preventive, detective, or corrective controls mapped to Causes (CAU)." /></div>
               ) : (
                 data?.controls.map((c) => {
-                  const parentRisk = c.risk_id ? riskById.get(c.risk_id) : null;
+                  const parentCause = c.cause_id ? causeById.get(c.cause_id) : null;
                   return (
                     <div key={c.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
                       <div className="min-w-0">
                         <span className="font-medium text-slate-900">{c.control_title}</span>
                         <span className="ml-2 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">{c.control_type}</span>
                         {c.automation_level && <span className="ml-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">{c.automation_level}</span>}
-                        {parentRisk && <span className="ml-2 font-mono text-[10px] text-slate-500">← {parentRisk.display_id}</span>}
+                        {parentCause && <span className="ml-2 font-mono text-[10px] text-slate-500">← {parentCause.display_id}</span>}
                       </div>
                       <IdBadge id={c.display_id} />
                     </div>

@@ -31,7 +31,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0015_cyber_chapter_v_intel"
+EXPECTED_ALEMBIC_HEAD = "0016_master_control_cause_fk"
 
 
 @asynccontextmanager
