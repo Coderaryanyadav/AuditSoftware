@@ -249,8 +249,9 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     prior_otps = (
         await session.execute(
             select(OtpChallenge).where(
-                OtpChallenge.email == email,
-                OtpChallenge.purpose == "PORTAL_LOGIN",
+                OtpChallenge.email == link.auditee_email,
+                OtpChallenge.purpose == "MAGIC_LINK",
+                OtpChallenge.magic_link_token_hash == token_hash,
                 OtpChallenge.consumed_at_utc.is_(None),
             )
         )
@@ -376,6 +377,8 @@ async def magic_upload_evidence(
     link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)))).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now() or link.target_module != "IND":
         raise HTTPException(status_code=403, detail="Invalid or unauthorized IND magic link.")
+    if principal.role == "ACB_Board_ReadOnly":
+        raise HTTPException(status_code=403, detail="ACB_Board_ReadOnly is restricted to read-only access.")
     if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target IND.")
     _MAX_BYTES = 25 * 1024 * 1024
@@ -474,6 +477,8 @@ async def magic_refine_map(
     link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)))).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now() or link.target_module != "ACT":
         raise HTTPException(status_code=403, detail="Invalid or unauthorized ACT magic link.")
+    if principal.role == "ACB_Board_ReadOnly":
+        raise HTTPException(status_code=403, detail="ACB_Board_ReadOnly is restricted to read-only access.")
     if principal.scoped_target_record_id != link.target_record_id and not principal.is_audit_function:
         raise HTTPException(status_code=403, detail="Forbidden: scoped session does not match target ACT.")
     if not settings.llm_base_url:

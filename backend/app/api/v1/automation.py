@@ -54,7 +54,7 @@ async def ensure_audit_log_partitions(
 
 @router.get("/ceiling-alerts")
 async def get_36_month_ceiling_alerts(
-    principal: Principal = Depends(require_admin_or_audit_function),
+    principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     """Flag entities approaching or breaching the 36-month RBI Para 51J(3) regulatory ceiling."""
@@ -80,7 +80,7 @@ async def get_36_month_ceiling_alerts(
 
 @router.get("/overdue-escalations")
 async def get_overdue_escalations(
-    principal: Principal = Depends(require_admin_or_audit_function),
+    principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     """Group open OBS by overdue bucket and flag extension_count >= 2 for ACB watchlist."""
@@ -101,7 +101,7 @@ async def get_overdue_escalations(
 @router.post("/audits/{audit_id}/bulk-dispatch-indents")
 async def bulk_dispatch_indents(
     audit_id: int,
-    principal: Principal = Depends(require_admin_or_audit_function),
+    principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     """Generate & email Scoped Magic Links for every OPEN indent inside an audit in one click."""

@@ -41,7 +41,7 @@ def _apply_filters(
     if audit_id_context:
         stmt = stmt.where(AuditLog.audit_id_context == audit_id_context.strip().upper())
     if record_id:
-        stmt = stmt.where(AuditLog.record_id == record_id.strip().upper())
+        stmt = stmt.where(AuditLog.record_id.ilike(record_id.strip()))
     if from_date:
         stmt = stmt.where(AuditLog.timestamp_utc >= datetime.combine(from_date, time.min, tzinfo=timezone.utc))
     if to_date:
