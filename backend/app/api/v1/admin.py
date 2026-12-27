@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -80,7 +81,7 @@ class CustomFieldIn(BaseModel):
 
 @router.get("/users")
 async def list_users(
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     rows = (await session.execute(select(User).order_by(User.id.desc()))).scalars().all()
@@ -151,7 +152,7 @@ async def create_user(
 
 @router.get("/domains")
 async def list_domains(
-    principal: Principal = Depends(require_audit_function),
+    principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
     rows = (await session.execute(select(DomainWhitelist).order_by(DomainWhitelist.domain))).scalars().all()
@@ -241,8 +242,19 @@ async def create_custom_field(
 ):
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may add custom field definitions.")
-    clean_module = payload.target_module.upper()
+    clean_module = payload.target_module.strip().upper()
+    clean_field_type = payload.field_type.strip().upper()
     clean_field_key = payload.field_key.strip().lower()
+    if clean_module not in {"ENT", "AUD", "OBS"}:
+        raise HTTPException(status_code=422, detail="target_module must be ENT, AUD, or OBS.")
+    if clean_field_type not in {"TEXT", "NUMBER", "DROPDOWN", "DATE", "FILE"}:
+        raise HTTPException(status_code=422, detail="field_type must be TEXT, NUMBER, DROPDOWN, DATE, or FILE.")
+    if not re.match(r"^[a-z_][a-z0-9_]{1,79}$", clean_field_key):
+        raise HTTPException(status_code=422, detail="field_key must match ^[a-z_][a-z0-9_]{1,79}$.")
+    if not payload.label.strip():
+        raise HTTPException(status_code=422, detail="label cannot be empty.")
+    if clean_field_type == "DROPDOWN" and not payload.options_json:
+        raise HTTPException(status_code=422, detail="DROPDOWN custom fields require non-empty options_json.")
     existing_field = (
         await session.execute(
             select(CustomFieldDefinition).where(
@@ -257,7 +269,7 @@ async def create_custom_field(
         target_module=clean_module,
         field_key=clean_field_key,
         label=payload.label.strip(),
-        field_type=payload.field_type.upper(),
+        field_type=clean_field_type,
         options_json=payload.options_json,
         is_required=payload.is_required,
     )
@@ -471,8 +483,12 @@ async def save_policy_config(
             raise HTTPException(status_code=422, detail="Numeric policy fields must be finite decimals (no NaN/Infinity).")
     if d_h < 0 or d_m < 0 or d_l < 0 or d_rep < 0 or d_chk < 0 or d_cap < 0:
         raise HTTPException(status_code=422, detail="Deduction and cap policy values cannot be negative.")
-    if not (d_low_max < d_med_max < d_high_max):
-        raise HTTPException(status_code=422, detail="Scoring cutoffs must satisfy low_max < medium_max < high_max.")
+    if not (Decimal("1.00") <= d_low_max < d_med_max < d_high_max <= Decimal("3.00")):
+        raise HTTPException(status_code=422, detail="Scoring cutoffs must satisfy 1.00 <= low_max < medium_max < high_max <= 3.00.")
+    if not payload.bank_name.strip() or not payload.primary_domain.strip() or not payload.currency_symbol.strip():
+        raise HTTPException(status_code=422, detail="bank_name, primary_domain, and currency_symbol cannot be empty.")
+    if payload.extension_abuse_threshold < 1 or payload.staff_tenure_min_years < 1 or payload.customer_high_threshold < 1:
+        raise HTTPException(status_code=422, detail="extension_abuse_threshold, staff_tenure_min_years, and customer_high_threshold must be >= 1.")
     if not (d_fin_l < d_fin_m):
         raise HTTPException(status_code=422, detail="Financial tiers must satisfy fin_low_max_inr < fin_med_max_inr.")
     if not (payload.ceiling_watch_months < payload.ceiling_warn_months <= payload.regulatory_ceiling_months):

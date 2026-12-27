@@ -40,11 +40,15 @@ async def get_current_principal(
     if not sess or sess.is_revoked or sess.expires_at_utc < now:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked.")
     if sess.session_tier == "PORTAL" and sess.user_id is not None:
-        user_active = (
-            await session.execute(select(User.is_active).where(User.id == sess.user_id))
-        ).scalar_one_or_none()
-        if not user_active:
+        user_row = (
+            await session.execute(
+                select(User.is_active, User.role, User.is_audit_function).where(User.id == sess.user_id)
+            )
+        ).one_or_none()
+        if not user_row or not user_row[0]:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account has been deactivated.")
+        sess.actor_role = user_row[1]
+        sess.is_audit_function = user_row[2]
     email_domain = sess.actor_email.split("@")[-1].strip().lower()
     if not (
         await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == email_domain))
