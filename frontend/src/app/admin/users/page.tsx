@@ -174,7 +174,15 @@ export default function UsersAdminPage() {
       <form onSubmit={addUser} className="mb-4 grid gap-2.5 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-6">
         <input required type="email" value={uEmail} onChange={(e) => setUEmail(e.target.value)} placeholder="email@yourbank.com" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
         <input required value={uName} onChange={(e) => setUName(e.target.value)} placeholder="Full Name" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
-        <select value={uRole} onChange={(e) => setURole(e.target.value)} className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
+        <select
+          value={uRole}
+          onChange={(e) => {
+            const nextRole = e.target.value;
+            setURole(nextRole);
+            if (nextRole === "Sys_Admin") setUAuditFn(false);
+          }}
+          className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+        >
           {["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly", "Sys_Admin"].map((r) => <option key={r} value={r}>{r}</option>)}
         </select>
         <input required value={uDept} onChange={(e) => setUDept(e.target.value)} placeholder="Department" className="h-9 rounded-lg border border-slate-300 px-3 text-xs" />
@@ -223,7 +231,11 @@ export default function UsersAdminPage() {
                       )}
                     </td>
                     <td className="px-5 py-3">
-                      <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                      <span className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-bold ${
+                        u.is_active
+                          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          : "border-rose-200 bg-rose-50 text-rose-800"
+                      }`}>
                         {u.is_active ? "ACTIVE" : "INACTIVE"}
                       </span>
                     </td>

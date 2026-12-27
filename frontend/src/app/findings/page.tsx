@@ -259,7 +259,17 @@ export default function FindingsPage() {
                     </span>
                   )}
                 </div>
-                <button type="button" onClick={() => setActObsId(actObsId === o.id ? null : o.id)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50">+ Add ACT</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = actObsId === o.id ? null : o.id;
+                    setActObsId(next);
+                    setActDesc(""); setActOwner(""); setActDept(""); setActDate("");
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {actObsId === o.id ? "Cancel" : "+ Add ACT"}
+                </button>
               </div>
               {actObsId === o.id && (
                 <form onSubmit={createAct} className="mt-3 grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-4">
