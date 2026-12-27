@@ -15,13 +15,31 @@ PRAMAAN is an air-gapped, passwordless, zero-subjectivity RBIA platform built fo
 - **UTC storage (`TIMESTAMPTZ`) / IST display (`Asia/Kolkata`)**.
 - **Zero Google Fonts or external CDNs** (100% air-gapped safe).
 
-### Quick Start (Docker Compose)
+### Quick Start — Mode 1: Docker Compose (All-in-One)
 ```bash
 cp .env.example .env
 # Replace SECRET_KEY, POSTGRES_PASSWORD, DATABASE_URL, SMTP_*, and FRONTEND_ORIGIN
 docker compose up --build -d
 ```
 *(Migrations run automatically via the dedicated one-shot `migrator` Compose service up to Alembic head `0014_trgm_and_kra_policy`.)*
+
+### Quick Start — Mode 2: Native Local (No Docker Required)
+One-time setup (macOS Homebrew):
+```bash
+brew install postgresql@16 python@3.12
+bash ops/local_db.sh setup
+bash ops/run_local.sh backend-setup
+bash ops/local_db.sh migrate
+```
+Run anytime without Docker Desktop:
+```bash
+bash ops/run_local.sh all          # Starts local Postgres + migrates + Backend + Frontend
+# Or individually in separate terminals:
+bash ops/local_db.sh start
+bash ops/run_local.sh backend
+bash ops/run_local.sh frontend
+```
+*(Note: Stop one mode before starting the other so ports `5432`, `8000`, and `3000` do not collide.)*
 
 ### Optional: Clean-Slate XYZ Bank Test Seed & Report Bundle
 ```bash
