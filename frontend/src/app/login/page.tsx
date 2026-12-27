@@ -84,7 +84,7 @@ export default function LoginPage() {
         </div>
 
         <div className="font-mono text-[11px] text-slate-400">
-          PostgreSQL 16 · FastAPI · Next.js 14 · SMTP OTP
+          PRAMAAN · Passwordless SFB RBIA Platform
         </div>
       </div>
 

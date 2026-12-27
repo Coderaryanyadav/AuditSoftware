@@ -39,11 +39,11 @@ const CELL_ORDER = [
   { key: "A", label: "High (12m)", bg: "bg-amber-50/90 border-amber-200" },
   { key: "B", label: "Very High (12m)", bg: "bg-orange-50/90 border-orange-200" },
   { key: "C", label: "Extremely High (100%)", bg: "bg-rose-50/90 border-rose-200" },
-  { key: "D", label: "Medium (24m)", bg: "bg-sky-50/70 border-sky-200" },
+  { key: "D", label: "Medium (24m)", bg: "bg-yellow-50/90 border-yellow-200" },
   { key: "E", label: "High (12m)", bg: "bg-amber-50/90 border-amber-200" },
   { key: "F", label: "Very High (12m)", bg: "bg-orange-50/90 border-orange-200" },
   { key: "G", label: "Low (36m + Surprise)", bg: "bg-emerald-50/80 border-emerald-200" },
-  { key: "H", label: "Medium (24m)", bg: "bg-sky-50/70 border-sky-200" },
+  { key: "H", label: "Medium (24m)", bg: "bg-yellow-50/90 border-yellow-200" },
   { key: "I", label: "High (12m)", bg: "bg-amber-50/90 border-amber-200" },
 ];
 

@@ -263,7 +263,7 @@ export default function UniversesPage() {
             <button
               key={t.key}
               type="button"
-              onClick={() => setActiveTab(t.key)}
+              onClick={() => { setActiveTab(t.key); setError(null); setMsg(null); }}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
                 active
                   ? "bg-[#0F1E33] text-white shadow-sm"

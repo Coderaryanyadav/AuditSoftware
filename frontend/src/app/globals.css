@@ -38,7 +38,6 @@ body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   line-height: 1.55;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
 /* Sharper light-mode borders (text utilities untouched so dark panels keep full contrast) */
@@ -91,6 +90,7 @@ button:disabled {
   aside,
   header,
   nav,
+  select,
   .print\:hidden {
     display: none !important;
   }
