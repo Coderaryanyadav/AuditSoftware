@@ -39,11 +39,44 @@ STATEMENTS = (
 )
 
 
+INDEX_NAMES = (
+    "ix_auth_sessions_user_id",
+    "ix_audit_entities_parent_entity_id",
+    "ix_methodology_parameters_methodology_id",
+    "ix_entity_risk_assessments_entity_id",
+    "ix_entity_risk_assessments_methodology_id",
+    "ix_annual_audit_plans_entity_id",
+    "ix_annual_audit_plans_era_id",
+    "ix_audits_entity_id",
+    "ix_audits_plan_id",
+    "ix_audit_scope_risks_audit_id",
+    "ix_observations_audit_id",
+    "ix_observations_scope_risk_id",
+    "ix_action_plans_observation_id",
+    "ix_master_risks_cause_id",
+    "ix_master_controls_risk_id",
+    "ix_master_indent_templates_control_id",
+    "ix_master_checklist_templates_control_id",
+    "ix_control_standard_mapping_control_id",
+    "ix_control_standard_mapping_standard_clause_id",
+    "ix_ingestion_staging_items_ingestion_id",
+    "ix_ingestion_staging_items_duplicate_control_id",
+    "ix_audit_indents_audit_id",
+    "ix_audit_indents_scope_risk_id",
+    "ix_audit_checklists_audit_id",
+    "ix_audit_checklists_scope_risk_id",
+    "ix_audit_checklists_indent_id",
+    "ix_observation_rcas_observation_id",
+    "ix_audit_logs_timestamp_brin",
+    "ix_audit_logs_actor_action",
+)
+
+
 def upgrade() -> None:
     for statement in STATEMENTS:
         op.execute(statement)
 
 
 def downgrade() -> None:
-    for statement in STATEMENTS:
-        op.execute(f"DROP INDEX IF EXISTS {statement.split()[5]};")
+    for name in reversed(INDEX_NAMES):
+        op.execute(f"DROP INDEX IF EXISTS {name};")

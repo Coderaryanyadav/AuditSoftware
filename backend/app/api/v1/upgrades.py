@@ -434,9 +434,9 @@ async def get_clause_lineage(
             text("SELECT id, display_id, framework_name, clause_number, clause_title FROM standards_library WHERE supersedes_clause_id = :id"),
             {"id": clause_id},
         )
-    ).mappings().first()
+    ).mappings().all()
     return {
         "current": {**dict(cur), "superseded_at": cur["superseded_at"].isoformat() if cur["superseded_at"] else None},
         "supersedes": superseded,
-        "replaced_by": dict(replaced_by) if replaced_by else None,
+        "replaced_by": [dict(r) for r in replaced_by],
     }

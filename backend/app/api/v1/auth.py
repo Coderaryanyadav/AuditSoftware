@@ -51,13 +51,21 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
 
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=403, detail="Email is not whitelisted or active.")
-
     domain = email.split("@")[-1]
     dom = (await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == domain))).scalar_one_or_none()
-    if not dom:
-        raise HTTPException(status_code=403, detail="Email domain is not whitelisted.")
+    if not user or not dom:
+        await write_audit_log(
+            session,
+            actor_email=email,
+            actor_role="UNAUTHENTICATED",
+            module_name="USR",
+            action_type="ACCESS_BLOCKED",
+            record_id=email,
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+        await session.commit()
+        raise HTTPException(status_code=403, detail="Email is not authorized for login.")
 
     otp = generate_otp_code()
     now = utc_now()

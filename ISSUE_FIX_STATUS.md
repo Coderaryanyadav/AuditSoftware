@@ -40,7 +40,7 @@
 | P2-07 | `0006` | Missing partial unique index for personal layouts | YES | `uq_dashboard_layouts_user_tab` (`0011`, `42e5e8d`) |
 | P2-08 | `0008` | Missing `CHAR(18)` regex & quarter/status checks | YES | Regex + `ck_kra_quarter` + `ck_blk_target_module` + `ck_kra_score_range` + `ck_knf_status` + `ck_blk_status` (`0008`, `0011`, `0012`) |
 | P2-09 | `0008` | Missing unique constraint on quarterly `kra_scorecards` | YES | `uq_kra_fy_q_owner` added in `0012` |
-| P2-10 | `0007` | Fragile `statement.split()[5]` in `downgrade()` | NO | Not yet refactored to `(name, ddl)` tuples |
+| P2-10 | `0007` | Fragile `statement.split()[5]` in `downgrade()` | YES | Explicit `INDEX_NAMES` tuple |
 
 ## Part 3 — `deps.py` & `admin.py`
 | ID | Area | Issue Summary | Fixed? | Evidence / Commit |
@@ -62,7 +62,7 @@
 |---|---|---|---|---|
 | P4-01 | `auth.py`, `security.py` | Corporate NAT lockout (`email OR ip` max 3) | YES | Separate per-email limit & higher per-IP ceiling (`5042192`) |
 | P4-02 | `auth.py` | OTP committed before SMTP delivery | YES | `send_smtp_email()` runs before `session.commit()` on portal login |
-| P4-03 | `auth.py` | User/domain enumeration via distinct 403s | NO | Uniform anti-enumeration response open |
+| P4-03 | `auth.py` | User/domain enumeration via distinct 403s | YES | Uniform `403` message + `ACCESS_BLOCKED` audit log |
 | P4-04 | `auth.py` | Missing `FOR UPDATE` on magic upload/ownership | YES | `.with_for_update()` added (`a68b40c`) |
 | P4-05 | `auth.py` | Missing `FINALIZED` guard & non-atomic write in magic upload | YES | `FINALIZED` check + atomic `os.replace()` (`a68b40c`, `5042192`) |
 | P4-06 | `auth.py` | `OPEN_DEEMED_ACCEPTED` overwritten via magic link | YES | Rejects whenever `ownership_status != "PENDING"` (`5042192`) |
@@ -94,12 +94,12 @@
 | P6-02 | `governance.py` | Non-atomic upsert race on `save_personal_layout` | YES | `FOR UPDATE` + `uq_dashboard_layouts_user_tab` (`17a688c`, `42e5e8d`) |
 | P6-03 | `governance.py` | Phantom `EXPORT` log before PPTX/PDF render | YES | Moved `write_audit_log` + commit after `save(buf)` (`17a688c`) |
 | P6-04 | `governance.py` | `financial_year` ignored in D1/D3/D4/D5 & exports | NO | Full multi-FY scoping enhancement open |
-| P6-05 | `governance.py`, `planning.py` | `utc_now().date()` used instead of `ist_today()` | PARTIAL | Fixed in `create_entity()` (`17a688c`); D1/D2/D5 open |
+| P6-05 | `governance.py`, `planning.py` | `utc_now().date()` used instead of `ist_today()` | YES | Switched to `ist_today()` across `create_entity()` and D1/D2/D5 |
 | P6-06 | `governance.py` | Hardcoded thresholds & `/ 30` month math drift | PARTIAL | Fixed `/ 30.4375` in D2 (`17a688c`); policy reads open |
 | P6-07 | `planning.py` | Missing `entity_type` allowlist in `create_entity` | YES | Strict 6-type validation + `ck_entities_type` (`dce6654`, `0010`) |
 | P6-08 | `planning.py` | Missing length / finite-Decimal schema bounds | NO | Pydantic `Field` bounds open |
 | P6-09 | `planning.py` | Missing `parent_entity_id` / `custom_data` on entity endpoints | NO | Feature wiring enhancement open |
-| P6-10 | `governance.py` | Race & missing diff on `lock_official_layout` | NO | `FOR UPDATE` / diff JSON open |
+| P6-10 | `governance.py` | Race & missing diff on `lock_official_layout` | YES | `FOR UPDATE`, `model_dump()` JSONB fix, `old_value_json` / `new_value_json` |
 | P6-11 | `governance.py` | Raw dict repr, non-Unicode PDF font, unthrottled exports | NO | Report builder polish open |
 | P6-12 | `planning.py` | No domain check / dup guard / role cap on `create_entity` | NO | Governance tightening open |
 | P6-13 | `governance.py`, `planning.py` | Dead branch & full-table `COUNT(*)` / unpaginated lists | NO | Performance optimization open |
@@ -153,5 +153,5 @@
 | P9-09 | `universes.py` | Accepts images/CSVs as circulars & non-atomic write | YES | Restricts to `.pdf`/`.docx`, validates `framework_name`, atomic `os.replace()` |
 | P9-10 | `upgrades.py` | Carry-forward includes future/parallel audits | NO | Open |
 | P9-11 | `universes.py` | Redundant full-table scan in `list_crosswalk` | NO | Performance optimization open |
-| P9-12 | `upgrades.py` | `replaced_by` truncates multiple superseding clauses | NO | Open |
+| P9-12 | `upgrades.py` | `replaced_by` truncates multiple superseding clauses | YES | Returns `replaced_by` as list (`.all()`) |
 | P9-13 | `v21_workflows.py` | Hardcoded KRA band thresholds | NO | Policy-table parameterization open |

@@ -14,7 +14,7 @@ from app.api.deps import Principal, require_audit_function
 from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.ids import generate_display_id
-from app.core.time_utils import utc_now
+from app.core.time_utils import ist_today, utc_now
 from app.models.foundation import User
 from app.models.modules import ObservationRca
 from app.models.rbia import (
@@ -64,7 +64,7 @@ async def governance_metrics(
     if key == "D1":
         obs_rows = (await session.execute(select(Observation))).scalars().all()
         open_obs = [o for o in obs_rows if o.status != "VERIFIED_CLOSED"]
-        today = utc_now().date()
+        today = ist_today()
         by_owner: dict[str, dict[str, int]] = {}
         aging = {
             "Not Due": {"H": 0, "M": 0, "L": 0},
@@ -101,7 +101,7 @@ async def governance_metrics(
         plans = (await session.execute(plan_stmt)).scalars().all()
         audits = (await session.execute(select(Audit))).scalars().all()
         entities = (await session.execute(select(AuditEntity))).scalars().all()
-        today = utc_now().date()
+        today = ist_today()
         ceiling_watch = sum(
             1
             for e in entities
@@ -188,7 +188,7 @@ async def governance_metrics(
                 )
             )
         ).scalars().all()
-        today = utc_now().date()
+        today = ist_today()
         tenure_ok = sum(
             1 for u in users if u.audit_tenure_start_date and (today - u.audit_tenure_start_date).days >= 3 * 365
         )
@@ -298,13 +298,17 @@ async def lock_official_layout(
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may lock the Official ACB Default Layout.")
     key = _valid_tab(tab)
+    layout_data = [item.model_dump() for item in payload.layout_json]
     existing = (
         await session.execute(
-            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.is_official_default.is_(True))
+            select(DashboardLayout)
+            .where(DashboardLayout.tab_key == key, DashboardLayout.is_official_default.is_(True))
+            .with_for_update()
         )
     ).scalar_one_or_none()
+    old_layout = existing.layout_json if existing else None
     if existing:
-        existing.layout_json = payload.layout_json
+        existing.layout_json = layout_data
         existing.updated_at_utc = utc_now()
     else:
         did = await generate_display_id(session, "DSH", year=utc_now().year)
@@ -314,7 +318,7 @@ async def lock_official_layout(
                 user_email=None,
                 tab_key=key,
                 is_official_default=True,
-                layout_json=payload.layout_json,
+                layout_json=layout_data,
             )
         )
     await write_audit_log(
@@ -324,6 +328,8 @@ async def lock_official_layout(
         module_name="DSH",
         action_type="LOCK",
         record_id=key,
+        old_value_json={"layout_json": old_layout} if old_layout is not None else None,
+        new_value_json={"layout_json": layout_data},
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
