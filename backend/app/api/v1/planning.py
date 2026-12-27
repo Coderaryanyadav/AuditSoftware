@@ -19,7 +19,7 @@ from app.core.rbia_engine import (
     q2,
     validate_methodology_weights,
 )
-from app.core.time_utils import utc_now
+from app.core.time_utils import ist_today, utc_now
 from app.core.upload_guard import validate_upload
 from app.models.foundation import AuditLog, User
 from app.models.rbia import (
@@ -121,7 +121,7 @@ async def create_entity(
             status_code=422,
             detail=f"Invalid entity_type '{payload.entity_type}'. Must be one of: {', '.join(sorted(valid_entity_types))}.",
         )
-    if payload.last_closed_audit_date and payload.last_closed_audit_date > utc_now().date():
+    if payload.last_closed_audit_date and payload.last_closed_audit_date > ist_today():
         raise HTTPException(status_code=422, detail="last_closed_audit_date cannot be in the future.")
     did = await generate_display_id(session, "ENT", year=utc_now().year)
     ent = AuditEntity(

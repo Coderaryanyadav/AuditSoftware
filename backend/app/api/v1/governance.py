@@ -6,7 +6,7 @@ from textwrap import wrap
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,8 +31,16 @@ from app.models.rbia import (
 router = APIRouter(prefix="/governance", tags=["governance"])
 
 
+class LayoutWidgetItem(BaseModel):
+    i: str = Field(min_length=1, max_length=64)
+    x: int = Field(ge=0, le=24)
+    y: int = Field(ge=0, le=200)
+    w: int = Field(ge=1, le=24)
+    h: int = Field(ge=1, le=50)
+
+
 class LayoutSaveIn(BaseModel):
-    layout_json: list[dict]
+    layout_json: list[LayoutWidgetItem] = Field(max_length=50)
 
 
 _VALID_TABS = frozenset({"D1", "D2", "D3", "D4", "D5"})
@@ -97,7 +105,7 @@ async def governance_metrics(
         ceiling_watch = sum(
             1
             for e in entities
-            if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days / 30) >= 30
+            if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days / 30.4375) >= 30
         )
         q_summary = []
         for q in ("Q1", "Q2", "Q3", "Q4"):
@@ -235,13 +243,16 @@ async def save_personal_layout(
     session: AsyncSession = Depends(get_db),
 ):
     key = _valid_tab(tab)
+    layout_data = [item.model_dump() for item in payload.layout_json]
     existing = (
         await session.execute(
-            select(DashboardLayout).where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+            select(DashboardLayout)
+            .where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
+            .with_for_update()
         )
     ).scalar_one_or_none()
     if existing:
-        existing.layout_json = payload.layout_json
+        existing.layout_json = layout_data
         existing.updated_at_utc = utc_now()
     else:
         did = await generate_display_id(session, "DSH", year=utc_now().year)
@@ -251,7 +262,7 @@ async def save_personal_layout(
                 user_email=principal.email,
                 tab_key=key,
                 is_official_default=False,
-                layout_json=payload.layout_json,
+                layout_json=layout_data,
             )
         )
     await session.commit()
@@ -340,6 +351,9 @@ async def export_acb_pack_pptx(
                 continue
             p = tf.add_paragraph()
             p.text = f"{k}: {v}"
+    buf = BytesIO()
+    prs.save(buf)
+    buf.seek(0)
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -351,9 +365,6 @@ async def export_acb_pack_pptx(
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    buf = BytesIO()
-    prs.save(buf)
-    buf.seek(0)
     return StreamingResponse(
         buf,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -389,6 +400,8 @@ async def export_acb_pack_pdf(
                 c.drawString(40, y, line)
                 y -= 20
         c.showPage()
+    c.save()
+    buf.seek(0)
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -400,8 +413,6 @@ async def export_acb_pack_pdf(
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    c.save()
-    buf.seek(0)
     return StreamingResponse(
         buf,
         media_type="application/pdf",
