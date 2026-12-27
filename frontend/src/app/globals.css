@@ -40,9 +40,11 @@ body {
   line-height: 1.55;
 }
 
-/* Sharper light-mode borders (text utilities untouched so dark panels keep full contrast) */
-.border-\[\#E5E9F0\] {
-  border-color: #cbd5e1;
+@layer utilities {
+  /* Sharper light-mode borders (scoped in @layer so Tailwind hover:/focus: cascade stays intact) */
+  .border-\[\#E5E9F0\] {
+    border-color: #cbd5e1;
+  }
 }
 
 .tabular-nums {
@@ -101,6 +103,10 @@ button:disabled {
   .shadow-sm,
   .shadow-lg {
     box-shadow: none !important;
+  }
+  .overflow-x-auto,
+  .overflow-hidden {
+    overflow: visible !important;
   }
   .rounded-xl {
     break-inside: avoid;

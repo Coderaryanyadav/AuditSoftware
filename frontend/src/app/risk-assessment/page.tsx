@@ -96,13 +96,13 @@ export default function RiskAssessmentPage() {
           <div className="mb-4 grid gap-3 sm:grid-cols-2">
             <div>
               <label className="block text-[11px] font-semibold uppercase text-slate-500">Auditable Entity</label>
-              <select value={entityId} onChange={(e) => setEntityId(Number(e.target.value))} className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
+              <select value={entityId} onChange={(e) => { setEntityId(Number(e.target.value)); setScores({ 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2 }); }} className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
                 {entities.map((e) => <option key={e.id} value={e.id}>{e.display_id} — {e.entity_name}</option>)}
               </select>
             </div>
             <div>
               <label className="block text-[11px] font-semibold uppercase text-slate-500">Methodology (MTH)</label>
-              <select value={mthId} onChange={(e) => setMthId(Number(e.target.value))} className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
+              <select value={mthId} onChange={(e) => { setMthId(Number(e.target.value)); setScores({ 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2 }); }} className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
                 {mths.map((m) => <option key={m.id} value={m.id}>v{m.version}.0 — {m.name} ({m.weights_valid ? "100% Valid" : "Incomplete"})</option>)}
               </select>
             </div>

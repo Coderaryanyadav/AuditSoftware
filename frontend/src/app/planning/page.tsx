@@ -65,6 +65,7 @@ export default function PlanningPage() {
 
   async function autoGeneratePlan() {
     setError(null);
+    setMsg(null);
     try {
       const res = await apiFetch<{ created_count: number }>("/api/v1/planning/auto-generate-plan", { method: "POST" });
       setMsg(`Generated ${res.created_count} Annual Audit Plan row(s).`);
