@@ -114,6 +114,8 @@ async def create_entity(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    if payload.last_closed_audit_date and payload.last_closed_audit_date > utc_now().date():
+        raise HTTPException(status_code=422, detail="last_closed_audit_date cannot be in the future.")
     did = await generate_display_id(session, "ENT", year=utc_now().year)
     ent = AuditEntity(
         display_id=did,

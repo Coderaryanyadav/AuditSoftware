@@ -21,18 +21,27 @@ async def generate_display_id(session: AsyncSession, prefix: str, year: int | No
         raise ValueError(f"Unsupported ID prefix '{prefix}'.")
     target_year = year if year is not None else utc_now().year
 
-    await session.execute(
-        pg_insert(IdSequence)
-        .values(prefix=clean_prefix, year=target_year, last_val=0)
-        .on_conflict_do_nothing(index_elements=["prefix", "year"])
-    )
     seq_row = (
         await session.execute(
             select(IdSequence)
             .where(IdSequence.prefix == clean_prefix, IdSequence.year == target_year)
             .with_for_update()
         )
-    ).scalar_one()
+    ).scalar_one_or_none()
+
+    if seq_row is None:
+        await session.execute(
+            pg_insert(IdSequence)
+            .values(prefix=clean_prefix, year=target_year, last_val=0)
+            .on_conflict_do_nothing(index_elements=["prefix", "year"])
+        )
+        seq_row = (
+            await session.execute(
+                select(IdSequence)
+                .where(IdSequence.prefix == clean_prefix, IdSequence.year == target_year)
+                .with_for_update()
+            )
+        ).scalar_one()
 
     seq_row.last_val += 1
     await session.flush()
