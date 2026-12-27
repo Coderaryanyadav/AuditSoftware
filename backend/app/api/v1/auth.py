@@ -246,6 +246,9 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == token_hash))).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now():
         raise HTTPException(status_code=410, detail="Magic link invalid or expired.")
+    domain = link.auditee_email.split("@")[-1].strip().lower()
+    if not (await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == domain))).scalar_one_or_none():
+        raise HTTPException(status_code=403, detail="Auditee email domain is no longer whitelisted.")
     ip = request.client.host if request.client else "unknown"
     if not check_otp_rate_limit(f"magic:{link.auditee_email}:{ip}") or not await check_otp_rate_limit_db(session, link.auditee_email, ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
@@ -292,6 +295,9 @@ async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, request: Reque
     link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == token_hash))).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now():
         raise HTTPException(status_code=410, detail="Magic link invalid or expired.")
+    domain = link.auditee_email.split("@")[-1].strip().lower()
+    if not (await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == domain))).scalar_one_or_none():
+        raise HTTPException(status_code=403, detail="Auditee email domain is no longer whitelisted.")
     dom_name = link.auditee_email.split("@")[-1].lower()
     dom = (await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == dom_name))).scalar_one_or_none()
     if not dom:
@@ -393,6 +399,11 @@ async def magic_upload_evidence(
     ind = (await session.execute(select(AuditIndent).where(AuditIndent.display_id == link.target_record_id).with_for_update())).scalar_one_or_none()
     if not ind:
         raise HTTPException(status_code=404, detail="Indent not found.")
+    from app.models.rbia import Audit
+
+    aud = (await session.execute(select(Audit).where(Audit.id == ind.audit_id))).scalar_one_or_none()
+    if aud and aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot upload evidence to a FINALIZED audit.")
     if ind.status in ("SUBMITTED", "VERIFIED"):
         raise HTTPException(status_code=409, detail=f"Cannot overwrite evidence while indent status is {ind.status}.")
     _MAX_BYTES = 25 * 1024 * 1024
@@ -459,7 +470,7 @@ async def magic_decide_ownership(
         raise HTTPException(status_code=404, detail="Observation not found.")
     if obs.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Observation is already VERIFIED_CLOSED.")
-    if obs.ownership_status in ("ACCEPTED", "DENIED"):
+    if obs.ownership_status != "PENDING":
         raise HTTPException(status_code=409, detail=f"Ownership already decided as {obs.ownership_status}.")
     obs.ownership_status = dec
     await write_audit_log(
@@ -485,6 +496,7 @@ class ScopedRefineMapIn(BaseModel):
 async def magic_refine_map(
     token: str,
     payload: ScopedRefineMapIn,
+    request: Request,
     principal: Principal = Depends(get_current_principal),
     session: AsyncSession = Depends(get_db),
 ):
@@ -504,4 +516,15 @@ async def magic_refine_map(
         user_prompt=f"Draft MAP: {payload.draft_comment}",
     )
     smart_map = refined.get("smart_map") if isinstance(refined, dict) else refined
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="AI_ACTION",
+        record_id=link.target_record_id,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
     return {"ok": True, "refined_map": str(smart_map) if smart_map is not None else ""}

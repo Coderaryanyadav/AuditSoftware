@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import csv
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time
 from io import StringIO
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
@@ -18,9 +19,17 @@ from app.models.foundation import AuditLog
 router = APIRouter(prefix="/logs", tags=["audit-logs"])
 
 
+IST_TZ = ZoneInfo("Asia/Kolkata")
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _csv_safe(value: object) -> str:
     s = "" if value is None else str(value)
-    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+    stripped = s.lstrip()
+    if s and (s[0] in ("\t", "\r", "\n") or (stripped and stripped[0] in ("=", "+", "-", "@"))):
         return f"'{s}"
     return s
 
@@ -35,17 +44,17 @@ def _apply_filters(
     to_date: date | None,
 ):
     if actor_email:
-        stmt = stmt.where(AuditLog.actor_email.ilike(f"%{actor_email.strip()}%"))
+        stmt = stmt.where(AuditLog.actor_email.ilike(f"%{_escape_like(actor_email.strip())}%", escape="\\"))
     if action_type:
         stmt = stmt.where(AuditLog.action_type == action_type.strip().upper())
     if audit_id_context:
         stmt = stmt.where(AuditLog.audit_id_context == audit_id_context.strip().upper())
     if record_id:
-        stmt = stmt.where(AuditLog.record_id.ilike(record_id.strip()))
+        stmt = stmt.where(AuditLog.record_id.ilike(_escape_like(record_id.strip()), escape="\\"))
     if from_date:
-        stmt = stmt.where(AuditLog.timestamp_utc >= datetime.combine(from_date, time.min, tzinfo=timezone.utc))
+        stmt = stmt.where(AuditLog.timestamp_utc >= datetime.combine(from_date, time.min, tzinfo=IST_TZ))
     if to_date:
-        stmt = stmt.where(AuditLog.timestamp_utc <= datetime.combine(to_date, time.max, tzinfo=timezone.utc))
+        stmt = stmt.where(AuditLog.timestamp_utc <= datetime.combine(to_date, time.max, tzinfo=IST_TZ))
     return stmt
 
 
