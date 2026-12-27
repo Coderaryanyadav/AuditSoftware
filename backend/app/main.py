@@ -30,7 +30,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0009_policy_checks_and_sequences"
+EXPECTED_ALEMBIC_HEAD = "0010_orm_check_constraints"
 
 
 @asynccontextmanager
