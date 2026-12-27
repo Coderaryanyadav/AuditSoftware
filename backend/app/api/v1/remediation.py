@@ -171,7 +171,7 @@ async def create_observation(payload: ObservationCreateIn, principal: Principal 
 
 @router.patch("/observations/{obs_id}/status")
 async def update_observation_status(obs_id: int, status_value: str, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
-    obs = (await session.execute(select(Observation).where(Observation.id == obs_id))).scalar_one_or_none()
+    obs = (await session.execute(select(Observation).where(Observation.id == obs_id).with_for_update())).scalar_one_or_none()
     if not obs:
         raise HTTPException(status_code=404, detail="Observation not found.")
     target = status_value.strip().upper()
@@ -180,9 +180,11 @@ async def update_observation_status(obs_id: int, status_value: str, principal: P
     if obs.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Observation is already VERIFIED_CLOSED.")
     if target == "VERIFIED_CLOSED":
+        if principal.role not in ("Audit_Manager", "HIA_CAE"):
+            raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may verify-close an observation.")
         if principal.email.lower() == (obs.observation_owner_email or "").lower():
             raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Observation owner cannot verify-close their own observation.")
-        acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id))).scalars().all()
+        acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == obs_id).with_for_update())).scalars().all()
         try:
             validate_observation_closure([{"status": a.status, "closure_workpaper_url": a.closure_workpaper_url} for a in acts])
         except ValueError as exc:

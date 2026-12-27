@@ -332,11 +332,16 @@ async def get_risk_exposure_matrix(
     plans = (await session.execute(select(AnnualAuditPlan).order_by(AnnualAuditPlan.id.desc()))).scalars().all()
     entities = {e.id: e for e in (await session.execute(select(AuditEntity))).scalars().all()}
     cells: dict[str, list[dict]] = {c: [] for c in ("A", "B", "C", "D", "E", "F", "G", "H", "I")}
+    seen_entities: set[int] = set()
     for era in eras:
-        if era.matrix_cell not in cells:
+        if era.entity_id in seen_entities:
+            continue
+        seen_entities.add(era.entity_id)
+        cell_key = "C" if era.escalated_to_cell_c else era.matrix_cell
+        if cell_key not in cells:
             continue
         ent = entities.get(era.entity_id)
-        cells[era.matrix_cell].append(
+        cells[cell_key].append(
             {
                 "era_display_id": era.display_id,
                 "entity_display_id": ent.display_id if ent else "",
@@ -523,10 +528,23 @@ async def upload_methodology_minutes(
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
-    if not mth_locked or mth_locked.status == "ACB_APPROVED_LOCKED":
-        raise HTTPException(status_code=409, detail="Locked methodology minutes cannot be overwritten.")
+    if not mth_locked or mth_locked.status != "DRAFT":
+        raise HTTPException(status_code=409, detail="Only DRAFT methodology minutes can be uploaded or replaced.")
+
+    import os
+    from pathlib import Path
+
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
 
     mth_locked.acb_minutes_pdf_url = f"upload://{meta['safe_filename']}"
+    mth_locked.acb_minutes_sha256 = meta["sha256"]
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -639,6 +657,17 @@ async def create_era(
         raise HTTPException(status_code=404, detail="Methodology not found.")
     if mth.status != "ACB_APPROVED_LOCKED":
         raise HTTPException(status_code=409, detail="ERA scoring requires an ACB_APPROVED_LOCKED methodology.")
+    existing_era = (
+        await session.execute(
+            select(EntityRiskAssessment.id).where(
+                EntityRiskAssessment.entity_id == ent.id,
+                EntityRiskAssessment.methodology_id == mth.id,
+                EntityRiskAssessment.financial_year == payload.financial_year,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_era:
+        raise HTTPException(status_code=409, detail="An ERA already exists for this entity, methodology, and financial year.")
     params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
     validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     if not validation["is_valid"]:
@@ -667,6 +696,10 @@ async def create_era(
             inh_entries.append((raw_score, p.weightage_pct))
         elif p.axis == "CONTROL":
             ctl_entries.append((raw_score, p.weightage_pct))
+        elif p.axis == "SPLIT":
+            half = (p.weightage_pct / Decimal("2")).quantize(Decimal("0.01"))
+            inh_entries.append((raw_score, half))
+            ctl_entries.append((raw_score, p.weightage_pct - half))
         inputs_log.append({
             "param_number": p.param_number,
             "score": raw_score,
@@ -689,6 +722,8 @@ async def create_era(
         ctl_entries,
         prior_inherent_score=prior.inherent_numeric_score if prior else None,
         prior_control_score=prior.control_numeric_score if prior else None,
+        cutoff_low_max=mth.cutoff_low_max,
+        cutoff_medium_max=mth.cutoff_medium_max,
     )
     did = await generate_display_id(session, "ERA", year=utc_now().year)
     era = EntityRiskAssessment(
