@@ -14,13 +14,12 @@ RUN npm run build
 FROM node:20-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000 \
     NODE_OPTIONS=--max-old-space-size=512
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/next.config.mjs ./next.config.mjs
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/.next ./.next
-RUN mkdir -p /app/.next/cache && chown -R appuser:appgroup /app/.next/cache
+COPY --from=builder --chown=appuser:appgroup /app/.next/standalone ./
+COPY --from=builder --chown=appuser:appgroup /app/.next/static ./.next/static
 USER appuser
 EXPOSE 3000
-CMD ["./node_modules/.bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]
+CMD ["node", "server.js"]
