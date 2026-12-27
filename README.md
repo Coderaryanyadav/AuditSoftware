@@ -1,9 +1,9 @@
 # PRAMAAN — Risk-Based Internal Audit (RBIA) Platform
 
-**Version:** `1.1.0` (includes v2.1 Zero-Stall & KRA backend)  
+**Version:** `1.2.0` (115/115 audit issues resolved, v2.1 Zero-Stall & KRA complete)  
 **Regulatory Alignment:** RBI (Small Finance Banks – Internal Audit Function) Directions, 2026
 
-PRAMAAN is an air-gapped, passwordless, zero-subjectivity RBIA platform built for Indian banks using **FastAPI + PostgreSQL 16 + Next.js 14 App Router + Electron**.
+PRAMAAN is an air-gapped, passwordless, zero-subjectivity RBIA platform built for Indian banks using **FastAPI + PostgreSQL 16 + Next.js 15.5.12 App Router (standalone) + Electron**.
 
 ## Core Banking Invariants
 - **Zero passwords** anywhere in the database schema (`Email-OTP` + scoped `MagicLink` auth only).
@@ -15,12 +15,19 @@ PRAMAAN is an air-gapped, passwordless, zero-subjectivity RBIA platform built fo
 - **UTC storage (`TIMESTAMPTZ`) / IST display (`Asia/Kolkata`)**.
 - **Zero Google Fonts or external CDNs** (100% air-gapped safe).
 
-## Quick Start (Docker Compose)
+### Quick Start (Docker Compose)
 ```bash
 cp .env.example .env
 # Replace SECRET_KEY, POSTGRES_PASSWORD, DATABASE_URL, SMTP_*, and FRONTEND_ORIGIN
 docker compose up --build -d
-docker compose exec -T backend alembic upgrade head
+```
+*(Migrations run automatically via the dedicated one-shot `migrator` Compose service up to Alembic head `0014_trgm_and_kra_policy`.)*
+
+### Optional: Clean-Slate XYZ Bank Test Seed & Report Bundle
+```bash
+# Resets app tables, seeds XYZ Bank (xyzbank.in), verifies all DOCX/PPTX/PDF/CSV/ZIP exports,
+# and writes the logins guide + fixtures + reports into ./xyzbank_data/
+RESET_AUDIT_LOGS=true bash ops/seed_xyz_bank.sh
 ```
 
 ### Day-1 Clean Bootstrap (Zero Seeded Demo Data)
@@ -50,5 +57,6 @@ cd frontend && npx tsc --noEmit && npm run build
 - [API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) — FastAPI v1 router catalog
 - [DEPENDENCIES.md](docs/DEPENDENCIES.md) — Runtime & tooling dependencies
 - [CONTRIBUTING.md](docs/CONTRIBUTING.md) — Branching, commit, and quality-gate rules
-- [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) — Alembic `0001`–`0008` chain & rollback notes
+- [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) — Alembic `0001`–`0014` chain & rollback notes
+- [ISSUE_FIX_STATUS.md](ISSUE_FIX_STATUS.md) — Complete 115-issue audit matrix (`115/115 YES`)
 - [CHANGELOG.md](CHANGELOG.md) — Semantic version history

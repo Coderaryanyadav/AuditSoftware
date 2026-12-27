@@ -48,3 +48,7 @@ backend/.venv/
 Context/
 
 xyzbank_data/
+.freebuff/
+graphify-out/
+__pycache__/
+.DS_Store
