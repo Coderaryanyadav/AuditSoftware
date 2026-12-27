@@ -180,7 +180,8 @@ async def decide_extension(
         await session.execute(
             text(
                 """
-                SELECT e.id, e.display_id, e.action_plan_id, e.requested_by_email, e.new_target_date, e.status, a.observation_id
+                SELECT e.id, e.display_id, e.action_plan_id, e.requested_by_email, e.new_target_date, e.status,
+                       a.observation_id, a.status AS action_status
                 FROM extension_requests e
                 JOIN action_plans a ON a.id = e.action_plan_id
                 WHERE e.id = :id
@@ -201,6 +202,8 @@ async def decide_extension(
     dec = payload.decision.strip().upper()
     if dec not in ("APPROVED", "REJECTED"):
         raise HTTPException(status_code=422, detail="Decision must be APPROVED or REJECTED.")
+    if dec == "APPROVED" and ext["action_status"] == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot approve extension on a VERIFIED_CLOSED action plan.")
 
     await session.execute(
         text(
@@ -307,7 +310,7 @@ async def resolve_review_note(
 ):
     cur = (
         await session.execute(
-            text("SELECT id, status, display_id FROM workpaper_review_notes WHERE id = :id FOR UPDATE"),
+            text("SELECT id, status, display_id, raised_by_email FROM workpaper_review_notes WHERE id = :id FOR UPDATE"),
             {"id": note_id},
         )
     ).mappings().first()
@@ -315,6 +318,8 @@ async def resolve_review_note(
         raise HTTPException(status_code=404, detail="Review note not found.")
     if cur["status"] == "RESOLVED":
         raise HTTPException(status_code=409, detail="Review note is already RESOLVED.")
+    if principal.role not in ("Audit_Manager", "HIA_CAE") and principal.email.lower() != (cur["raised_by_email"] or "").lower():
+        raise HTTPException(status_code=403, detail="Only the note author, Audit_Manager, or HIA_CAE may resolve this review note.")
     await session.execute(
         text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id"),
         {"email": principal.email, "id": note_id},

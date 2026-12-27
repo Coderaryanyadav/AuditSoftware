@@ -280,6 +280,8 @@ async def upload_circular(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    if not framework_name.strip() or len(framework_name.strip()) > 160:
+        raise HTTPException(status_code=422, detail="framework_name is required (max 160 chars).")
     _MAX_BYTES = 25 * 1024 * 1024
     raw = await file.read(_MAX_BYTES + 1)
     if len(raw) > _MAX_BYTES:
@@ -288,12 +290,19 @@ async def upload_circular(
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if meta["extension"] not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=400, detail="Regulatory circulars must be .pdf or .docx files.")
     import os
     from pathlib import Path
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
-    (upload_dir / Path(meta["safe_filename"]).name).write_bytes(raw)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(raw)
+    os.replace(tmp, dest)
     did = await generate_display_id(session, "ING", year=utc_now().year)
     ing = RegulatoryIngestion(
         display_id=did,
@@ -331,6 +340,8 @@ async def commit_staging_item(
     if item.status == "APPROVED":
         raise HTTPException(status_code=409, detail="Staging item has already been committed.")
     ing = (await session.execute(select(RegulatoryIngestion).where(RegulatoryIngestion.id == item.ingestion_id))).scalar_one_or_none()
+    if ing and ing.uploaded_by_email and principal.email.lower() == ing.uploaded_by_email.lower():
+        raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Circular uploader cannot self-approve staged clauses.")
     std_did = await generate_display_id(session, "STD", year=utc_now().year)
     clause = StandardClause(
         display_id=std_did,
