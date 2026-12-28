@@ -135,6 +135,9 @@ export default function UniverseSheetPage() {
 
   const counts = wb?.methodology.summary.rating_counts ?? {};
   const fyOptions = wb?.fy_options ?? ["FY 2627", "FY 2728"];
+  const wtByParam = new Map<number, string>();
+  for (const r of wb?.methodology.table_1a ?? []) wtByParam.set(r.param_number, r.weight_pct);
+  for (const r of wb?.methodology.table_1b ?? []) wtByParam.set(r.param_number, r.weight_pct);
 
   return (
     <AppShell>
@@ -273,7 +276,7 @@ export default function UniverseSheetPage() {
                 {/* Cols F-N */}
                 {INH_COLS.map((c) => (
                   <th key={c.key} title={c.label} className="w-16 border border-slate-400 bg-[#1E4E3D] px-1 py-1.5">
-                    {c.key.toUpperCase()}<br />({c.wt})
+                    {c.key.toUpperCase()}<br />({wtByParam.get(Number(c.key.slice(1))) ?? c.wt})
                   </th>
                 ))}
                 <th className="w-20 border border-slate-400 bg-[#1E4E3D] px-1 py-1.5">Inherent<br />Score</th>
@@ -283,7 +286,7 @@ export default function UniverseSheetPage() {
                 {/* Cols O-V */}
                 {CTL_COLS.map((c) => (
                   <th key={c.key} title={c.label} className="w-16 border border-slate-400 bg-[#1A365D] px-1 py-1.5">
-                    {c.key.toUpperCase()}<br />({c.wt})
+                    {c.key.toUpperCase()}<br />({wtByParam.get(Number(c.key.slice(1))) ?? c.wt})
                   </th>
                 ))}
                 <th className="w-20 border border-slate-400 bg-[#1A365D] px-1 py-1.5">Control<br />Score</th>

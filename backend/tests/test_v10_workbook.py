@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
 from app.core.v10_engine import (  # noqa: E402
     DEFAULT_V10_ENTITIES,
     compute_v10_workbook,
+    default_methodology_config,
 )
 
 
@@ -75,6 +76,35 @@ class TestV10WorkbookParity(unittest.TestCase):
         self.assertEqual(dlp["sampling_rule"], "100% Testing | 1.50x Base Man-Days")
         aap_dlp = next(r for r in wb["annual_plan"]["rows"] if r["entity_id"] == dlp["entity_id"])
         self.assertIn("[CELL C URGENCY]", aap_dlp["guidance"])
+
+    def test_custom_weights_cutoffs_and_matrix_recompute_universe(self):
+        cfg = default_methodology_config()
+        # Shift P8 weight from 35% to 50% and P2 from 25% to 10% (sum still 100%)
+        for row in cfg["table_1a"]:
+            if row["param_number"] == 8:
+                row["weight_num"] = 50
+            elif row["param_number"] == 2:
+                row["weight_num"] = 10
+        # Raise Low cutoff to 1.90 and change Cell G cycle from 36M to 24M
+        cfg["cutoff_low_max"] = "1.90"
+        cfg["matrix_cells"]["Cell G"]["cycle_months"] = 24
+
+        wb = compute_v10_workbook(copy.deepcopy(DEFAULT_V10_ENTITIES), active_fy="FY 2728", config=cfg)
+        by_id = {r["entity_id"]: r for r in wb["universe"]}
+        # Data Migration Controls (seq=3): P8=3, P2=3, P6=2, P3=1, P9=2
+        # Default = 3*0.35 + 3*0.25 + 2*0.15 + 1*0.15 + 2*0.10 = 2.45
+        # With P8=50%, P2=10%: 3*0.50 + 3*0.10 + 2*0.15 + 1*0.15 + 2*0.10 = 2.45
+        # Inventory Mgmt (seq=1): P8=1, P2=1, P6=2, P3=1, P9=2 => Cell G now 24M
+        inv = by_id["ENT-2627-000000001"]
+        self.assertEqual(inv["matrix_cell"], "Cell G")
+        self.assertEqual(inv["cycle_months"], 24)
+        # Capacity Mgmt (seq=6): inh=2.00, ctl=1.35 -> with cutoff_low_max=1.90 still M/L
+        # DLP (seq=2): P8=3, P2=2, P6=3, P3=2, P9=2 => 1.50 + 0.20 + 0.45 + 0.30 + 0.20 = 2.65 (was 2.50!)
+        dlp = by_id["ENT-2627-000000002"]
+        self.assertEqual(dlp["inherent_score"], "2.65")
+        self.assertEqual(wb["methodology"]["cutoff_low_max"], "1.90")
+        p8_meta = next(r for r in wb["methodology"]["table_1a"] if r["param_number"] == 8)
+        self.assertEqual(p8_meta["weight_pct"], "50%")
 
 
 if __name__ == "__main__":

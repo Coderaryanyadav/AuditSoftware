@@ -9,6 +9,7 @@ Implements all 4 workbook sheets verbatim:
 from __future__ import annotations
 
 import calendar
+import copy
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
@@ -242,11 +243,85 @@ def quarter_start_date(fy_year: int, qtr: str) -> date:
     return date(fy_year + 1, 1, 1)
 
 
-def v10_rating(score: Decimal) -> str:
+def default_methodology_config() -> dict[str, Any]:
+    """Return a mutable copy of the default RBI v10-FINAL methodology config."""
+    return {
+        "table_1a": [
+            {**r, "weight_num": str(q2(Decimal(r["weight_pct"].rstrip("%"))))}
+            for r in copy.deepcopy(TABLE_1A)
+        ],
+        "table_1b": [
+            {**r, "weight_num": str(q2(Decimal(r["weight_pct"].rstrip("%"))))}
+            for r in copy.deepcopy(TABLE_1B)
+        ],
+        "cutoff_low_max": "1.66",
+        "cutoff_medium_max": "2.33",
+        "matrix_cells": {
+            "Cell A": {"inherent": "H", "control": "L", "code": "H", "label": "High Risk (H)", "cycle_months": 12},
+            "Cell B": {"inherent": "H", "control": "M", "code": "VH", "label": "Very High Risk (VH)", "cycle_months": 12},
+            "Cell C": {"inherent": "H", "control": "H", "code": "EH", "label": "Extremely High Risk (EH)", "cycle_months": 12},
+            "Cell D": {"inherent": "M", "control": "L", "code": "M", "label": "Medium Risk (M)", "cycle_months": 24},
+            "Cell E": {"inherent": "M", "control": "M", "code": "H", "label": "High Risk (H)", "cycle_months": 12},
+            "Cell F": {"inherent": "M", "control": "H", "code": "VH", "label": "Very High Risk (VH)", "cycle_months": 12},
+            "Cell G": {"inherent": "L", "control": "L", "code": "L", "label": "Low Risk (L)", "cycle_months": 36},
+            "Cell H": {"inherent": "L", "control": "M", "code": "M", "label": "Medium Risk (M)", "cycle_months": 24},
+            "Cell I": {"inherent": "L", "control": "H", "code": "H", "label": "High Risk (H)", "cycle_months": 12},
+        },
+    }
+
+
+def _fmt_weight_pct(val: Decimal) -> str:
+    q = q2(val)
+    if q == q.to_integral_value():
+        return f"{int(q)}%"
+    return f"{q.normalize()}%"
+
+
+def _build_score_ranges(low_max: Decimal, med_max: Decimal) -> list[dict[str, str]]:
+    lo = q2(low_max)
+    med = q2(med_max)
+    m_start = q2(lo + TWO_DP)
+    h_start = q2(med + TWO_DP)
+    return [
+        {"range": f"1.00 - {lo:.2f}", "rating": "Low (L)", "code": "L"},
+        {"range": f"{m_start:.2f} - {med:.2f}", "rating": "Medium (M)", "code": "M"},
+        {"range": f"{h_start:.2f} - 3.00", "rating": "High (H)", "code": "H"},
+    ]
+
+
+def _build_matrix_rows(matrix_cells: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    row_defs = [
+        ("High Inherent Risk (H)", ["Cell A", "Cell B", "Cell C"]),
+        ("Medium Inherent Risk (M)", ["Cell D", "Cell E", "Cell F"]),
+        ("Low Inherent Risk (L)", ["Cell G", "Cell H", "Cell I"]),
+    ]
+    out: list[dict[str, Any]] = []
+    for inh_label, cell_keys in row_defs:
+        cells = []
+        for ck in cell_keys:
+            mc = matrix_cells[ck]
+            cells.append({
+                "cell": ck,
+                "label": mc["label"],
+                "code": mc["code"],
+                "cycle_months": int(mc["cycle_months"]),
+                "cycle": f"{int(mc['cycle_months'])} Months",
+            })
+        out.append({"inherent": inh_label, "cells": cells})
+    return out
+
+
+def v10_rating(
+    score: Decimal,
+    cutoff_low_max: Decimal | None = None,
+    cutoff_medium_max: Decimal | None = None,
+) -> str:
     s = q2(score)
-    if s >= Decimal("2.34"):
+    lo = q2(cutoff_low_max) if cutoff_low_max is not None else Decimal("1.66")
+    med = q2(cutoff_medium_max) if cutoff_medium_max is not None else Decimal("2.33")
+    if s > med:
         return "H"
-    if s >= Decimal("1.67"):
+    if s > lo:
         return "M"
     return "L"
 
@@ -370,11 +445,33 @@ def compute_ledger_row(
     return cells
 
 
-def compute_v10_workbook(rows: list[dict[str, Any]], active_fy: str = DEFAULT_ACTIVE_FY) -> dict[str, Any]:
-    """Compute all 4 v10 workbook sheets from the entity rows."""
+def compute_v10_workbook(
+    rows: list[dict[str, Any]],
+    active_fy: str = DEFAULT_ACTIVE_FY,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compute all 4 v10 workbook sheets from the entity rows and dynamic methodology config."""
     if active_fy not in FY_OPTIONS:
         active_fy = DEFAULT_ACTIVE_FY
     active_year = fy_start_year(active_fy)
+
+    cfg = config if config is not None else default_methodology_config()
+    t1a = cfg["table_1a"]
+    t1b = cfg["table_1b"]
+    low_max = q2(Decimal(str(cfg["cutoff_low_max"])))
+    med_max = q2(Decimal(str(cfg["cutoff_medium_max"])))
+    matrix_cells = cfg["matrix_cells"]
+
+    inh_weights = {int(r["param_number"]): q2(Decimal(str(r["weight_num"]))) for r in t1a}
+    ctl_weights = {int(r["param_number"]): q2(Decimal(str(r["weight_num"]))) for r in t1b}
+    pair_to_cell: dict[tuple[str, str], tuple[str, str, int]] = {
+        (str(mc["inherent"]), str(mc["control"])): (
+            ck.replace("Cell ", ""),
+            str(mc["code"]),
+            int(mc["cycle_months"]),
+        )
+        for ck, mc in matrix_cells.items()
+    }
 
     universe_out: list[dict[str, Any]] = []
     ledger_out: list[dict[str, Any]] = []
@@ -400,17 +497,20 @@ def compute_v10_workbook(rows: list[dict[str, Any]], active_fy: str = DEFAULT_AC
         inh_scores = {p: int(raw[f"p{p}"]) for p in (8, 2, 6, 3, 9)}
         ctl_scores = {p: int(raw[f"p{p}"]) for p in (1, 4, 5, 7)}
 
-        inh_score = v10_weighted_score(inh_scores, INHERENT_WEIGHTS)
-        ctl_score = v10_weighted_score(ctl_scores, CONTROL_WEIGHTS)
-        inh_rating = v10_rating(inh_score)
-        ctl_rating = v10_rating(ctl_score)
+        inh_score = v10_weighted_score(inh_scores, inh_weights)
+        ctl_score = v10_weighted_score(ctl_scores, ctl_weights)
+        inh_rating = v10_rating(inh_score, cutoff_low_max=low_max, cutoff_medium_max=med_max)
+        ctl_rating = v10_rating(ctl_score, cutoff_low_max=low_max, cutoff_medium_max=med_max)
 
         prior_inh = raw.get("prior_inh")
         prior_ctl = raw.get("prior_ctl")
         inh_trend = v10_trend(inh_score, prior_inh)
         ctl_trend = v10_trend(ctl_score, prior_ctl)
 
-        cell_letter, composite, cycle_months = RISK_EXPOSURE_MATRIX[(inh_rating, ctl_rating)]
+        cell_letter, composite, cycle_months = pair_to_cell.get(
+            (inh_rating, ctl_rating),
+            RISK_EXPOSURE_MATRIX[(inh_rating, ctl_rating)],
+        )
         escalated, esc_label = v10_escalation_text(composite, inh_trend, ctl_trend)
         sampling_rule = v10_sampling_text(composite, escalated)
         next_qtr = target_qtr if target_qtr in QUARTER_OPTIONS else "Q1"
@@ -500,10 +600,19 @@ def compute_v10_workbook(rows: list[dict[str, Any]], active_fy: str = DEFAULT_AC
         "status_options": list(LEDGER_STATUS_OPTIONS),
         "universe": universe_out,
         "methodology": {
-            "table_1a": TABLE_1A,
-            "table_1b": TABLE_1B,
-            "score_ranges": SCORE_RANGES,
-            "matrix_rows": MATRIX_ROWS,
+            "table_1a": [
+                {**r, "weight_pct": _fmt_weight_pct(Decimal(str(r["weight_num"])))}
+                for r in t1a
+            ],
+            "table_1b": [
+                {**r, "weight_pct": _fmt_weight_pct(Decimal(str(r["weight_num"])))}
+                for r in t1b
+            ],
+            "cutoff_low_max": f"{low_max:.2f}",
+            "cutoff_medium_max": f"{med_max:.2f}",
+            "score_ranges": _build_score_ranges(low_max, med_max),
+            "matrix_rows": _build_matrix_rows(matrix_cells),
+            "matrix_cells": matrix_cells,
             "active_fy": active_fy,
             "active_start_year": active_year,
             "cycle_rule_note": cycle_rule_note(active_fy),

@@ -39,14 +39,23 @@ export interface V10TableParam {
   param_number: number;
   parameter: string;
   weight_pct: string;
+  weight_num: number;
   score_1: string;
   score_2: string;
   score_3: string;
 }
 
+export interface V10MatrixCellConfig {
+  inherent: string;
+  control: string;
+  code: string;
+  label: string;
+  cycle_months: number;
+}
+
 export interface V10MatrixRow {
   inherent: string;
-  cells: { cell: string; label: string; code: string; cycle: string }[];
+  cells: { cell: string; label: string; code: string; cycle_months: number; cycle: string }[];
 }
 
 export interface V10AnnualPlanRow {
@@ -86,8 +95,11 @@ export interface V10Workbook {
   methodology: {
     table_1a: V10TableParam[];
     table_1b: V10TableParam[];
+    cutoff_low_max: string;
+    cutoff_medium_max: string;
     score_ranges: { range: string; rating: string; code: string }[];
     matrix_rows: V10MatrixRow[];
+    matrix_cells: Record<string, V10MatrixCellConfig>;
     active_fy: string;
     active_start_year: number;
     cycle_rule_note: string;
