@@ -38,6 +38,7 @@ export default function GovernancePortalPage() {
   const [metrics, setMetrics] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"pptx" | "pdf" | null>(null);
 
   useEffect(() => {
@@ -55,21 +56,29 @@ export default function GovernancePortalPage() {
 
   async function handleExport(fmt: "pptx" | "pdf") {
     setError(null);
+    setExportMsg(null);
     setExporting(fmt);
     try {
-      const res = await fetch(`${API_BASE}/api/v1/governance/export/${fmt}`, {
+      const qs = new URLSearchParams({ financial_year: financialYear, quarter }).toString();
+      const res = await fetch(`${API_BASE}/api/v1/governance/export/${fmt}?${qs}`, {
         credentials: "include",
       });
-      if (!res.ok) throw new Error(`Export failed (HTTP ${res.status})`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.detail || `Export failed (HTTP ${res.status})`);
+      }
       const blob = await res.blob();
+      const fname = `ACB_Governance_Pack_${quarter}_${financialYear.replaceAll(" ", "_")}.${fmt}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `ACB_Governance_5_Slide_Pack.${fmt}`;
+      a.download = fname;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setExportMsg(`Downloaded ${fname} (${Math.max(1, Math.round(blob.size / 1024))} KB) — Cover + 5 D1–D5 ${fmt === "pptx" ? "widescreen slides" : "styled A4 pages"}.`);
+      setTimeout(() => setExportMsg(null), 6000);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Export failed.");
     } finally {
@@ -89,9 +98,9 @@ export default function GovernancePortalPage() {
           </div>
           <div>
             <h1 className="text-sm font-bold tracking-wide uppercase">
-              Small Finance Bank — ACB Governance Portal | {quarter} {financialYear}
+              PRAMAAN — ACB Governance Portal | {quarter} {financialYear}
             </h1>
-            <p className="text-[11px] text-slate-300">DSH-YYYY-000000001 • Read-only live PostgreSQL metrics • Strictly H / M / L</p>
+            <p className="text-[11px] text-slate-300">DSH-YYYY-000000001 • Cover + 5 Board slides/pages • Live PostgreSQL metrics • Strictly H / M / L</p>
           </div>
         </div>
 
@@ -145,6 +154,9 @@ export default function GovernancePortalPage() {
 
       {error && (
         <div role="alert" className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800">{error}</div>
+      )}
+      {exportMsg && (
+        <div role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">{exportMsg}</div>
       )}
 
       {loading || !metrics ? (

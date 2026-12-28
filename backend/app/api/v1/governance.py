@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 from decimal import ROUND_HALF_UP, Decimal
-from io import BytesIO
-from textwrap import wrap
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -404,30 +401,35 @@ async def _enforce_export_rate_limit(session: AsyncSession, actor_email: str) ->
         raise HTTPException(status_code=429, detail="Export rate limit exceeded (max 15 exports per 5 minutes).")
 
 
+_TAB_TITLES: dict[str, str] = {
+    "D1": "Observations & Aging",
+    "D2": "Audit Plan & Coverage",
+    "D3": "Risk Posture (A-I Matrix)",
+    "D4": "Systemic RCA & Repeats",
+    "D5": "RBI Compliance & Resources",
+}
+
+
 @router.get("/export/pptx")
 async def export_acb_pack_pptx(
     request: Request,
+    financial_year: str | None = None,
+    quarter: str = "Q3",
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    from pptx import Presentation
+    from fastapi.responses import Response
+
+    from app.core.report_builder import build_acb_governance_pptx
 
     await _enforce_export_rate_limit(session, principal.email)
-    prs = Presentation()
+    fy = financial_year or "FY 2026-27"
+    tabs_payload = []
     for tab in ("D1", "D2", "D3", "D4", "D5"):
-        data = await governance_metrics(tab, None, principal, session)
-        slide = prs.slides.add_slide(prs.slide_layouts[1])
-        slide.shapes.title.text = f"ACB Governance Pack — {tab}"
-        tf = slide.placeholders[1].text_frame
-        tf.text = f"Live PostgreSQL Metrics ({tab})"
-        for k, v in data.items():
-            if k == "tab":
-                continue
-            p = tf.add_paragraph()
-            p.text = f"{k.replace('_', ' ').title()}: {_format_metric_value(v)}"
-    buf = BytesIO()
-    prs.save(buf)
-    buf.seek(0)
+        data = await governance_metrics(tab, fy if tab == "D2" else None, principal, session)
+        tabs_payload.append((tab, _TAB_TITLES[tab], data))
+
+    pptx_bytes = build_acb_governance_pptx(tabs_payload, financial_year=fy, quarter=quarter)
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -435,49 +437,38 @@ async def export_acb_pack_pptx(
         module_name="DSH",
         action_type="EXPORT",
         record_id="ACB_5_SLIDE_PPTX",
+        new_value_json={"financial_year": fy, "quarter": quarter, "bytes": len(pptx_bytes)},
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    return StreamingResponse(
-        buf,
+    return Response(
+        content=pptx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        headers={"Content-Disposition": 'attachment; filename="ACB_Governance_5_Slide_Pack.pptx"'},
+        headers={"Content-Disposition": f'attachment; filename="ACB_Governance_Pack_{quarter}_{fy.replace(" ", "_")}.pptx"'},
     )
 
 
 @router.get("/export/pdf")
 async def export_acb_pack_pdf(
     request: Request,
+    financial_year: str | None = None,
+    quarter: str = "Q3",
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.pdfgen import canvas
+    from fastapi.responses import Response
+
+    from app.core.report_builder import build_acb_governance_pdf
 
     await _enforce_export_rate_limit(session, principal.email)
-
-    buf = BytesIO()
-    c = canvas.Canvas(buf, pagesize=landscape(A4))
+    fy = financial_year or "FY 2026-27"
+    tabs_payload = []
     for tab in ("D1", "D2", "D3", "D4", "D5"):
-        data = await governance_metrics(tab, None, principal, session)
-        c.setFont("Helvetica-Bold", 16)
-        c.drawString(40, 540, f"ACB Governance Pack — {tab}")
-        y = 500
-        c.setFont("Helvetica", 11)
-        for k, v in data.items():
-            if k == "tab":
-                continue
-            for line in wrap(f"{k}: {v}", 120):
-                if y < 60:
-                    c.showPage()
-                    c.setFont("Helvetica", 11)
-                    y = 540
-                c.drawString(40, y, line)
-                y -= 20
-        c.showPage()
-    c.save()
-    buf.seek(0)
+        data = await governance_metrics(tab, fy if tab == "D2" else None, principal, session)
+        tabs_payload.append((tab, _TAB_TITLES[tab], data))
+
+    pdf_bytes = build_acb_governance_pdf(tabs_payload, financial_year=fy, quarter=quarter)
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -485,12 +476,13 @@ async def export_acb_pack_pdf(
         module_name="DSH",
         action_type="EXPORT",
         record_id="ACB_5_SLIDE_PDF",
+        new_value_json={"financial_year": fy, "quarter": quarter, "bytes": len(pdf_bytes)},
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    return StreamingResponse(
-        buf,
+    return Response(
+        content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": 'attachment; filename="ACB_Governance_5_Slide_Pack.pdf"'},
+        headers={"Content-Disposition": f'attachment; filename="ACB_Governance_Pack_{quarter}_{fy.replace(" ", "_")}.pdf"'},
     )
