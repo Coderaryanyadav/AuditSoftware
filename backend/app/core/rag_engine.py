@@ -228,6 +228,34 @@ async def _bulk_index_library(session: AsyncSession) -> int:
     return total
 
 
+_DISPLAY_ID_RE = re.compile(r"\b[A-Z]{3}-\d{4}-\d{9}\b")
+
+_SOURCE_ORIGIN_LABELS: dict[str, str] = {
+    "RBI_PDF": "RBI Regulatory Circular (PDF)",
+    "CAU": "Library · Cause Register (CAU)",
+    "RSK": "Library · Risk Register (RSK)",
+    "CTR": "Library · Control Register (CTR)",
+    "IND_TPL": "Library · Indent Template (IND)",
+    "CHK_TPL": "Library · Checklist Template (CHK)",
+    "ENTITY": "Planning · Auditable Entity",
+    "METHODOLOGY": "Planning · RBIA Methodology",
+    "STANDARD": "Crosswalk · Standard Clause",
+    "POLICY": "Admin · Bank Policy Config",
+    "AUDIT": "Execution · Audit Engagement",
+    "OBSERVATION": "Findings · Observation",
+    "ACTION_PLAN": "Findings · Action Plan",
+    "RCA": "Findings · Root Cause Analysis",
+}
+
+
+def _origin_description(source_type: str, source_ref: str) -> str:
+    base = _SOURCE_ORIGIN_LABELS.get(source_type, f"PRAMAAN · {source_type}")
+    if source_type == "RBI_PDF" and "#p" in source_ref:
+        fname, pno = source_ref.rsplit("#p", 1)
+        return f"{base} · {fname} (Page {pno})"
+    return f"{base} · {source_ref}"
+
+
 async def hybrid_rag_search(
     session: AsyncSession,
     *,
@@ -236,16 +264,33 @@ async def hybrid_rag_search(
     source_type: str | None = None,
     top_k: int = 8,
 ) -> list[dict[str, Any]]:
-    """Combine PostgreSQL tsvector BM25-like ranking + TF-IDF cosine via Reciprocal Rank Fusion."""
+    """Combine exact ID match + PostgreSQL tsvector ranking + TF-IDF cosine via RRF."""
     q_clean = (query or "").strip()
     if not q_clean:
         return []
+
+    exact_ids = list(dict.fromkeys(_DISPLAY_ID_RE.findall(q_clean.upper())))
+    exact_rows: list[Any] = []
+    if exact_ids:
+        stmt_exact = select(
+            AiDocChunk.id,
+            AiDocChunk.source_type,
+            AiDocChunk.source_ref,
+            AiDocChunk.title,
+            AiDocChunk.content,
+            AiDocChunk.chunk_index,
+        ).where(AiDocChunk.source_ref.in_(exact_ids))
+        if audit_id is not None:
+            stmt_exact = stmt_exact.where(AiDocChunk.audit_id == audit_id)
+        if source_type:
+            stmt_exact = stmt_exact.where(AiDocChunk.source_type == source_type)
+        exact_rows = (await session.execute(stmt_exact.limit(10))).mappings().all()
 
     # 1. PostgreSQL FTS candidate retrieval (fully parameterized)
     fts_rows = (
         await session.execute(
             text(
-                "SELECT id, source_type, source_ref, title, content, "
+                "SELECT id, source_type, source_ref, title, content, chunk_index, "
                 "ts_rank_cd(search_vec, websearch_to_tsquery('english', :q)) AS rank "
                 "FROM ai_doc_chunks "
                 "WHERE (CAST(:aid AS integer) IS NULL OR audit_id = CAST(:aid AS integer)) "
@@ -259,7 +304,7 @@ async def hybrid_rag_search(
 
     # Fallback ILIKE if natural-language query has strict stem mismatch
     if not fts_rows:
-        tokens = _tokenize(q_clean)[:4]
+        tokens = [t for t in _tokenize(q_clean) if len(t) >= 4 and not t.isdigit()][:5]
         if tokens:
             stmt = select(
                 AiDocChunk.id,
@@ -267,6 +312,7 @@ async def hybrid_rag_search(
                 AiDocChunk.source_ref,
                 AiDocChunk.title,
                 AiDocChunk.content,
+                AiDocChunk.chunk_index,
             ).where(or_(*[AiDocChunk.content.ilike(f"%{tok}%") for tok in tokens]))
             if audit_id is not None:
                 stmt = stmt.where(AiDocChunk.audit_id == audit_id)
@@ -274,13 +320,23 @@ async def hybrid_rag_search(
                 stmt = stmt.where(AiDocChunk.source_type == source_type)
             fts_rows = (await session.execute(stmt.limit(40))).mappings().all()
 
-    if not fts_rows:
+    # Merge exact ID matches + FTS candidates without duplicates
+    seen_ids: set[int] = set()
+    candidates: list[Any] = []
+    exact_id_set = {int(r["id"]) for r in exact_rows}
+    for r in list(exact_rows) + list(fts_rows):
+        rid = int(r["id"])
+        if rid not in seen_ids:
+            seen_ids.add(rid)
+            candidates.append(r)
+
+    if not candidates:
         return []
 
     # 2. Compute TF-IDF cosine over candidates
     q_tokens = _tokenize(q_clean)
-    doc_toks = [_tokenize(r["content"]) for r in fts_rows]
-    n_docs = len(fts_rows)
+    doc_toks = [_tokenize(f"{r['title']} {r['content']}") for r in candidates]
+    n_docs = len(candidates)
     df: Counter[str] = Counter()
     for toks in doc_toks:
         for t in set(toks):
@@ -294,27 +350,55 @@ async def hybrid_rag_search(
     qnorm = math.sqrt(sum(v * v for v in qv.values())) or 1.0
 
     cos_scores: dict[int, float] = {}
-    for row, dt in zip(fts_rows, doc_toks, strict=True):
+    matched_map: dict[int, list[str]] = {}
+    q_tok_set = set(q_tokens)
+    for row, dt in zip(candidates, doc_toks, strict=True):
+        rid = int(row["id"])
         dv = tfidf_vec(dt)
         dnorm = math.sqrt(sum(v * v for v in dv.values())) or 1.0
-        cos_scores[int(row["id"])] = sum(qv[t] * dv.get(t, 0.0) for t in qv) / (qnorm * dnorm)
+        cos_scores[rid] = sum(qv[t] * dv.get(t, 0.0) for t in qv) / (qnorm * dnorm)
+        matched_map[rid] = sorted(q_tok_set & set(dt))[:8]
 
-    # 3. Reciprocal Rank Fusion
-    fts_order = {int(r["id"]): idx + 1 for idx, r in enumerate(fts_rows)}
+    # 3. Filter weak noise when no exact ID match exists
+    meaningful_candidates = [
+        r for r in candidates
+        if int(r["id"]) in exact_id_set or (cos_scores.get(int(r["id"]), 0.0) >= 0.08 and len(matched_map.get(int(r["id"]), [])) >= 1)
+    ]
+    if not meaningful_candidates:
+        return []
+
+    fts_order = {int(r["id"]): idx + 1 for idx, r in enumerate(meaningful_candidates)}
     cos_order = {rid: idx + 1 for idx, (rid, _) in enumerate(sorted(cos_scores.items(), key=lambda x: x[1], reverse=True))}
 
-    ranked = sorted(
-        fts_rows,
-        key=lambda r: (1.0 / (RRF_K + fts_order[int(r["id"])])) + (1.0 / (RRF_K + cos_order[int(r["id"])])),
-        reverse=True,
-    )[:top_k]
+    def _rrf_score(row: Any) -> float:
+        rid = int(row["id"])
+        base = (1.0 / (RRF_K + fts_order[rid])) + (1.0 / (RRF_K + cos_order[rid]))
+        if rid in exact_id_set:
+            base += 1.0
+        return base
 
-    return [
-        {
+    ranked = sorted(meaningful_candidates, key=_rrf_score, reverse=True)[:top_k]
+    q_count = max(1, len(set(q_tokens)))
+
+    out: list[dict[str, Any]] = []
+    for idx, r in enumerate(ranked, start=1):
+        rid = int(r["id"])
+        cos_val = cos_scores.get(rid, 0.0)
+        term_cov = len(matched_map.get(rid, [])) / q_count
+        if rid in exact_id_set:
+            rel_pct = 100
+        else:
+            rel_pct = min(98, max(20, round(((0.55 * term_cov) + (0.45 * min(1.0, cos_val * 2.2))) * 100)))
+        out.append({
+            "citation_num": idx,
             "source_type": r["source_type"],
             "source_ref": r["source_ref"],
+            "origin": _origin_description(r["source_type"], r["source_ref"]),
             "title": r["title"],
-            "excerpt": r["content"][:420],
-        }
-        for r in ranked
-    ]
+            "excerpt": r["content"][:560],
+            "relevance_pct": rel_pct,
+            "matched_terms": matched_map.get(rid, []),
+            "exact_id_match": rid in exact_id_set,
+            "chunk_index": int(r["chunk_index"]),
+        })
+    return out

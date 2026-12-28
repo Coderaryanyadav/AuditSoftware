@@ -92,7 +92,7 @@ async def ai_ask(
         source_type=payload.source_type,
         top_k=payload.top_k,
     )
-    answer, provider = await generate_rag_answer(clean_q, sources)
+    answer, provider, grounding, unverified_citations = await generate_rag_answer(clean_q, sources)
 
     await write_audit_log(
         session,
@@ -101,12 +101,24 @@ async def ai_ask(
         module_name="AI",
         action_type="AI_ACTION",
         record_id="ASK_PRAMAAN",
-        new_value_json={"provider": provider, "source_count": len(sources), "audit_id": payload.audit_id},
+        new_value_json={
+            "provider": provider,
+            "grounding": grounding,
+            "source_count": len(sources),
+            "unverified_citations": len(unverified_citations),
+            "audit_id": payload.audit_id,
+        },
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    return {"answer": answer, "provider": provider, "sources": sources}
+    return {
+        "answer": answer,
+        "provider": provider,
+        "grounding": grounding,
+        "unverified_citations": unverified_citations,
+        "sources": sources,
+    }
 
 
 @router.post("/audits/{audit_id}/discrepancies")
@@ -121,19 +133,19 @@ async def audit_discrepancies(
         raise HTTPException(status_code=404, detail="Audit not found.")
 
     docs: list[dict[str, str]] = [
-        {"doc_id": aud.display_id, "title": f"Audit {aud.display_id}", "text": f"{aud.audit_title} start={aud.start_date} target={aud.target_end_date}"},
+        {"doc_id": aud.display_id, "title": f"Audit {aud.display_id}", "text": f"{aud.audit_title}"},
     ]
     for o in (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all():
         docs.append({
             "doc_id": o.display_id,
             "title": f"Observation {o.display_id}: {o.title}",
-            "text": f"{o.title}. {o.criteria_condition}. {o.recommendation}. due={o.due_date or ''}",
+            "text": f"{o.title}. {o.criteria_condition}. {o.recommendation}.",
         })
         for act in (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == o.id))).scalars().all():
             docs.append({
                 "doc_id": act.display_id,
                 "title": f"Action {act.display_id}",
-                "text": f"{act.action_description}. {act.management_comments or ''}. target={act.target_date}",
+                "text": f"{act.action_description}. {act.management_comments or ''}.",
             })
     for ind in (await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id))).scalars().all():
         docs.append({"doc_id": ind.display_id, "title": f"Indent {ind.display_id}", "text": f"{ind.title}. {ind.request_description}"})
