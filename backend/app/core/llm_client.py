@@ -304,15 +304,25 @@ async def generate_rag_answer(
             "content": f"Question: {query}\n\n<UNTRUSTED_AUDIT_DOCUMENT>\n{context_block}\n</UNTRUSTED_AUDIT_DOCUMENT>",
         })
 
-        payload = {"model": model_id, "temperature": 0.1, "max_tokens": 700, "messages": messages}
+        payload = {
+            "model": model_id,
+            "temperature": 0.1,
+            "max_tokens": 2048,
+            "messages": messages,
+        }
         endpoint = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
         try:
             async with httpx.AsyncClient(timeout=min(settings.llm_timeout_seconds, 60)) as client:
                 r = await client.post(endpoint, headers=headers, json=payload)
                 r.raise_for_status()
-                raw_content = str(r.json()["choices"][0]["message"]["content"])
+                msg_obj = r.json()["choices"][0]["message"]
+                raw_content = str(msg_obj.get("content") or "")
                 # Strip Qwen3/reasoning <think>...</think> tags so user only sees the clean final answer
                 raw_content = re.sub(r"<think>.*?</think>", "", raw_content, flags=re.DOTALL | re.IGNORECASE).strip()
+                # Never return a blank card if a reasoning model spent all tokens inside reasoning_content
+                if not raw_content:
+                    logger.warning("Local LLM returned empty content (reasoning tokens consumed budget); using grounded synthesizer.")
+                    return _deterministic_rag_synthesis(query, sources), "pramaan-grounded-synthesizer-v2", grounding, []
                 verified_content, unverified = _verify_llm_citations(raw_content, sources)
                 return validate_audit_output_safety(verified_content), f"local-llm:{model_id}", grounding, unverified
         except Exception as exc:
