@@ -383,6 +383,46 @@ function TabD1({ data }: { data: Record<string, unknown> }) {
           </div>
         </div>
       </div>
+
+      {/* Bottom Reconciled Open Observations Aging & Accountability Tracker (D1.jpeg) */}
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-[#0F2540]">Open Observations Aging &amp; Accountability Tracker</h3>
+          <span className="font-mono text-[11px] text-slate-500">Total {total} Open Records</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <th className="py-2 pr-3">OBS ID</th>
+                <th className="py-2 pr-3">Audit ID</th>
+                <th className="py-2 pr-3">Observation Title</th>
+                <th className="py-2 pr-3">Owner</th>
+                <th className="py-2 pr-3">Severity</th>
+                <th className="py-2 pr-3">Days Open</th>
+                <th className="py-2 pr-3">Overdue Bucket</th>
+                <th className="py-2">Target Date</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {((data.tracker as { display_id: string; audit_display_id: string; title: string; owner: string; severity: string; days_open: number; overdue_bucket: string; due_date: string | null }[]) ?? []).map((row) => (
+                <tr key={row.display_id} className="hover:bg-slate-50">
+                  <td className="py-2 pr-3 font-mono text-[11px] font-semibold text-[#0F2540]">{row.display_id}</td>
+                  <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">{row.audit_display_id}</td>
+                  <td className="py-2 pr-3 max-w-xs truncate text-slate-800">{row.title}</td>
+                  <td className="py-2 pr-3 text-slate-600">{row.owner}</td>
+                  <td className="py-2 pr-3">
+                    <span className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${row.severity === "H" ? "bg-[#DC2626]" : row.severity === "M" ? "bg-[#D97706]" : "bg-[#0D9488]"}`}>{row.severity}</span>
+                  </td>
+                  <td className="py-2 pr-3 font-mono tabular-nums text-slate-700">{row.days_open}d</td>
+                  <td className="py-2 pr-3 text-slate-700">{row.overdue_bucket}</td>
+                  <td className="py-2 font-mono tabular-nums text-slate-600">{row.due_date ?? "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }
@@ -430,6 +470,24 @@ function TabD2({ data }: { data: Record<string, unknown> }) {
                 </div>
               </div>
               <span className="font-mono text-xs font-semibold text-slate-700">{row.quarter}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Audit Coverage by Entity Type (D2.jpeg) */}
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="mb-3 text-sm font-semibold text-[#0F2540]">Audit Coverage by Entity Type</h3>
+        <div className="space-y-3 text-xs">
+          {((data.coverage_by_entity_type as { entity_type: string; total: number; completed: number; in_progress: number; pct: string }[]) ?? []).map((row) => (
+            <div key={row.entity_type} className="space-y-1">
+              <div className="flex justify-between font-medium text-slate-700">
+                <span>{row.entity_type.replaceAll("_", " ")}</span>
+                <span className="font-mono tabular-nums">{row.completed} / {row.total} ({row.pct}%)</span>
+              </div>
+              <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
+                <div style={{ width: `${Math.min(100, Number(row.pct))}%` }} className="h-full rounded-full bg-[#0D9488]" />
+              </div>
             </div>
           ))}
         </div>
@@ -488,6 +546,35 @@ function TabD3({ data }: { data: Record<string, unknown> }) {
           </div>
         </div>
       </div>
+
+      {/* High-Rated Audits Escalation List (D3.jpeg) */}
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="mb-3 text-sm font-semibold text-[#0F2540]">Audits Requiring Escalation Attention (H Rating / Score &lt; 70)</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <th className="py-2 pr-3">Audit ID</th>
+                <th className="py-2 pr-3">Auditable Area / Engagement</th>
+                <th className="py-2 pr-3">Control Score</th>
+                <th className="py-2 pr-3">Report Rating</th>
+                <th className="py-2">Composite Risk</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {((data.high_rated_audits as { display_id: string; audit_title: string; score: string; rating: string; composite_risk_rating: string }[]) ?? []).map((a) => (
+                <tr key={a.display_id} className="hover:bg-slate-50">
+                  <td className="py-2 pr-3 font-mono text-[11px] font-semibold text-[#0F2540]">{a.display_id}</td>
+                  <td className="py-2 pr-3 text-slate-800">{a.audit_title}</td>
+                  <td className="py-2 pr-3 font-mono tabular-nums text-slate-700">{a.score} / 100.00</td>
+                  <td className="py-2 pr-3"><span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${a.rating === "H" ? "bg-[#DC2626]" : "bg-[#D97706]"}`}>{a.rating}</span></td>
+                  <td className="py-2 font-mono text-slate-600">{a.composite_risk_rating}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }
@@ -524,6 +611,22 @@ function TabD4({ data }: { data: Record<string, unknown> }) {
           })}
         </div>
       </div>
+
+      {/* Repeat Findings & Extensions by Owner (D4.jpeg) */}
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="mb-3 text-sm font-semibold text-[#0F2540]">Repeat Findings &amp; Extension Requests by Owner</h3>
+        <div className="space-y-2.5 text-xs">
+          {((data.repeats_by_owner as { owner: string; repeat_count: number; extension_count: number }[]) ?? []).map((r) => (
+            <div key={r.owner} className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-3 py-2">
+              <span className="font-medium text-slate-700">{r.owner}</span>
+              <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+                <span className="rounded bg-rose-100 px-2 py-0.5 font-semibold text-rose-800">{r.repeat_count} repeat(s)</span>
+                <span className="rounded bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">{r.extension_count} extension(s)</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -555,6 +658,35 @@ function TabD5({ data }: { data: Record<string, unknown> }) {
             <div className="mb-1 flex justify-between font-medium text-slate-700"><span>Staff Tenure Compliance (≥ 3 Years)</span><span className="font-mono tabular-nums">{tenurePct}%</span></div>
             <div className="h-3 overflow-hidden rounded-full bg-slate-100"><div style={{ width: `${Math.min(100, tenurePct)}%` }} className="h-full rounded-full bg-[#0F2540]" /></div>
           </div>
+        </div>
+      </div>
+
+      {/* Active ACB Escalations & Pending High Observations (D5.jpeg) */}
+      <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
+        <h3 className="mb-3 text-sm font-semibold text-[#0F2540]">Active ACB Escalations &amp; Pending High-Severity Actionables</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <th className="py-2 pr-3">Reference ID</th>
+                <th className="py-2 pr-3">Summary &amp; Deficiency Details</th>
+                <th className="py-2 pr-3">Department Owner</th>
+                <th className="py-2 pr-3">Target Date</th>
+                <th className="py-2">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {((data.escalations as { display_id: string; title: string; owner: string; due_date: string | null; status: string }[]) ?? []).map((e) => (
+                <tr key={e.display_id} className="hover:bg-slate-50">
+                  <td className="py-2 pr-3 font-mono text-[11px] font-semibold text-[#0F2540]">{e.display_id}</td>
+                  <td className="py-2 pr-3 text-slate-800">{e.title}</td>
+                  <td className="py-2 pr-3 text-slate-600">{e.owner}</td>
+                  <td className="py-2 pr-3 font-mono tabular-nums text-slate-600">{e.due_date ?? "—"}</td>
+                  <td className="py-2"><span className="rounded bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800">{e.status}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

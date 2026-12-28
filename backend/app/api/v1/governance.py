@@ -86,6 +86,8 @@ async def governance_metrics(
             bucket_2: {"H": 0, "M": 0, "L": 0},
             bucket_3: {"H": 0, "M": 0, "L": 0},
         }
+        audit_id_map = {a.id: a.display_id for a in (await session.execute(select(Audit.id, Audit.display_id))).all()}
+        tracker = []
         for o in open_obs:
             owner_bucket = by_owner.setdefault(o.observation_owner_email, {"H": 0, "M": 0, "L": 0, "total": 0})
             if o.severity in ("H", "M", "L"):
@@ -93,11 +95,24 @@ async def governance_metrics(
                 owner_bucket["total"] += 1
             if not o.due_date or o.due_date >= today:
                 b = "Not Due"
+                days_overdue = 0
             else:
-                delta = (today - o.due_date).days
-                b = bucket_1 if delta <= b1 else (bucket_2 if delta <= b2 else bucket_3)
+                days_overdue = (today - o.due_date).days
+                b = bucket_1 if days_overdue <= b1 else (bucket_2 if days_overdue <= b2 else bucket_3)
             if o.severity in ("H", "M", "L"):
                 aging[b][o.severity] += 1
+            days_open = max((today - o.issued_at_utc.date()).days, 0) if o.issued_at_utc else days_overdue
+            tracker.append({
+                "display_id": o.display_id,
+                "audit_display_id": audit_id_map.get(o.audit_id, "—"),
+                "title": o.title,
+                "owner": o.observation_owner_email,
+                "severity": o.severity,
+                "days_open": days_open,
+                "overdue_bucket": b,
+                "due_date": o.due_date.isoformat() if o.due_date else None,
+            })
+        tracker.sort(key=lambda r: ({"H": 0, "M": 1, "L": 2}.get(r["severity"], 3), -r["days_open"]))
         return {
             "tab": "D1",
             "financial_year": fy,
@@ -107,6 +122,7 @@ async def governance_metrics(
             "high_count": sum(1 for o in open_obs if o.severity == "H"),
             "medium_count": sum(1 for o in open_obs if o.severity == "M"),
             "low_count": sum(1 for o in open_obs if o.severity == "L"),
+            "tracker": tracker[:50],
         }
 
     if key == "D2":
@@ -131,10 +147,37 @@ async def governance_metrics(
             planned = sum(1 for p in plans if p.planned_quarter == q)
             actual = sum(1 for p in plans if p.planned_quarter == q and p.status == "COMPLETED")
             q_summary.append({"quarter": q, "planned": planned, "actual": actual})
+        ent_type_map = {e.id: e.entity_type for e in entities}
+        cov_map: dict[str, dict[str, int]] = {}
+        for p in plans:
+            et = ent_type_map.get(p.entity_id, "OTHER")
+            bkt = cov_map.setdefault(et, {"total": 0, "completed": 0, "in_progress": 0})
+            bkt["total"] += 1
+            if p.status == "COMPLETED":
+                bkt["completed"] += 1
+            elif p.status == "IN_PROGRESS":
+                bkt["in_progress"] += 1
+        coverage_by_type = [
+            {
+                "entity_type": k,
+                **v,
+                "pct": str(((Decimal(v["completed"]) / Decimal(max(v["total"], 1))) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)),
+            }
+            for k, v in sorted(cov_map.items())
+        ]
+        completed_plans = sum(1 for p in plans if p.status == "COMPLETED")
+        exec_pct = str(
+            ((Decimal(completed_plans) / Decimal(len(plans))) * Decimal("100.0")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+            if plans else Decimal("0.0")
+        )
         return {
             "tab": "D2",
             "financial_year": fy,
             "plan_vs_actual": q_summary,
+            "total_plans": len(plans),
+            "completed_plans": completed_plans,
+            "plan_execution_pct": exec_pct,
+            "coverage_by_entity_type": coverage_by_type,
             "mandatory_100_pct_count": sum(1 for p in plans if p.mandatory_100_pct_testing),
             "surprise_checks": sum(1 for p in plans if p.is_surprise_check),
             "outsourced_bc_entities": sum(1 for e in entities if e.is_outsourced),
@@ -167,6 +210,17 @@ async def governance_metrics(
             if scores
             else Decimal("0.00")
         )
+        high_rated_audits = [
+            {
+                "display_id": a.display_id,
+                "audit_title": a.audit_title,
+                "score": str(a.control_health_score) if a.control_health_score is not None else "—",
+                "rating": a.report_rating or "—",
+                "composite_risk_rating": a.composite_risk_rating or "—",
+            }
+            for a in audits
+            if a.report_rating == "H" or (a.control_health_score is not None and a.control_health_score < Decimal("70.00"))
+        ]
         return {
             "tab": "D3",
             "financial_year": fy,
@@ -178,6 +232,7 @@ async def governance_metrics(
                 "L": sum(1 for a in audits if a.report_rating == "L"),
             },
             "avg_control_health_score": str(avg_score),
+            "high_rated_audits": high_rated_audits,
         }
 
     if key == "D4":
@@ -195,6 +250,13 @@ async def governance_metrics(
         for r in rcas:
             if r.category in cats:
                 cats[r.category] += 1
+        rep_owner: dict[str, dict[str, int]] = {}
+        for o in obs_rows:
+            if o.is_repeat_finding or o.extension_count >= 1:
+                bkt = rep_owner.setdefault(o.observation_owner_email, {"repeat_count": 0, "extension_count": 0})
+                if o.is_repeat_finding:
+                    bkt["repeat_count"] += 1
+                bkt["extension_count"] += o.extension_count
         return {
             "tab": "D4",
             "financial_year": fy,
@@ -202,6 +264,7 @@ async def governance_metrics(
             "repeat_findings": sum(1 for o in obs_rows if o.is_repeat_finding),
             "extension_abuse_2x": sum(1 for o in obs_rows if o.extension_count >= ext_threshold),
             "promoted_causes": sum(1 for r in rcas if r.promoted_cause_display_id is not None),
+            "repeats_by_owner": [{"owner": k, **v} for k, v in rep_owner.items()],
         }
 
     if key == "D5":
@@ -238,6 +301,14 @@ async def governance_metrics(
         )
         mths = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
         locked_mth = next((m for m in mths if m.status == "ACB_APPROVED_LOCKED"), None)
+        esc_rows = (
+            await session.execute(
+                select(Observation)
+                .where(Observation.severity == "H", Observation.status != "VERIFIED_CLOSED")
+                .order_by(Observation.due_date.asc().nullslast())
+                .limit(15)
+            )
+        ).scalars().all()
         return {
             "tab": "D5",
             "map_closure_pct": str(closure_pct),
@@ -246,6 +317,16 @@ async def governance_metrics(
             "tenure_3yr_compliant": tenure_ok,
             "acb_methodology_locked": bool(locked_mth),
             "locked_methodology_id": locked_mth.display_id if locked_mth else None,
+            "escalations": [
+                {
+                    "display_id": o.display_id,
+                    "title": o.title,
+                    "owner": o.observation_owner_email,
+                    "due_date": o.due_date.isoformat() if o.due_date else None,
+                    "status": o.status,
+                }
+                for o in esc_rows
+            ],
         }
 
     raise HTTPException(status_code=400, detail="Tab must be one of D1, D2, D3, D4, D5.")
