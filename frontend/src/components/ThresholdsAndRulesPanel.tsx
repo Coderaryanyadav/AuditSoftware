@@ -22,28 +22,31 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
   const { role } = useAuthStore();
   const readOnly = isReadOnlyRole(role);
 
+  const [isEditing, setIsEditing] = useState(false);
   const [t1a, setT1a] = useState<V10TableParam[]>([]);
   const [t1b, setT1b] = useState<V10TableParam[]>([]);
   const [lowMax, setLowMax] = useState("1.66");
   const [medMax, setMedMax] = useState("2.33");
   const [matrixCells, setMatrixCells] = useState<Record<string, V10MatrixCellConfig>>({});
-  const [dirty, setDirty] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setT1a(wb.methodology.table_1a.map((r) => ({ ...r })));
-    setT1b(wb.methodology.table_1b.map((r) => ({ ...r })));
-    setLowMax(wb.methodology.cutoff_low_max);
-    setMedMax(wb.methodology.cutoff_medium_max);
+  function syncDraftFromWb(source: V10Workbook) {
+    setT1a(source.methodology.table_1a.map((r) => ({ ...r })));
+    setT1b(source.methodology.table_1b.map((r) => ({ ...r })));
+    setLowMax(source.methodology.cutoff_low_max);
+    setMedMax(source.methodology.cutoff_medium_max);
     const mcCopy: Record<string, V10MatrixCellConfig> = {};
-    for (const [k, v] of Object.entries(wb.methodology.matrix_cells)) {
+    for (const [k, v] of Object.entries(source.methodology.matrix_cells)) {
       mcCopy[k] = { ...v };
     }
     setMatrixCells(mcCopy);
-    setDirty(false);
+  }
+
+  useEffect(() => {
+    syncDraftFromWb(wb);
   }, [wb]);
 
   function updateParam(
@@ -52,7 +55,6 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
     field: keyof V10TableParam,
     value: string | number
   ) {
-    setDirty(true);
     setMsg(null);
     const setter = axis === "1a" ? setT1a : setT1b;
     setter((prev) => prev.map((row, i) => (i === idx ? { ...row, [field]: value } : row)));
@@ -64,7 +66,6 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
   const matrixGrid = wb.matrix_grid;
 
   function updateMatrixCell(cellKey: string, field: "code" | "cycle_months" | "label", value: string | number) {
-    setDirty(true);
     setMsg(null);
     setMatrixCells((prev) => {
       const cur = prev[cellKey];
@@ -83,6 +84,12 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
   const medNum = Number(medMax);
   const cutoffsValid = Number.isFinite(loNum) && Number.isFinite(medNum) && loNum >= 1 && medNum < 3 && loNum < medNum;
   const canSave = !readOnly && sum1a === 100 && sum1b === 100 && cutoffsValid && !saving;
+
+  function onCancelEdit() {
+    syncDraftFromWb(wb);
+    setError(null);
+    setIsEditing(false);
+  }
 
   async function onSaveAndRecompute() {
     if (!canSave) return;
@@ -118,9 +125,10 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
         }
       );
       onWorkbookUpdated(data);
+      setIsEditing(false);
       const rc = data.methodology.summary.rating_counts;
       setMsg(
-        `Saved methodology & recomputed all ${data.methodology.summary.total_entities} live entities → EH:${rc.EH ?? 0} VH:${rc.VH ?? 0} H:${rc.H ?? 0} M:${rc.M ?? 0} L:${rc.L ?? 0} · Active Plan Due: ${data.annual_plan.total_due}.`
+        `Saved & recomputed all ${data.methodology.summary.total_entities} live entities → EH:${rc.EH ?? 0} VH:${rc.VH ?? 0} H:${rc.H ?? 0} M:${rc.M ?? 0} L:${rc.L ?? 0} · Active Plan Due: ${data.annual_plan.total_due}.`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save methodology.");
@@ -141,6 +149,7 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
         { method: "POST" }
       );
       onWorkbookUpdated(data);
+      setIsEditing(false);
       setMsg("Cleared overrides — synced back to PostgreSQL RBI methodology and recomputed the live Audit Universe.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reset methodology.");
@@ -153,29 +162,139 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
   const rc = m.summary.rating_counts;
   const fyCounts = m.summary.fy_counts;
 
+  const renderParamTable = (
+    axis: "1a" | "1b",
+    title: string,
+    headerBg: string,
+    tintBg: string,
+    accentText: string,
+    colHeaders: [string, string, string],
+    rows: V10TableParam[],
+    sumVal: number
+  ) => (
+    <div className="overflow-x-auto border border-slate-300 bg-white shadow-sm">
+      <div className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs font-bold uppercase tracking-wide text-white ${headerBg}`}>
+        <span>{title}</span>
+        <span className={`rounded px-2 py-0.5 font-mono text-[11px] ${sumVal === 100 ? "bg-emerald-100 text-emerald-950" : "bg-rose-200 text-rose-950"}`}>
+          Total: {sumVal}% {sumVal === 100 ? "✓" : "(must equal 100%)"}
+        </span>
+      </div>
+      <table className="min-w-full border-collapse text-xs">
+        <thead>
+          <tr className="bg-slate-100 text-left text-[11px] font-bold text-slate-900">
+            <th className="w-16 border-b border-r border-slate-300 px-2.5 py-2 text-center">Param #</th>
+            <th className="min-w-[220px] border-b border-r border-slate-300 px-3 py-2">RBI Paragraph 22 Parameter</th>
+            <th className="w-24 border-b border-r border-slate-300 px-2.5 py-2 text-center">Weight</th>
+            <th className="min-w-[190px] border-b border-r border-slate-300 px-3 py-2">{colHeaders[0]}</th>
+            <th className="min-w-[190px] border-b border-r border-slate-300 px-3 py-2">{colHeaders[1]}</th>
+            <th className="min-w-[190px] border-b border-slate-300 px-3 py-2">{colHeaders[2]}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, idx) => (
+            <tr key={r.param_number} className="align-top odd:bg-white even:bg-slate-50/40 hover:bg-slate-50">
+              <td className="border-b border-r border-slate-200 px-2.5 py-2.5 text-center font-mono font-bold text-slate-700">
+                {r.param_number}
+              </td>
+              <td className={`border-b border-r border-slate-200 ${isEditing ? "p-1" : "px-3 py-2.5 font-medium text-slate-900"}`}>
+                {isEditing ? (
+                  <textarea
+                    rows={2}
+                    value={r.parameter}
+                    onChange={(e) => updateParam(axis, idx, "parameter", e.target.value)}
+                    className="w-full resize-y rounded border border-amber-300 bg-[#FFFBEB] px-2 py-1 text-[11px] font-medium text-slate-900 focus:border-[#1B365D] focus:bg-white focus:outline-none"
+                  />
+                ) : (
+                  r.parameter
+                )}
+              </td>
+              <td className={`border-b border-r border-slate-200 text-center ${tintBg} ${isEditing ? "p-1" : "px-2.5 py-2.5"}`}>
+                {isEditing ? (
+                  <div className="flex items-center justify-center gap-0.5">
+                    <input
+                      type="number"
+                      step="1"
+                      min={0}
+                      max={100}
+                      value={r.weight_num}
+                      onChange={(e) => updateParam(axis, idx, "weight_num", e.target.value === "" ? 0 : Number(e.target.value))}
+                      className={`h-8 w-14 rounded border border-slate-400 bg-white text-center font-mono text-xs font-bold ${accentText} focus:outline-none`}
+                    />
+                    <span className={`font-mono text-[11px] font-bold ${accentText}`}>%</span>
+                  </div>
+                ) : (
+                  <span className={`font-mono text-xs font-bold ${accentText}`}>{r.weight_pct}</span>
+                )}
+              </td>
+              {(["score_1", "score_2", "score_3"] as const).map((field, fi) => (
+                <td
+                  key={field}
+                  className={`border-b border-slate-200 ${fi < 2 ? "border-r" : ""} ${isEditing ? "p-1" : "px-3 py-2.5 leading-relaxed text-slate-700"}`}
+                >
+                  {isEditing ? (
+                    <textarea
+                      rows={2}
+                      value={r[field]}
+                      onChange={(e) => updateParam(axis, idx, field, e.target.value)}
+                      className="w-full resize-y rounded border border-amber-300 bg-[#FFFBEB] px-2 py-1 text-[11px] text-slate-800 focus:border-[#1B365D] focus:bg-white focus:outline-none"
+                    />
+                  ) : (
+                    r[field]
+                  )}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border border-slate-300 bg-slate-50 px-3 py-2">
-        <span className="text-[11px] text-slate-700">
-          Edit any weight (%), threshold description, score cutoff, or matrix cell — saving immediately recomputes the live PostgreSQL Audit Universe, Annual Audit Plan, and Period Ledger.
+      {/* Clean Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-slate-300 bg-white px-3 py-2 shadow-sm">
+        <span className="text-[11px] text-slate-600">
+          {isEditing
+            ? "Edit Mode — update weights (%), threshold descriptions, score cutoffs, or matrix cells, then save to recompute the live Audit Universe."
+            : "RBI Paragraph 22 Quantitative Scoring Methodology & 9-Cell Risk Exposure Matrix (live configuration)."}
         </span>
         <div className="flex flex-wrap items-center gap-2">
-          {!readOnly && (
+          {!readOnly && !isEditing && (
             <button
               type="button"
-              disabled={!canSave}
-              onClick={onSaveAndRecompute}
-              className="h-7 rounded border border-emerald-600 bg-emerald-600 px-3 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+              onClick={() => { setError(null); setMsg(null); setIsEditing(true); }}
+              className="h-7 rounded bg-[#1B365D] px-3 text-[11px] font-semibold text-white hover:bg-[#0F2540]"
             >
-              {saving ? "Recomputing…" : dirty ? "Save & Recompute Universe *" : "Save & Recompute Universe"}
+              Edit Thresholds &amp; Rules
             </button>
           )}
-          {role === "HIA_CAE" && (
+          {!readOnly && isEditing && (
+            <>
+              <button
+                type="button"
+                disabled={!canSave}
+                onClick={onSaveAndRecompute}
+                className="h-7 rounded bg-emerald-600 px-3 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {saving ? "Recomputing…" : "Save & Recompute Universe"}
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onCancelEdit}
+                className="h-7 rounded border border-slate-300 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+            </>
+          )}
+          {role === "HIA_CAE" && isEditing && (
             <button
               type="button"
               disabled={saving}
               onClick={onResetDefaults}
-              className="h-7 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              className="h-7 rounded border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
             >
               Sync DB Defaults
             </button>
@@ -186,171 +305,33 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
       {error && <div className="border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">{error}</div>}
       {msg && <div className="border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">{msg}</div>}
 
-      {/* Table 1A — Editable */}
-      <div className="overflow-x-auto border border-slate-400 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-400 bg-[#1E4E3D] px-3 py-1.5 text-xs font-bold uppercase text-white">
-          <span>Table 1A: Inherent Risk Methodology - Quantitative Scoring Thresholds &amp; Weights</span>
-          <span className={`rounded px-2 py-0.5 font-mono text-[11px] ${sum1a === 100 ? "bg-emerald-200 text-emerald-950" : "bg-rose-200 text-rose-950"}`}>
-            Total: {sum1a}% {sum1a === 100 ? "✓" : "(must equal 100%)"}
-          </span>
-        </div>
-        <table className="min-w-full border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-100 text-left text-[11px] font-bold text-slate-900">
-              <th className="w-16 border border-slate-300 px-2 py-2 text-center">Param #</th>
-              <th className="min-w-[210px] border border-slate-300 px-2 py-2">RBI Paragraph 22 Parameter</th>
-              <th className="w-24 border border-slate-300 px-2 py-2 text-center">Weight (%)</th>
-              <th className="min-w-[180px] border border-slate-300 px-2 py-2">Score 1 - Low</th>
-              <th className="min-w-[180px] border border-slate-300 px-2 py-2">Score 2 - Medium</th>
-              <th className="min-w-[180px] border border-slate-300 px-2 py-2">Score 3 - High</th>
-            </tr>
-          </thead>
-          <tbody>
-            {t1a.map((r, idx) => (
-              <tr key={r.param_number} className="align-top hover:bg-[#E6F4EA]/30">
-                <td className="border border-slate-300 px-2 py-2 text-center font-mono font-bold">{r.param_number}</td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.parameter}
-                    onChange={(e) => updateParam("1a", idx, "parameter", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] font-medium text-slate-900 focus:border-[#1E4E3D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-                <td className="border border-slate-300 bg-[#E6F4EA] p-1 text-center">
-                  <div className="flex items-center justify-center gap-0.5">
-                    <input
-                      disabled={readOnly}
-                      type="number"
-                      step="1"
-                      min={0}
-                      max={100}
-                      value={r.weight_num}
-                      onChange={(e) => updateParam("1a", idx, "weight_num", e.target.value === "" ? 0 : Number(e.target.value))}
-                      className="h-8 w-14 border border-emerald-400 bg-white text-center font-mono text-xs font-bold text-[#1E4E3D] focus:border-[#1E4E3D] focus:outline-none disabled:bg-transparent"
-                    />
-                    <span className="font-mono text-[11px] font-bold text-[#1E4E3D]">%</span>
-                  </div>
-                </td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.score_1}
-                    onChange={(e) => updateParam("1a", idx, "score_1", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] text-slate-800 focus:border-[#1E4E3D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.score_2}
-                    onChange={(e) => updateParam("1a", idx, "score_2", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] text-slate-800 focus:border-[#1E4E3D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.score_3}
-                    onChange={(e) => updateParam("1a", idx, "score_3", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] text-slate-800 focus:border-[#1E4E3D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {renderParamTable(
+        "1a",
+        "Table 1A: Inherent Risk Methodology - Quantitative Scoring Thresholds & Weights",
+        "bg-[#1E4E3D]",
+        "bg-[#E6F4EA]",
+        "text-[#1E4E3D]",
+        ["Score 1 - Low", "Score 2 - Medium", "Score 3 - High"],
+        t1a,
+        sum1a
+      )}
 
-      {/* Table 1B — Editable */}
-      <div className="overflow-x-auto border border-slate-400 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-400 bg-[#1A365D] px-3 py-1.5 text-xs font-bold uppercase text-white">
-          <span>Table 1B: Control Risk Methodology - Quantitative Scoring Thresholds &amp; Weights</span>
-          <span className={`rounded px-2 py-0.5 font-mono text-[11px] ${sum1b === 100 ? "bg-emerald-200 text-emerald-950" : "bg-rose-200 text-rose-950"}`}>
-            Total: {sum1b}% {sum1b === 100 ? "✓" : "(must equal 100%)"}
-          </span>
-        </div>
-        <table className="min-w-full border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-100 text-left text-[11px] font-bold text-slate-900">
-              <th className="w-16 border border-slate-300 px-2 py-2 text-center">Param #</th>
-              <th className="min-w-[210px] border border-slate-300 px-2 py-2">RBI Paragraph 22 Parameter</th>
-              <th className="w-24 border border-slate-300 px-2 py-2 text-center">Weight (%)</th>
-              <th className="min-w-[180px] border border-slate-300 px-2 py-2">Score 1 - Strong Controls / Low Risk</th>
-              <th className="min-w-[180px] border border-slate-300 px-2 py-2">Score 2 - Moderate Controls / Medium Risk</th>
-              <th className="min-w-[180px] border border-slate-300 px-2 py-2">Score 3 - Weak Controls / High Risk</th>
-            </tr>
-          </thead>
-          <tbody>
-            {t1b.map((r, idx) => (
-              <tr key={r.param_number} className="align-top hover:bg-[#EBF8FF]/40">
-                <td className="border border-slate-300 px-2 py-2 text-center font-mono font-bold">{r.param_number}</td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.parameter}
-                    onChange={(e) => updateParam("1b", idx, "parameter", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] font-medium text-slate-900 focus:border-[#1A365D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-                <td className="border border-slate-300 bg-[#EBF8FF] p-1 text-center">
-                  <div className="flex items-center justify-center gap-0.5">
-                    <input
-                      disabled={readOnly}
-                      type="number"
-                      step="1"
-                      min={0}
-                      max={100}
-                      value={r.weight_num}
-                      onChange={(e) => updateParam("1b", idx, "weight_num", e.target.value === "" ? 0 : Number(e.target.value))}
-                      className="h-8 w-14 border border-sky-400 bg-white text-center font-mono text-xs font-bold text-[#1A365D] focus:border-[#1A365D] focus:outline-none disabled:bg-transparent"
-                    />
-                    <span className="font-mono text-[11px] font-bold text-[#1A365D]">%</span>
-                  </div>
-                </td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.score_1}
-                    onChange={(e) => updateParam("1b", idx, "score_1", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] text-slate-800 focus:border-[#1A365D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.score_2}
-                    onChange={(e) => updateParam("1b", idx, "score_2", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] text-slate-800 focus:border-[#1A365D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-                <td className="border border-slate-300 p-1">
-                  <textarea
-                    disabled={readOnly}
-                    rows={2}
-                    value={r.score_3}
-                    onChange={(e) => updateParam("1b", idx, "score_3", e.target.value)}
-                    className="w-full resize-y border border-slate-200 bg-[#FFFBEB] px-1.5 py-1 text-[11px] text-slate-800 focus:border-[#1A365D] focus:bg-white focus:outline-none disabled:bg-transparent"
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {renderParamTable(
+        "1b",
+        "Table 1B: Control Risk Methodology - Quantitative Scoring Thresholds & Weights",
+        "bg-[#1A365D]",
+        "bg-[#EBF8FF]",
+        "text-[#1A365D]",
+        ["Score 1 - Strong Controls / Low Risk", "Score 2 - Moderate Controls / Medium Risk", "Score 3 - Weak Controls / High Risk"],
+        t1b,
+        sum1b
+      )}
 
-      {/* Table 2 — Editable Cutoffs & 9-Cell Matrix */}
-      <div className="overflow-x-auto border border-slate-400 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-400 bg-[#4A2545] px-3 py-1.5 text-xs font-bold uppercase text-white">
+      {/* Table 2 */}
+      <div className="overflow-x-auto border border-slate-300 bg-white shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#4A2545] px-3 py-2 text-xs font-bold uppercase tracking-wide text-white">
           <span>Table 2: Score Classification Cutoffs &amp; RBI 9-Cell Risk Exposure Matrix</span>
-          {!cutoffsValid && (
+          {isEditing && !cutoffsValid && (
             <span className="rounded bg-rose-200 px-2 py-0.5 font-mono text-[11px] text-rose-950">
               Invalid cutoffs: require 1.00 ≤ Low Max &lt; Medium Max &lt; 3.00
             </span>
@@ -360,50 +341,52 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
           <table className="w-full border-collapse text-xs lg:col-span-4">
             <thead>
               <tr className="bg-[#1B365D] text-left text-[11px] font-bold text-white">
-                <th className="border border-slate-400 px-2.5 py-1.5">Weighted Score Range</th>
-                <th className="border border-slate-400 px-2.5 py-1.5">Max Cutoff</th>
-                <th className="border border-slate-400 px-2.5 py-1.5">Rating</th>
+                <th className="border border-slate-400 px-2.5 py-2">Weighted Score Range</th>
+                {isEditing && <th className="border border-slate-400 px-2.5 py-2 text-center">Max Cutoff</th>}
+                <th className="border border-slate-400 px-2.5 py-2">Rating</th>
               </tr>
             </thead>
             <tbody className="font-mono tabular-nums">
               <tr>
-                <td className="border border-slate-300 px-2.5 py-1.5">1.00 - {Number.isFinite(loNum) ? loNum.toFixed(2) : "—"}</td>
-                <td className="border border-slate-300 bg-[#FFFBEB] p-1">
-                  <input
-                    disabled={readOnly}
-                    type="number"
-                    step="0.01"
-                    min="1.00"
-                    max="2.98"
-                    value={lowMax}
-                    onChange={(e) => { setLowMax(e.target.value); setDirty(true); setMsg(null); }}
-                    className="h-7 w-20 border border-slate-300 bg-white px-1.5 text-center font-mono text-xs font-bold"
-                  />
-                </td>
-                <td className="border border-slate-300 px-2.5 py-1.5 font-semibold text-emerald-800">Low (L)</td>
+                <td className="border border-slate-200 px-2.5 py-2">1.00 - {Number.isFinite(loNum) ? loNum.toFixed(2) : "—"}</td>
+                {isEditing && (
+                  <td className="border border-slate-200 bg-[#FFFBEB] p-1 text-center">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="1.00"
+                      max="2.98"
+                      value={lowMax}
+                      onChange={(e) => { setLowMax(e.target.value); setMsg(null); }}
+                      className="h-7 w-20 rounded border border-amber-300 bg-white px-1.5 text-center font-mono text-xs font-bold"
+                    />
+                  </td>
+                )}
+                <td className="border border-slate-200 px-2.5 py-2 font-semibold text-emerald-800">Low (L)</td>
               </tr>
               <tr>
-                <td className="border border-slate-300 px-2.5 py-1.5">
+                <td className="border border-slate-200 px-2.5 py-2">
                   {Number.isFinite(loNum) ? (loNum + 0.01).toFixed(2) : "—"} - {Number.isFinite(medNum) ? medNum.toFixed(2) : "—"}
                 </td>
-                <td className="border border-slate-300 bg-[#FFFBEB] p-1">
-                  <input
-                    disabled={readOnly}
-                    type="number"
-                    step="0.01"
-                    min="1.01"
-                    max="2.99"
-                    value={medMax}
-                    onChange={(e) => { setMedMax(e.target.value); setDirty(true); setMsg(null); }}
-                    className="h-7 w-20 border border-slate-300 bg-white px-1.5 text-center font-mono text-xs font-bold"
-                  />
-                </td>
-                <td className="border border-slate-300 px-2.5 py-1.5 font-semibold text-amber-800">Medium (M)</td>
+                {isEditing && (
+                  <td className="border border-slate-200 bg-[#FFFBEB] p-1 text-center">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="1.01"
+                      max="2.99"
+                      value={medMax}
+                      onChange={(e) => { setMedMax(e.target.value); setMsg(null); }}
+                      className="h-7 w-20 rounded border border-amber-300 bg-white px-1.5 text-center font-mono text-xs font-bold"
+                    />
+                  </td>
+                )}
+                <td className="border border-slate-200 px-2.5 py-2 font-semibold text-amber-800">Medium (M)</td>
               </tr>
               <tr>
-                <td className="border border-slate-300 px-2.5 py-1.5">{Number.isFinite(medNum) ? (medNum + 0.01).toFixed(2) : "—"} - 3.00</td>
-                <td className="border border-slate-300 bg-slate-50 px-2 py-1.5 text-center font-bold text-slate-600">3.00</td>
-                <td className="border border-slate-300 px-2.5 py-1.5 font-semibold text-rose-800">High (H)</td>
+                <td className="border border-slate-200 px-2.5 py-2">{Number.isFinite(medNum) ? (medNum + 0.01).toFixed(2) : "—"} - 3.00</td>
+                {isEditing && <td className="border border-slate-200 bg-slate-50 px-2 py-2 text-center font-bold text-slate-500">3.00</td>}
+                <td className="border border-slate-200 px-2.5 py-2 font-semibold text-rose-800">High (H)</td>
               </tr>
             </tbody>
           </table>
@@ -411,44 +394,59 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
           <table className="w-full border-collapse text-xs lg:col-span-8">
             <thead>
               <tr className="bg-[#4A2545] text-left text-[11px] font-bold text-white">
-                <th className="border border-slate-400 px-2.5 py-1.5">Inherent \ Control</th>
-                <th className="border border-slate-400 px-2.5 py-1.5">Low Control Risk (L)</th>
-                <th className="border border-slate-400 px-2.5 py-1.5">Medium Control Risk (M)</th>
-                <th className="border border-slate-400 px-2.5 py-1.5">High Control Risk (H)</th>
+                <th className="border border-slate-400 px-2.5 py-2">Inherent \ Control</th>
+                <th className="border border-slate-400 px-2.5 py-2">Low Control Risk (L)</th>
+                <th className="border border-slate-400 px-2.5 py-2">Medium Control Risk (M)</th>
+                <th className="border border-slate-400 px-2.5 py-2">High Control Risk (H)</th>
               </tr>
             </thead>
             <tbody className="font-mono text-[11px]">
               {matrixGrid.map((row) => (
                 <tr key={row.row_label}>
-                  <td className="border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold">{row.row_label}</td>
+                  <td className="border border-slate-200 bg-slate-50 px-2.5 py-2 font-bold text-slate-800">{row.row_label}</td>
                   {row.keys.map((ck) => {
                     const mc = matrixCells[ck];
-                    if (!mc) return <td key={ck} className="border border-slate-300 p-2">—</td>;
+                    if (!mc) return <td key={ck} className="border border-slate-200 p-2">—</td>;
+                    const cellTone =
+                      mc.code === "EH"
+                        ? "bg-rose-50 text-rose-900"
+                        : mc.code === "VH"
+                          ? "bg-orange-50 text-orange-900"
+                          : mc.code === "L"
+                            ? "bg-emerald-50 text-emerald-900"
+                            : "bg-white text-slate-800";
                     return (
-                      <td key={ck} className={`border border-slate-300 p-1.5 ${mc.code === "EH" ? "bg-rose-50" : mc.code === "L" ? "bg-emerald-50" : "bg-white"}`}>
-                        <div className="mb-1 text-[10px] font-bold text-slate-700">{ck}</div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <select
-                            disabled={readOnly}
-                            value={mc.code}
-                            onChange={(e) => updateMatrixCell(ck, "code", e.target.value)}
-                            className="h-6 border border-slate-300 bg-white px-1 font-mono text-[10px] font-bold"
-                          >
-                            {ratingCodes.map((code) => (
-                              <option key={code} value={code}>{code}</option>
-                            ))}
-                          </select>
-                          <select
-                            disabled={readOnly}
-                            value={mc.cycle_months}
-                            onChange={(e) => updateMatrixCell(ck, "cycle_months", Number(e.target.value))}
-                            className="h-6 border border-slate-300 bg-white px-1 font-mono text-[10px]"
-                          >
-                            {cycleOptions.map((months) => (
-                              <option key={months} value={months}>{months}M</option>
-                            ))}
-                          </select>
-                        </div>
+                      <td key={ck} className={`border border-slate-200 px-2.5 py-2 ${cellTone}`}>
+                        {isEditing ? (
+                          <div className="space-y-1">
+                            <div className="text-[10px] font-bold text-slate-700">{ck}</div>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <select
+                                value={mc.code}
+                                onChange={(e) => updateMatrixCell(ck, "code", e.target.value)}
+                                className="h-6 rounded border border-amber-300 bg-white px-1 font-mono text-[10px] font-bold"
+                              >
+                                {ratingCodes.map((code) => (
+                                  <option key={code} value={code}>{code}</option>
+                                ))}
+                              </select>
+                              <select
+                                value={mc.cycle_months}
+                                onChange={(e) => updateMatrixCell(ck, "cycle_months", Number(e.target.value))}
+                                className="h-6 rounded border border-amber-300 bg-white px-1 font-mono text-[10px]"
+                              >
+                                {cycleOptions.map((months) => (
+                                  <option key={months} value={months}>{months}M</option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="font-bold">{ck}: {mc.label}</div>
+                            <div className="text-[10px] opacity-80">{mc.cycle_months} Months Cycle</div>
+                          </div>
+                        )}
                       </td>
                     );
                   })}
@@ -459,29 +457,29 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
         </div>
       </div>
 
-      {/* Table 3: Annual Audit Plan Generator */}
-      <div className="overflow-x-auto border border-slate-400 bg-white">
-        <div className="border-b border-slate-400 bg-[#0F4C5C] px-3 py-1.5 text-xs font-bold uppercase text-white">
+      {/* Table 3 */}
+      <div className="overflow-x-auto border border-slate-300 bg-white shadow-sm">
+        <div className="bg-[#0F4C5C] px-3 py-2 text-xs font-bold uppercase tracking-wide text-white">
           Table 3: Annual Audit Plan Generator (12-Year Cycle: {wb.fy_options[0]} to {wb.fy_options[wb.fy_options.length - 1]})
         </div>
         <table className="min-w-full border-collapse text-xs">
           <tbody>
             <tr>
-              <td className="w-72 border border-slate-300 px-2.5 py-2 font-semibold text-slate-900">
+              <td className="w-72 border-b border-r border-slate-200 px-3 py-2.5 font-semibold text-slate-900">
                 Select Financial Year (Generate Audit Plan)
               </td>
-              <td className="w-44 border border-slate-300 bg-[#FEF3C7] px-2.5 py-1.5">
+              <td className="w-44 border-b border-r border-slate-200 bg-amber-50/60 px-2.5 py-2">
                 <select
                   value={activeFy}
                   onChange={(e) => onFyChange(e.target.value)}
-                  className="h-7 w-full border border-amber-400 bg-white px-2 font-mono text-xs font-bold"
+                  className="h-7 w-full rounded border border-amber-300 bg-white px-2 font-mono text-xs font-bold"
                 >
                   {wb.fy_options.map((fy) => (
                     <option key={fy} value={fy}>{fy}</option>
                   ))}
                 </select>
               </td>
-              <td className="border border-slate-300 px-2.5 py-2 text-slate-700">
+              <td className="border-b border-slate-200 px-3 py-2.5 text-slate-700">
                 Powers{" "}
                 <button type="button" onClick={() => onSelectView?.("plan")} className="font-semibold text-[#1B365D] underline">
                   Annual Audit Plan
@@ -493,11 +491,11 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
               </td>
             </tr>
             <tr className="bg-[#E6F4EA]">
-              <td className="border border-slate-300 px-2.5 py-2 font-bold text-slate-900">Universe Summary (Live)</td>
-              <td className="border border-slate-300 px-2.5 py-2 font-mono text-[11px] font-bold text-[#1E4E3D]">
-                EH: {rc.EH ?? 0} | VH: {rc.VH ?? 0} | H: {rc.H ?? 0} | M: {rc.M ?? 0} | L: {rc.L ?? 0} | Total: {m.summary.total_entities}
+              <td className="border-r border-slate-200 px-3 py-2.5 font-bold text-slate-900">Universe Summary (Live)</td>
+              <td className="border-r border-slate-200 px-3 py-2.5 font-mono text-[11px] font-bold text-[#1E4E3D]">
+                {Object.entries(rc).map(([k, v]) => `${k}: ${v}`).join(" | ")} | Total: {m.summary.total_entities}
               </td>
-              <td className="border border-slate-300 px-2.5 py-2 font-mono text-[11px] font-semibold text-slate-900">
+              <td className="px-3 py-2.5 font-mono text-[11px] font-semibold text-slate-900">
                 {Object.entries(fyCounts)
                   .sort(([a], [b]) => a.localeCompare(b))
                   .map(([k, v]) => `${k}: ${v}`)
