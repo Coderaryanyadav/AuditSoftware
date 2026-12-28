@@ -185,7 +185,7 @@ def compute_weighted_axis_score(entries: Iterable[tuple[int, Decimal]]) -> Decim
 
 def compute_trend(current_score: Decimal, prior_score: Decimal | None) -> str:
     if prior_score is None:
-        return "STABLE"
+        return "New / Baseline"
     curr = q2(current_score)
     prev = q2(prior_score)
     if curr > prev:
@@ -289,3 +289,11 @@ def cycle_months_for_composite(composite_rating: str) -> int:
     if composite_rating == "M":
         return 24
     return 36
+
+
+def next_scheduled_quarter_label(last_audited_quarter: str | None) -> str:
+    """Exact Col Y roll-forward formula from RBI_RBIA_Audit_Universe_Scoring_Engine-v4.xlsx."""
+    q = (last_audited_quarter or "").strip().upper()
+    if q in ("Q1", "Q2", "Q3", "Q4"):
+        return f"{q} (Roll-Forward)"
+    return "Q1 (New Entity - Assign Slot)"

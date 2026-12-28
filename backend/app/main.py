@@ -32,7 +32,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0019_blueprint_v21_full_parity"
+EXPECTED_ALEMBIC_HEAD = "0020_era_quarter_rollforward"
 
 
 @asynccontextmanager

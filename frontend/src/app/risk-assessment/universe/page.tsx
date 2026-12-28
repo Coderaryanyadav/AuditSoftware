@@ -55,6 +55,8 @@ interface EraRow {
   cycle_months: number;
   escalation_label: string;
   sampling_rule: string;
+  last_audited_quarter: string | null;
+  next_scheduled_quarter: string;
   parameter_inputs_json: EraInputItem[];
 }
 
@@ -71,6 +73,8 @@ interface RowCalc {
   escalated_to_cell_c: boolean;
   escalation_label: string;
   sampling_rule: string;
+  last_audited_quarter: string | null;
+  next_scheduled_quarter: string;
   prior_inherent_score: string | null;
   prior_control_score: string | null;
 }
@@ -124,6 +128,7 @@ export default function UniverseScoringSheetPage() {
         if (preferred) setMthId((cur) => cur || preferred.id);
 
         const initScores: Record<number, Record<number, number>> = {};
+        const initQuarters: Record<number, string> = {};
         const initCalcs: Record<number, RowCalc> = {};
         const initSaved: Record<number, string> = {};
         for (const ent of ents) {
@@ -139,6 +144,7 @@ export default function UniverseScoringSheetPage() {
             sMap[item.param_number] = item.score;
           }
           initScores[era.entity_id] = sMap;
+          if (era.last_audited_quarter) initQuarters[era.entity_id] = era.last_audited_quarter;
           initCalcs[era.entity_id] = {
             inherent_numeric_score: era.inherent_numeric_score,
             control_numeric_score: era.control_numeric_score,
@@ -152,11 +158,14 @@ export default function UniverseScoringSheetPage() {
             escalated_to_cell_c: era.escalated_to_cell_c,
             escalation_label: era.escalation_label,
             sampling_rule: era.sampling_rule,
+            last_audited_quarter: era.last_audited_quarter,
+            next_scheduled_quarter: era.next_scheduled_quarter,
             prior_inherent_score: null,
             prior_control_score: null,
           };
         }
         setRowScores(initScores);
+        setRowQuarters(initQuarters);
         setRowCalcs(initCalcs);
         setSavedEraIds(initSaved);
       })
@@ -169,9 +178,7 @@ export default function UniverseScoringSheetPage() {
 
   const activeMth = mths.find((m) => m.id === mthId) ?? mths[0] ?? null;
 
-  async function onScoreChange(ent: EntityRow, paramNum: number, val: number) {
-    const next = { ...(rowScores[ent.id] ?? {}), [paramNum]: val };
-    setRowScores((prev) => ({ ...prev, [ent.id]: next }));
+  async function previewRow(ent: EntityRow, scoresMap: Record<number, number>, qtr: string) {
     if (!activeMth || !activeMth.weights_valid) return;
     try {
       const calc = await apiFetch<RowCalc>("/api/v1/eras/preview", {
@@ -180,13 +187,25 @@ export default function UniverseScoringSheetPage() {
           entity_id: ent.id,
           methodology_id: activeMth.id,
           financial_year: fy,
-          scores: Object.entries(next).map(([k, v]) => ({ param_number: Number(k), score: v, raw_fact: "" })),
+          last_audited_quarter: qtr || null,
+          scores: Object.entries(scoresMap).map(([k, v]) => ({ param_number: Number(k), score: v, raw_fact: "" })),
         }),
       });
       setRowCalcs((prev) => ({ ...prev, [ent.id]: calc }));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Preview calculation failed.");
     }
+  }
+
+  async function onScoreChange(ent: EntityRow, paramNum: number, val: number) {
+    const next = { ...(rowScores[ent.id] ?? {}), [paramNum]: val };
+    setRowScores((prev) => ({ ...prev, [ent.id]: next }));
+    await previewRow(ent, next, rowQuarters[ent.id] ?? "");
+  }
+
+  async function onQuarterChange(ent: EntityRow, qtr: string) {
+    setRowQuarters((p) => ({ ...p, [ent.id]: qtr }));
+    await previewRow(ent, rowScores[ent.id] ?? {}, qtr);
   }
 
   async function saveRow(ent: EntityRow) {
@@ -202,6 +221,7 @@ export default function UniverseScoringSheetPage() {
           entity_id: ent.id,
           methodology_id: activeMth.id,
           financial_year: fy,
+          last_audited_quarter: rowQuarters[ent.id] || null,
           scores: Object.entries(scores).map(([k, v]) => ({ param_number: Number(k), score: v, raw_fact: "" })),
         }),
       });
@@ -221,6 +241,8 @@ export default function UniverseScoringSheetPage() {
           escalated_to_cell_c: res.escalated_to_cell_c,
           escalation_label: res.escalation_label,
           sampling_rule: res.sampling_rule,
+          last_audited_quarter: res.last_audited_quarter,
+          next_scheduled_quarter: res.next_scheduled_quarter,
           prior_inherent_score: null,
           prior_control_score: null,
         },
@@ -443,7 +465,7 @@ export default function UniverseScoringSheetPage() {
                       <td className="border border-slate-300 bg-[#FFFBEB] px-1 py-0.5 text-center">
                         <select
                           value={lastQ}
-                          onChange={(e) => setRowQuarters((p) => ({ ...p, [ent.id]: e.target.value }))}
+                          onChange={(e) => onQuarterChange(ent, e.target.value)}
                           className="h-6 w-14 border border-slate-300 bg-white text-center font-mono text-[10px]"
                         >
                           <option value="">—</option>
@@ -454,7 +476,7 @@ export default function UniverseScoringSheetPage() {
                         </select>
                       </td>
                       <td className="border border-slate-300 bg-[#FAF5FF] px-1.5 py-1 text-center font-mono text-[10px] text-slate-800">
-                        {c ? (lastQ ? `${lastQ} (Roll-Forward)` : "Q1 (New Entity)") : "—"}
+                        {c ? c.next_scheduled_quarter : "—"}
                       </td>
                       <td className="border border-slate-300 bg-[#FAF5FF] px-2 py-1 font-mono text-[10px] text-slate-800">
                         {c?.sampling_rule ?? "—"}

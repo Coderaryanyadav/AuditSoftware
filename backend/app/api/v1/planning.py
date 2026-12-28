@@ -19,6 +19,7 @@ from app.core.rbia_engine import (
     cycle_months_for_composite,
     escalation_label,
     evaluate_risk_exposure,
+    next_scheduled_quarter_label,
     q2,
     sampling_manday_rule,
     validate_methodology_weights,
@@ -502,7 +503,17 @@ class EraCreateIn(BaseModel):
     entity_id: int
     methodology_id: int
     financial_year: str = "FY 2026-27"
+    last_audited_quarter: str | None = None
     scores: list[EraParamScoreIn]
+
+
+def _normalize_quarter(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return None
+    q = raw.strip().upper()
+    if q not in ("Q1", "Q2", "Q3", "Q4"):
+        raise HTTPException(status_code=422, detail="last_audited_quarter must be Q1, Q2, Q3, Q4, or empty.")
+    return q
 
 
 @router.post("/methodologies/{methodology_id}/lock")
@@ -709,6 +720,8 @@ async def list_eras(
             "cycle_months": cycle_months_for_composite(r.composite_rating),
             "escalation_label": escalation_label(r.matrix_cell, r.composite_rating, r.escalated_to_cell_c),
             "sampling_rule": sampling_manday_rule(r.composite_rating, r.escalated_to_cell_c),
+            "last_audited_quarter": r.last_audited_quarter,
+            "next_scheduled_quarter": r.next_scheduled_quarter or next_scheduled_quarter_label(r.last_audited_quarter),
             "is_hia_override": r.is_hia_override,
             "parameter_inputs_json": r.parameter_inputs_json,
         }
@@ -796,6 +809,8 @@ async def preview_era(
             .limit(1)
         )
     ).scalar_one_or_none()
+    last_q = _normalize_quarter(payload.last_audited_quarter)
+    next_q = next_scheduled_quarter_label(last_q)
     _, _, inputs_log, res = _compute_era_payload(ent, mth, list(params), payload, prior)
     return {
         "entity_display_id": ent.display_id,
@@ -812,6 +827,8 @@ async def preview_era(
         "mandatory_100_pct_testing": res.mandatory_100_pct_testing,
         "escalation_label": escalation_label(res.matrix_cell, res.composite_rating, res.escalated_to_cell_c),
         "sampling_rule": sampling_manday_rule(res.composite_rating, res.escalated_to_cell_c),
+        "last_audited_quarter": last_q,
+        "next_scheduled_quarter": next_q,
         "prior_inherent_score": str(prior.inherent_numeric_score) if prior else None,
         "prior_control_score": str(prior.control_numeric_score) if prior else None,
         "parameters": inputs_log,
@@ -858,6 +875,8 @@ async def create_era(
         )
     ).scalar_one_or_none()
 
+    last_q = _normalize_quarter(payload.last_audited_quarter)
+    next_q = next_scheduled_quarter_label(last_q)
     _, _, inputs_log, res = _compute_era_payload(ent, mth, list(params), payload, prior)
     did = await generate_display_id(session, "ERA", year=utc_now().year)
     era = EntityRiskAssessment(
@@ -875,6 +894,8 @@ async def create_era(
         control_trend=res.control_trend,
         escalated_to_cell_c=res.escalated_to_cell_c,
         mandatory_100_pct_testing=res.mandatory_100_pct_testing,
+        last_audited_quarter=last_q,
+        next_scheduled_quarter=next_q,
         parameter_inputs_json=inputs_log,
     )
     session.add(era)
@@ -906,6 +927,8 @@ async def create_era(
         "mandatory_100_pct_testing": res.mandatory_100_pct_testing,
         "escalation_label": escalation_label(res.matrix_cell, res.composite_rating, res.escalated_to_cell_c),
         "sampling_rule": sampling_manday_rule(res.composite_rating, res.escalated_to_cell_c),
+        "last_audited_quarter": last_q,
+        "next_scheduled_quarter": next_q,
         "parameter_inputs_json": inputs_log,
     }
 
