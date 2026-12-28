@@ -6,11 +6,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
 
+import {
+  type AppRole,
+  canAccessPath,
+  defaultCollapsedSidebar,
+  getRoleHome,
+  isReadOnlyRole,
+  isRoleAllowed,
+  ROLE_MODE_LABEL,
+  normalizeRole,
+} from "@/lib/rbac";
+
 interface NavItem {
   href: string;
   label: string;
   matchPrefixes: string[];
   icon: string;
+  allowedRoles: readonly AppRole[];
 }
 
 interface SearchHit {
@@ -35,54 +47,54 @@ const MODULE_ROUTES: Record<string, string> = {
   USR: "/admin/access",
 };
 
-// Clean 7-item core navigation (no Getting Started clutter)
+// Role-scoped core navigation enforcing Chinese Wall & least-privilege UX
 const NAV_ITEMS: NavItem[] = [
-  { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10" },
-  { href: "/governance", label: "Board Report", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6" },
-  { href: "/entities", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" },
-  { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4" },
-  { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8" },
-  { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
-  { href: "/ai-assistant", label: "AI Assistant", matchPrefixes: ["/ai-assistant"], icon: "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" },
-  { href: "/intelligence", label: "Intelligence", matchPrefixes: ["/intelligence"], icon: "M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 0 6h-1v2a4 4 0 0 1-8 0v-2H7a3 3 0 0 1 0-6h1V6a4 4 0 0 1 4-4z" },
-  { href: "/admin/users", label: "Admin", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" },
+  { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/governance", label: "Board Report", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6", allowedRoles: ["HIA_CAE", "Audit_Manager", "ACB_Board_ReadOnly"] },
+  { href: "/entities", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
+  { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
+  { href: "/ai-assistant", label: "AI Assistant", matchPrefixes: ["/ai-assistant"], icon: "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/intelligence", label: "Intelligence", matchPrefixes: ["/intelligence"], icon: "M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 0 6h-1v2a4 4 0 0 1-8 0v-2H7a3 3 0 0 1 0-6h1V6a4 4 0 0 1 4-4z", allowedRoles: ["HIA_CAE", "Audit_Manager"] },
+  { href: "/admin/users", label: "Admin", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", allowedRoles: ["HIA_CAE", "Sys_Admin"] },
 ];
 
-const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[] }[] = [
+const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string; allowedRoles?: readonly AppRole[] }[] }[] = [
   {
     prefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"],
     tabs: [
-      { href: "/entities", label: "1. Entities" },
-      { href: "/methodology", label: "2. Methodology" },
-      { href: "/risk-assessment", label: "3. Risk Assessment" },
-      { href: "/risk-assessment/universe", label: "4. Universe Sheet" },
-      { href: "/planning", label: "5. Matrix & Plan" },
+      { href: "/entities", label: "1. Entities", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
+      { href: "/methodology", label: "2. Methodology", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
+      { href: "/risk-assessment", label: "3. Risk Assessment", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+      { href: "/risk-assessment/universe", label: "4. Universe Sheet", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+      { href: "/planning", label: "5. Matrix & Plan", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
     ],
   },
   {
     prefixes: ["/universes", "/crosswalk", "/ingestion"],
     tabs: [
-      { href: "/universes", label: "Library" },
+      { href: "/universes", label: "Library", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
       // { href: "/crosswalk", label: "Regulations" }, // Hidden per request
-      { href: "/ingestion", label: "Upload Circulars" },
+      { href: "/ingestion", label: "Upload Circulars", allowedRoles: ["HIA_CAE", "Audit_Manager"] },
     ],
   },
   {
     prefixes: ["/admin"],
     tabs: [
-      { href: "/admin/users", label: "Users & Domains" },
-      { href: "/admin/policies", label: "Bank Policies" },
-      { href: "/admin/custom-fields", label: "Custom Fields" },
-      { href: "/admin/logs", label: "Audit Trail" },
+      { href: "/admin/users", label: "Users & Domains", allowedRoles: ["HIA_CAE", "Sys_Admin"] },
+      { href: "/admin/policies", label: "Bank Policies", allowedRoles: ["HIA_CAE"] },
+      { href: "/admin/custom-fields", label: "Custom Fields", allowedRoles: ["HIA_CAE"] },
+      { href: "/admin/logs", label: "Audit Trail", allowedRoles: ["HIA_CAE"] },
     ],
   },
 ];
 
-const QUICK_CREATE_LINKS = [
-  { href: "/entities", label: "New Entity", desc: "Branch, IT system, or BC" },
-  { href: "/audits", label: "New Audit", desc: "Launch an engagement" },
-  { href: "/findings", label: "New Finding", desc: "View or export reports" },
-  { href: "/ingestion", label: "Upload Circular", desc: "PDF or DOCX regulation" },
+const QUICK_CREATE_LINKS: { href: string; label: string; desc: string; allowedRoles: readonly AppRole[] }[] = [
+  { href: "/entities", label: "New Entity", desc: "Branch, IT system, or BC", allowedRoles: ["HIA_CAE", "Audit_Manager"] },
+  { href: "/audits", label: "New Audit", desc: "Launch an engagement", allowedRoles: ["HIA_CAE", "Audit_Manager"] },
+  { href: "/findings", label: "New Finding", desc: "View or export reports", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
+  { href: "/ingestion", label: "Upload Circular", desc: "PDF or DOCX regulation", allowedRoles: ["HIA_CAE", "Audit_Manager"] },
 ];
 
 const PAGE_TITLES: Record<string, string> = {
@@ -153,9 +165,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           expiresAtUtc: me.expires_at_utc,
         });
         setAuthChecked(true);
-        apiFetch<{ alerts: { type: string; severity: string; title: string; detail: string; href: string }[] }>("/api/v1/enterprise/alerts")
-          .then((res) => { if (active) setAlerts(res.alerts || []); })
-          .catch(() => {});
+        // Role-specific default sidebar state (Auditors get wider fieldwork tables)
+        if (window.localStorage.getItem("pramaan_sidebar_collapsed") === null && defaultCollapsedSidebar(me.role)) {
+          setCollapsed(true);
+        }
+        // Redirect if user lands on a route outside their role workspace
+        if (!canAccessPath(me.role, pathname)) {
+          router.replace(getRoleHome(me.role));
+          return;
+        }
+        // Only audit-function roles query audit SLA alerts (respects Chinese Wall)
+        if (me.role !== "Sys_Admin") {
+          apiFetch<{ alerts: { type: string; severity: string; title: string; detail: string; href: string }[] }>("/api/v1/enterprise/alerts")
+            .then((res) => { if (active) setAlerts(res.alerts || []); })
+            .catch(() => {});
+        }
       })
       .catch(() => {
         if (!active) return;
@@ -243,6 +267,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const visibleNavItems = NAV_ITEMS.filter((item) => isRoleAllowed(role, item.allowedRoles)).map((item) =>
+    item.href === "/entities" && role === "ACB_Board_ReadOnly"
+      ? { ...item, href: "/risk-assessment/universe" }
+      : item
+  );
+  const visibleQuickCreate = QUICK_CREATE_LINKS.filter((item) => isRoleAllowed(role, item.allowedRoles));
+  const boardMode = isReadOnlyRole(role);
+  const roleKey = normalizeRole(role);
+  const roleModeLabel = roleKey ? ROLE_MODE_LABEL[roleKey] : null;
+
   const isNavActive = (item: NavItem) =>
     item.href === "/" ? pathname === "/" : item.matchPrefixes.some((p) => pathname.startsWith(p));
 
@@ -279,7 +313,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <nav className="flex-1 space-y-1.5 overflow-y-auto p-3.5">
-        {NAV_ITEMS.map((item) => {
+        {visibleNavItems.map((item) => {
           const active = isNavActive(item);
           return (
             <Link
@@ -367,34 +401,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
-            {/* Global + New Quick-Create Button */}
-            <div ref={createWrapRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setCreateOpen((v) => !v)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B]"
-              >
-                <span>+ New</span>
-                <kbd className="rounded border border-white/20 bg-white/10 px-1 py-0.5 font-mono text-[9px] text-slate-200">
-                  N
-                </kbd>
-              </button>
-              {createOpen && (
-                <div className="absolute right-0 top-9 z-40 w-56 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white py-1 shadow-lg">
-                  {QUICK_CREATE_LINKS.map((item) => (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      onClick={() => setCreateOpen(false)}
-                      className="block px-3.5 py-2 hover:bg-slate-50"
-                    >
-                      <div className="text-xs font-semibold text-[#0F172A]">{item.label}</div>
-                      <div className="text-[11px] text-slate-500">{item.desc}</div>
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </div>
+            {/* Global + New Quick-Create Button (hidden for Read-Only & Sys_Admin) */}
+            {visibleQuickCreate.length > 0 && (
+              <div ref={createWrapRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen((v) => !v)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B]"
+                >
+                  <span>+ New</span>
+                  <kbd className="rounded border border-white/20 bg-white/10 px-1 py-0.5 font-mono text-[9px] text-slate-200">
+                    N
+                  </kbd>
+                </button>
+                {createOpen && (
+                  <div className="absolute right-0 top-9 z-40 w-56 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white py-1 shadow-lg">
+                    {visibleQuickCreate.map((item) => (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setCreateOpen(false)}
+                        className="block px-3.5 py-2 hover:bg-slate-50"
+                      >
+                        <div className="text-xs font-semibold text-[#0F172A]">{item.label}</div>
+                        <div className="text-[11px] text-slate-500">{item.desc}</div>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div ref={searchWrapRef} className="relative">
               <form onSubmit={onSearch} className="relative flex items-center">
@@ -516,13 +552,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-5">
+        <main className={`min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden ${boardMode ? "p-7 text-[15px]" : "p-5"}`}>
+          {boardMode && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
+              <span><strong>Board Presentation Mode (Read-Only):</strong> {roleModeLabel} — mutations, uploads, and layout edits are disabled.</span>
+              <span className="font-mono text-[10px] font-semibold uppercase text-sky-700">GET ONLY</span>
+            </div>
+          )}
+          {roleKey === "Sys_Admin" && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+              <span><strong>RBI Chinese Wall Active:</strong> IT Administration Console only (`is_audit_function = FALSE`). Audit engagements and findings are hidden.</span>
+              <span className="font-mono text-[10px] font-semibold uppercase text-amber-700">SYS_ADMIN</span>
+            </div>
+          )}
           {(() => {
             const group = SECTION_TABS.find((g) => g.prefixes.some((p) => pathname.startsWith(p)));
             if (!group) return null;
+            const visibleTabs = group.tabs.filter((t) => isRoleAllowed(role, t.allowedRoles));
+            if (visibleTabs.length === 0) return null;
             return (
               <div className="mb-4 flex flex-wrap gap-1.5 border-b border-[#E5E9F0] pb-2.5">
-                {group.tabs.map((t) => {
+                {visibleTabs.map((t) => {
                   const active = pathname === t.href || (t.href === "/admin/users" && pathname === "/admin/access");
                   return (
                     <Link

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { KpiSkeletonGrid, PanelSkeleton } from "@/components/ui/Skeleton";
 import { apiFetch } from "@/lib/api";
+import { canLockOfficialDashboard, isReadOnlyRole } from "@/lib/rbac";
 import { useAuthStore } from "@/store/authStore";
 
 const TABS = ["D1", "D2", "D3", "D4", "D5"] as const;
@@ -32,7 +33,9 @@ const MATRIX_CONFIG: { key: string; title: string; bg: string; text: string }[] 
 ];
 
 export default function GovernancePortalPage() {
-  const { financialYear } = useAuthStore();
+  const { financialYear, role } = useAuthStore();
+  const isBoardReadOnly = isReadOnlyRole(role);
+  const canLockOfficial = canLockOfficialDashboard(role);
   const [tab, setTab] = useState<TabKey>("D1");
   const [quarter, setQuarter] = useState("Q3");
   const [metrics, setMetrics] = useState<Record<string, unknown> | null>(null);
@@ -139,16 +142,18 @@ export default function GovernancePortalPage() {
 
   return (
     <AppShell>
-      <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
-        <button
-          type="button"
-          onClick={() => setStudioOpen((v) => !v)}
-          className="h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-        >
-          {studioOpen ? "Close Layout Studio" : "Customize Layout (Drag & Drop)"}
-        </button>
-      </div>
-      {studioOpen && (
+      {!isBoardReadOnly && (
+        <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setStudioOpen((v) => !v)}
+            className="h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            {studioOpen ? "Close Layout Studio" : "Customize Layout (Drag & Drop)"}
+          </button>
+        </div>
+      )}
+      {!isBoardReadOnly && studioOpen && (
         <div className="mb-4 rounded-xl border border-[#DCE3EC] bg-white p-4 shadow-sm">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-bold text-[#0F2540]">Dashboard Studio ({tab}) — Drag cards to reorder</div>
@@ -160,13 +165,15 @@ export default function GovernancePortalPage() {
               >
                 Save My Layout
               </button>
-              <button
-                type="button"
-                onClick={() => saveStudioLayout(true)}
-                className="h-7 rounded bg-[#0F2540] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1E324B]"
-              >
-                Lock Official (HIA)
-              </button>
+              {canLockOfficial && (
+                <button
+                  type="button"
+                  onClick={() => saveStudioLayout(true)}
+                  className="h-7 rounded bg-[#0F2540] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1E324B]"
+                >
+                  Lock Official (HIA)
+                </button>
+              )}
             </div>
           </div>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">

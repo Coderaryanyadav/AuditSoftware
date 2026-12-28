@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { apiFetch } from "@/lib/api";
+import { getRoleHome } from "@/lib/rbac";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -37,11 +38,11 @@ export default function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      await apiFetch("/api/v1/auth/verify-otp", {
+      const res = await apiFetch<{ role?: string }>("/api/v1/auth/verify-otp", {
         method: "POST",
         body: JSON.stringify({ email, otp }),
       });
-      router.push("/");
+      router.push(getRoleHome(res.role));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid OTP.");
     } finally {
