@@ -203,7 +203,6 @@ def main() -> int:
             record("POST load-sfb-benchmark/upload-minutes/lock", False, "skipped: no methodology id")
 
         # ------------------------------------------------------ risk assessment
-        era_id: int | None = None
         if entity_id and methodology_id:
             r = client.post(
                 "/api/v1/eras",
@@ -215,7 +214,7 @@ def main() -> int:
                 },
             )
             if check(r, "POST /api/v1/eras", (201,)):
-                era_id = get_json(r).get("id")
+                get_json(r).get("id")
         else:
             record("POST /api/v1/eras", False, "skipped: missing entity/methodology id")
         r = client.get("/api/v1/eras")

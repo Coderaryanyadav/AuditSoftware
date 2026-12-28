@@ -1,7 +1,6 @@
 """Standalone production invariant & RBI math UAT tests (no external DB required)."""
 from __future__ import annotations
 
-import os
 import py_compile
 import sys
 import unittest
