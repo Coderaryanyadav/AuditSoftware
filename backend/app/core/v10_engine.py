@@ -189,7 +189,8 @@ def entity_id_for(discovery_fy: str, seq: int) -> str:
 
 
 def audit_id_for(active_fy: str, seq: int) -> str:
-    return f"AUD-{fy_code(fy_start_year(active_fy))}-{seq:09d}"
+    """Use 4-digit FY start year matching PostgreSQL CHAR(18) rule (e.g. FY 3334 -> AUD-2033-000000001)."""
+    return f"AUD-{fy_start_year(active_fy):04d}-{seq:09d}"
 
 
 def edate(d: date, months: int) -> date:
