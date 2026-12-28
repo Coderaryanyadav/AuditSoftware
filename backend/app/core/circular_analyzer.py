@@ -96,49 +96,158 @@ def _short(text: str, limit: int) -> str:
     return (cut or cleaned[:limit]).rstrip(" ,.;:") + "…"
 
 
+_OBLIGATION_RE = re.compile(
+    r"\b(shall|must|should|ensure|mandated|required|establish|implement|maintain|"
+    r"put in place|conduct|review|approve|monitor|deploy|classify|encrypt|retain|"
+    r"notify|perform|periodically|enforce|restrict|prohibit|verify|document|report)\b",
+    flags=re.IGNORECASE,
+)
+_TOC_LINE_RE = re.compile(r"\.{4,}\s*\d*\s*$")
+_DEFINITION_RE = re.compile(r"^(?:\(\d+\)\s*['‘\"]|\(Source:|Source:\s*)", flags=re.IGNORECASE)
+_PAGE_NUM_RE = re.compile(r"^\d{1,3}$")
+_CHAPTER_RE = re.compile(r"^(Chapter\s+[IVXLC]+)\s*[-–:]\s*(.+)$", flags=re.IGNORECASE)
+_SECTION_RE = re.compile(r"^([A-Z]{1,2})\.\s+([A-Za-z][A-Za-z0-9\s/&,()-]{3,90})$")
+_ADDR_NOISE_RE = re.compile(
+    r"(cuffe parade|colaba|mumbai\s*-\s*400|maker tower|tel:\s*022|csite@rbi\.org\.in|"
+    r"department of supervision|table of contents|in exercise of the powers conferred|"
+    r"shall be called the reserve bank|shall come into force with immediate effect|"
+    r"shall be applicable to small finance banks|the following definitions are sourced|"
+    r"all other expressions unless defined|re-enactment thereto or other regulations)",
+    flags=re.IGNORECASE,
+)
+
+
+def _clean_pdf_line(raw: str) -> str:
+    s = (raw or "").replace("\ufffd", "").replace("\u00a0", " ")
+    s = re.sub(r"\(cid:\d+\)", "", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+    # Drop lines dominated by broken non-ASCII / Devanagari letterhead glyphs
+    non_ascii = sum(1 for ch in s if ord(ch) > 127)
+    if non_ascii / max(1, len(s)) > 0.25:
+        return ""
+    return s
+
+
+def _strip_repeated_headers(lines: list[str]) -> list[str]:
+    counts: dict[str, int] = {}
+    for ln in lines:
+        key = re.sub(r"\d+", "", ln).strip().lower()
+        if 20 <= len(key) <= 140:
+            counts[key] = counts.get(key, 0) + 1
+    repeated = {k for k, v in counts.items() if v >= 3}
+    out: list[str] = []
+    for ln in lines:
+        key = re.sub(r"\d+", "", ln).strip().lower()
+        if key in repeated:
+            continue
+        if _PAGE_NUM_RE.match(ln):
+            continue
+        if _TOC_LINE_RE.search(ln):
+            continue
+        if _ADDR_NOISE_RE.search(ln):
+            continue
+        # Drop running RBI Directions title fragments repeated across wrapped headers
+        low = ln.lower()
+        if low.startswith("rbi (sfbs") or low.startswith("and assurance framework) directions,"):
+            continue
+        if low.startswith("rbi/dos/") or low.startswith("dos.co.csiteg"):
+            continue
+        out.append(ln)
+    return out
+
+
+def _extract_clause_topic(req_text: str, heading: str = "") -> str:
+    """Build a crisp readable topic from the obligation clause (stripping boilerplate lead-ins)."""
+    cleaned = re.sub(r"^(?:The\s+)?(?:bank|banks|Board\s+of\s+Directors|Board)\s+(?:shall|must|should|may)\s+", "", req_text, flags=re.IGNORECASE)
+    cleaned = cleaned.strip(" ,.;:-")
+    if heading and len(heading) <= 50:
+        return _short(f"{heading} — {cleaned}", 90)
+    return _short(cleaned or req_text, 90)
+
+
 def group_clauses(raw_lines: list[str], max_clauses: int = 60) -> list[tuple[str, str]]:
-    """Group wrapped multi-line PDF/DOCX lines into coherent numbered clauses."""
+    """Extract clean, actionable numbered clauses from PDF/DOCX lines (skipping letterhead, TOC, headers, definitions)."""
+    cleaned_lines = [c for ln in raw_lines if (c := _clean_pdf_line(ln))]
+    filtered_lines = _strip_repeated_headers(cleaned_lines)
+
     clause_start_re = re.compile(
         r"^(?:(?:Clause|Para|Paragraph|Section)\s+)?([0-9]+(?:\.[0-9A-Za-z]+){0,3})[\).:\s]+(.+)$",
         flags=re.IGNORECASE,
     )
-    grouped: list[tuple[str, str]] = []
+
+    all_candidates: list[tuple[str, str, str]] = []  # (clause_no, text, section_heading)
     cur_no: str | None = None
     cur_parts: list[str] = []
+    cur_heading = ""
+    in_definitions = False
 
     def _flush() -> None:
         nonlocal cur_no, cur_parts
         if cur_parts:
-            text = re.sub(r"\s+", " ", " ".join(cur_parts)).strip()
-            if len(text) >= 24:
-                cno = (cur_no or f"C-{len(grouped) + 1}")[:60]
-                grouped.append((cno, text[:2000]))
+            joined = " ".join(cur_parts)
+            # Repair hyphenated PDF line wraps like "Board- level" -> "Board-level"
+            joined = re.sub(r"([A-Za-z])-\s+([a-z])", r"\1-\2", joined)
+            text = re.sub(r"\s+", " ", joined).strip()
+            if len(text) >= 35 and not _DEFINITION_RE.match(text) and not _ADDR_NOISE_RE.search(text):
+                cno = (cur_no or f"C-{len(all_candidates) + 1}")[:60]
+                all_candidates.append((cno, text[:2000], cur_heading))
         cur_no = None
         cur_parts = []
 
-    for ln in raw_lines:
-        s = (ln or "").strip()
-        if not s:
-            if cur_parts and len(" ".join(cur_parts)) >= 80:
-                _flush()
+    for s in filtered_lines:
+        # Track chapter/section headings and skip Definitions block
+        ch_m = _CHAPTER_RE.match(s)
+        if ch_m:
+            _flush()
+            in_definitions = False
+            cur_heading = _short(ch_m.group(2), 55)
             continue
+        sec_m = _SECTION_RE.match(s)
+        if sec_m and len(s) <= 95 and not s.endswith("."):
+            _flush()
+            sec_title = sec_m.group(2).strip()
+            in_definitions = sec_title.lower().startswith("definition")
+            if not in_definitions:
+                cur_heading = _short(sec_title, 55)
+            continue
+        if in_definitions:
+            continue
+        if _DEFINITION_RE.match(s):
+            _flush()
+            continue
+
         m = clause_start_re.match(s)
         if m and len(m.group(1)) <= 12:
+            num_token = m.group(1)
+            # Skip TOC-style numbers or bare years like "2026"
+            if num_token.isdigit() and int(num_token) > 500:
+                continue
             _flush()
-            cur_no = m.group(1)
+            cur_no = num_token
             cur_parts = [m.group(2).strip()]
         else:
             if cur_parts:
                 cur_parts.append(s)
-                if len(" ".join(cur_parts)) >= 480 or s.endswith("."):
-                    if len(" ".join(cur_parts)) >= 110:
-                        _flush()
+                if len(" ".join(cur_parts)) >= 600 and s.endswith("."):
+                    _flush()
             else:
                 cur_parts = [s]
-        if len(grouped) >= max_clauses:
-            break
+                if len(s) >= 120 and s.endswith("."):
+                    _flush()
     _flush()
-    return grouped[:max_clauses]
+
+    # Prefer actionable obligation clauses (shall/must/should/ensure/implement/etc.)
+    # so regulatory frameworks produce real auditable controls instead of preamble text.
+    obligations = [
+        (cno, f"[{hdr}] {txt}" if (hdr and hdr.lower() not in txt.lower() and not _OBLIGATION_RE.search(hdr)) else txt)
+        for cno, txt, hdr in all_candidates
+        if _OBLIGATION_RE.search(txt)
+    ]
+    if len(obligations) >= 3:
+        return obligations[:max_clauses]
+    return [(cno, txt) for cno, txt, _ in all_candidates[:max_clauses]]
 
 
 def compute_similarity_score(req_text: str, existing_controls: list[tuple[str, str]]) -> tuple[int, str | None]:
@@ -164,35 +273,40 @@ def compute_similarity_score(req_text: str, existing_controls: list[tuple[str, s
 
 def _deterministic_crcic(framework_name: str, clause_number: str, req_text: str) -> dict[str, Any]:
     clean = re.sub(r"\s+", " ", req_text).strip()
-    cat = _guess_category(clean)
-    domain = _guess_domain(clean)
+    heading = ""
+    hm = re.match(r"^\[([^\]]{2,60})\]\s*(.+)$", clean)
+    if hm:
+        heading = hm.group(1).strip()
+        clean = hm.group(2).strip()
+    cat = _guess_category(f"{heading} {clean}")
+    domain = _guess_domain(f"{heading} {clean}")
     ctype = _guess_control_type(clean)
     auto = _guess_automation(clean)
-    topic = _short(clean, 85)
+    topic = _extract_clause_topic(clean, heading)
     clause_label = f"{framework_name} · Clause {clause_number}"
 
     return {
         "source": "DETERMINISTIC_EXTRACTION",
         "domain_code": domain,
         "verbatim_quote": clean[:600],
-        "clause_title": _short(f"[{domain}] {clause_number}: {topic}", 120),
-        "cause_title": _short(f"[{domain}] Non-compliance with {clause_number}: {topic}", 220),
+        "clause_title": _short(f"[{domain}] Para {clause_number}: {topic}", 120),
+        "cause_title": _short(f"[{domain}] Gap in {topic}", 220),
         "cause_category": cat,
-        "risk_event": _short(f"[{domain}] Failure to implement {clause_label}: {topic}", 450),
+        "risk_event": _short(f"[{domain}] Non-compliance with {clause_label} — {topic}", 450),
         "potential_consequence": _short(
-            f"Regulatory non-compliance, operational/control breakdown, or audit exposure under {framework_name}",
+            f"Regulatory non-compliance, control breakdown, or supervisory observation under {framework_name}",
             450,
         ),
-        "control_title": _short(f"[{domain}] Control for {clause_number}: {topic}", 220),
-        "control_description": _short(f"Enforce and verify requirement stated in {clause_label}: {clean}", 1800),
+        "control_title": _short(f"[{domain}] {topic}", 220),
+        "control_description": _short(f"Enforce and verify requirement in {clause_label}: {clean}", 1800),
         "control_type": ctype,
         "automation_level": auto,
-        "indent_title": _short(f"[{domain}] Evidence for {clause_number}: {topic}", 220),
+        "indent_title": _short(f"[{domain}] Evidence: {topic}", 220),
         "indent_description": _short(
-            f"Provide policy/procedure extract, system configuration or execution evidence demonstrating compliance with {clause_label}.",
+            f"Provide policy/procedure extract, system configuration, or execution logs demonstrating compliance with {clause_label}.",
             1800,
         ),
-        "checklist_title": _short(f"[{domain}] Verify {clause_number}: {topic}", 220),
+        "checklist_title": _short(f"[{domain}] Test: {topic}", 220),
         "test_procedure": _short(
             f"Inspect submitted evidence against verbatim requirement in {clause_label} and verify operating effectiveness on sampled records.",
             1800,

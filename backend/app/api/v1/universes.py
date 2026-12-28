@@ -427,7 +427,7 @@ async def upload_circular(
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(raw))
-            for page in reader.pages[:40]:
+            for page in reader.pages[:100]:
                 txt = (page.extract_text() or "").strip()
                 if txt:
                     extracted_lines.extend(line.strip() for line in txt.splitlines())
