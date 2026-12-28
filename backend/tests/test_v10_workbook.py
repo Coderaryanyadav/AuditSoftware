@@ -11,9 +11,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from decimal import Decimal  # noqa: E402
+
 from app.core.v10_engine import (  # noqa: E402
     compute_v10_workbook,
     default_methodology_config,
+    fy_start_year,
+    quarter_start_date,
+    v10_rating,
 )
 
 # Pure test fixture mirroring RBI_RBIA_Audit_Universe_Scoring_Engine-v10-FINAL.xlsx rows 6-41
@@ -113,10 +118,10 @@ class TestV10WorkbookParity(unittest.TestCase):
         dlp = next(r for r in wb["universe"] if r["seq"] == 2)
         self.assertEqual(dlp["inherent_trend"], "Increasing")
         self.assertTrue(dlp["escalated"])
-        self.assertEqual(dlp["escalation_label"], "ESCALATED: Treat as Cell C Urgency (100% Testing)")
+        self.assertEqual(dlp["escalation_label"], "ESCALATED: Treat as Cell B Urgency (100% Testing)")
         self.assertEqual(dlp["sampling_rule"], "100% Testing | 1.50x Base Man-Days")
         aap_dlp = next(r for r in wb["annual_plan"]["rows"] if r["entity_id"] == dlp["entity_id"])
-        self.assertIn("[CELL C URGENCY]", aap_dlp["guidance"])
+        self.assertIn("[CELL B URGENCY]", aap_dlp["guidance"])
 
     def test_custom_weights_cutoffs_and_matrix_recompute_universe(self):
         cfg = default_methodology_config()
@@ -174,6 +179,26 @@ class TestV10WorkbookParity(unittest.TestCase):
         aap_row = wb["annual_plan"]["rows"][0]
         self.assertEqual(aap_row["scheduled_quarter"], "Q1")
         self.assertTrue(aap_row["review_period"].startswith("CARRIED FORWARD"))
+        # Next scheduled period starts the day AFTER 31-Mar-2027 (zero overlap / zero gap)
+        self.assertEqual(ledger_row["cells"]["FY 2829"], "01-Apr-2027 to 30-Jun-2028")
+        # Projected plan ID uses PLN-YYYY-######### so it never collides with real AUD rows
+        self.assertEqual(aap_row["audit_id"], "PLN-2027-000000003")
+
+    def test_audit_hardening_validations(self):
+        with self.assertRaises(ValueError):
+            fy_start_year("FY 2699")
+        with self.assertRaises(ValueError):
+            quarter_start_date(2026, "Q9")
+        with self.assertRaises(ValueError):
+            v10_rating(Decimal("9.99"))
+        with self.assertRaises(ValueError):
+            v10_rating(Decimal("2.00"), cutoff_low_max=Decimal("2.50"), cutoff_medium_max=Decimal("2.00"))
+        bad_cfg = default_methodology_config()
+        bad_cfg["table_1a"][0]["weight_num"] = "99"
+        with self.assertRaises(ValueError):
+            compute_v10_workbook([], active_fy="FY 2627", config=bad_cfg)
+        with self.assertRaises(ValueError):
+            compute_v10_workbook([], active_fy="FY 9900")
 
 
 if __name__ == "__main__":

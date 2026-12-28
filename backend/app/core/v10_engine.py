@@ -1,20 +1,25 @@
-"""Exact pure-Decimal engine replicating RBI_RBIA_Audit_Universe_Scoring_Engine-v10-FINAL.xlsx.
+"""Pure-Decimal RBI RBIA v10-FINAL Workbook Engine.
 
-Implements all 4 workbook sheets verbatim:
-1. Audit_Universe_RBIA (Columns A-AB, 36 baseline entities = 26 FY 2627 + 10 FY 2728)
+Implements all 4 workbook sheets dynamically from live PostgreSQL rows:
+1. Audit_Universe_RBIA (parameters, scores, trends, matrix cell, escalation, sampling)
 2. Methodology_Thresholds (Tables 1A, 1B, 2, and Table 3 Annual Audit Plan Generator)
-3. Annual_Audit_Plan (Dynamic AAP for active FY, excluding Completed & carrying forward Deferred)
+3. Annual_Audit_Plan (dynamic AAP for active FY, excluding Completed & carrying forward Deferred)
 4. Audit_Period_Ledger (12-year rolling execution tracker FY 2627 to FY 3738)
 """
 from __future__ import annotations
 
 import calendar
 import copy
-from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from app.core.rbia_engine import RISK_EXPOSURE_MATRIX, q2
+from app.core.rbia_engine import (
+    RISK_EXPOSURE_MATRIX,
+    compute_weighted_axis_score,
+    q2,
+    rating_from_numeric_score,
+)
 
 TWO_DP = Decimal("0.01")
 HUNDRED = Decimal("100.00")
@@ -39,21 +44,6 @@ MATRIX_GRID_ROWS: list[dict[str, Any]] = [
     {"row_label": "Medium Inherent Risk (M)", "keys": ["Cell D", "Cell E", "Cell F"]},
     {"row_label": "Low Inherent Risk (L)", "keys": ["Cell G", "Cell H", "Cell I"]},
 ]
-
-INHERENT_WEIGHTS: dict[int, Decimal] = {
-    8: Decimal("35.00"),
-    2: Decimal("25.00"),
-    6: Decimal("15.00"),
-    3: Decimal("15.00"),
-    9: Decimal("10.00"),
-}
-
-CONTROL_WEIGHTS: dict[int, Decimal] = {
-    1: Decimal("35.00"),
-    4: Decimal("30.00"),
-    5: Decimal("20.00"),
-    7: Decimal("15.00"),
-}
 
 TABLE_1A: list[dict[str, Any]] = [
     {
@@ -133,51 +123,18 @@ TABLE_1B: list[dict[str, Any]] = [
     },
 ]
 
-SCORE_RANGES: list[dict[str, str]] = [
-    {"range": "1.00 - 1.66", "rating": "Low (L)", "code": "L"},
-    {"range": "1.67 - 2.33", "rating": "Medium (M)", "code": "M"},
-    {"range": "2.34 - 3.00", "rating": "High (H)", "code": "H"},
-]
-
-MATRIX_ROWS: list[dict[str, Any]] = [
-    {
-        "inherent": "High Inherent Risk (H)",
-        "cells": [
-            {"cell": "Cell A", "label": "High Risk (H)", "code": "H", "cycle": "12 Months"},
-            {"cell": "Cell B", "label": "Very High Risk (VH)", "code": "VH", "cycle": "12 Months"},
-            {"cell": "Cell C", "label": "Extremely High Risk (EH)", "code": "EH", "cycle": "12 Months"},
-        ],
-    },
-    {
-        "inherent": "Medium Inherent Risk (M)",
-        "cells": [
-            {"cell": "Cell D", "label": "Medium Risk (M)", "code": "M", "cycle": "24 Months"},
-            {"cell": "Cell E", "label": "High Risk (H)", "code": "H", "cycle": "12 Months"},
-            {"cell": "Cell F", "label": "Very High Risk (VH)", "code": "VH", "cycle": "12 Months"},
-        ],
-    },
-    {
-        "inherent": "Low Inherent Risk (L)",
-        "cells": [
-            {"cell": "Cell G", "label": "Low Risk (L)", "code": "L", "cycle": "36 Months"},
-            {"cell": "Cell H", "label": "Medium Risk (M)", "code": "M", "cycle": "24 Months"},
-            {"cell": "Cell I", "label": "High Risk (H)", "code": "H", "cycle": "12 Months"},
-        ],
-    },
-]
-
-# Note: Zero hardcoded demo/test entities live in production app code.
-# Real auditable entities are fetched live from PostgreSQL (`audit_entities` + `entity_risk_assessments`).
-
 
 def fy_start_year(fy_label: str) -> int:
-    """Parse 'FY 2728' -> 2027."""
+    """Parse 'FY 2728' -> 2027, verifying consecutive YY and ZZ years."""
     s = (fy_label or "").strip().upper()
     if s.startswith("FY"):
         digits = s[2:].strip()
         if len(digits) == 4 and digits.isdigit():
-            return 2000 + int(digits[:2])
-    raise ValueError(f"Invalid FY label '{fy_label}'. Expected format 'FY YYZZ' (e.g. 'FY 2728').")
+            yy = int(digits[:2])
+            zz = int(digits[2:])
+            if zz == (yy + 1) % 100:
+                return 2000 + yy
+    raise ValueError(f"Invalid FY label '{fy_label}'. Expected consecutive 'FY YYZZ' (e.g. 'FY 2627').")
 
 
 def fy_code(start_year: int) -> str:
@@ -188,9 +145,9 @@ def entity_id_for(discovery_fy: str, seq: int) -> str:
     return f"ENT-{fy_code(fy_start_year(discovery_fy))}-{seq:09d}"
 
 
-def audit_id_for(active_fy: str, seq: int) -> str:
-    """Use 4-digit FY start year matching PostgreSQL CHAR(18) rule (e.g. FY 3334 -> AUD-2033-000000001)."""
-    return f"AUD-{fy_start_year(active_fy):04d}-{seq:09d}"
+def projected_plan_id_for(active_fy: str, seq: int) -> str:
+    """Return a non-colliding projected plan ID (`PLN-YYYY-#########`) until a real `AUD` row exists in PostgreSQL."""
+    return f"PLN-{fy_start_year(active_fy):04d}-{seq:09d}"
 
 
 def edate(d: date, months: int) -> date:
@@ -207,16 +164,25 @@ def fmt_date(d: date) -> str:
     return d.strftime("%d-%b-%Y")
 
 
+def _parse_dd_mmm_yyyy(s: str) -> date | None:
+    try:
+        return datetime.strptime(s.strip(), "%d-%b-%Y").date()
+    except ValueError:
+        return None
+
+
 def quarter_start_date(fy_year: int, qtr: str) -> date:
     """Exact v10 quarter anchor dates: Q1=01-Apr-Y, Q2=01-Jul-Y, Q3=01-Oct-Y, Q4=01-Jan-(Y+1)."""
-    q = (qtr or "Q1").strip().upper()
+    q = (qtr or "").strip().upper()
     if q == "Q1":
         return date(fy_year, 4, 1)
     if q == "Q2":
         return date(fy_year, 7, 1)
     if q == "Q3":
         return date(fy_year, 10, 1)
-    return date(fy_year + 1, 1, 1)
+    if q == "Q4":
+        return date(fy_year + 1, 1, 1)
+    raise ValueError(f"Invalid quarter '{qtr}'. Must be one of {QUARTER_OPTIONS}.")
 
 
 def default_methodology_config() -> dict[str, Any]:
@@ -266,15 +232,10 @@ def _build_score_ranges(low_max: Decimal, med_max: Decimal) -> list[dict[str, st
 
 
 def _build_matrix_rows(matrix_cells: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    row_defs = [
-        ("High Inherent Risk (H)", ["Cell A", "Cell B", "Cell C"]),
-        ("Medium Inherent Risk (M)", ["Cell D", "Cell E", "Cell F"]),
-        ("Low Inherent Risk (L)", ["Cell G", "Cell H", "Cell I"]),
-    ]
     out: list[dict[str, Any]] = []
-    for inh_label, cell_keys in row_defs:
+    for row_def in MATRIX_GRID_ROWS:
         cells = []
-        for ck in cell_keys:
+        for ck in row_def["keys"]:
             mc = matrix_cells[ck]
             cells.append({
                 "cell": ck,
@@ -283,7 +244,7 @@ def _build_matrix_rows(matrix_cells: dict[str, dict[str, Any]]) -> list[dict[str
                 "cycle_months": int(mc["cycle_months"]),
                 "cycle": f"{int(mc['cycle_months'])} Months",
             })
-        out.append({"inherent": inh_label, "cells": cells})
+        out.append({"inherent": row_def["row_label"], "cells": cells})
     return out
 
 
@@ -292,14 +253,11 @@ def v10_rating(
     cutoff_low_max: Decimal | None = None,
     cutoff_medium_max: Decimal | None = None,
 ) -> str:
-    s = q2(score)
     lo = q2(cutoff_low_max) if cutoff_low_max is not None else Decimal("1.66")
     med = q2(cutoff_medium_max) if cutoff_medium_max is not None else Decimal("2.33")
-    if s > med:
-        return "H"
-    if s > lo:
-        return "M"
-    return "L"
+    if lo >= med:
+        raise ValueError(f"Invalid cutoffs: low_max ({lo}) must be strictly less than medium_max ({med}).")
+    return rating_from_numeric_score(score, cutoff_low_max=lo, cutoff_medium_max=med)
 
 
 def _safe_prior_str(prior_raw: str | None) -> str:
@@ -307,17 +265,17 @@ def _safe_prior_str(prior_raw: str | None) -> str:
         return ""
     try:
         return f"{q2(Decimal(str(prior_raw).strip())):.2f}"
-    except Exception:
+    except (InvalidOperation, ValueError, TypeError):
         return ""
 
 
 def v10_trend(curr: Decimal, prior_raw: str | None) -> str:
-    """Exact v10 Col N / Col V formula with safe parsing for blank/invalid prior values."""
+    """Compute trend label safely against prior score (blank/invalid -> 'New / Baseline')."""
     if prior_raw is None or str(prior_raw).strip() == "":
         return "New / Baseline"
     try:
         prev = q2(Decimal(str(prior_raw).strip()))
-    except Exception:
+    except (InvalidOperation, ValueError, TypeError):
         return "New / Baseline"
     c = q2(curr)
     if c > prev:
@@ -328,26 +286,29 @@ def v10_trend(curr: Decimal, prior_raw: str | None) -> str:
 
 
 def v10_weighted_score(scores: dict[int, int], weights: dict[int, Decimal]) -> Decimal:
-    total = Decimal("0.00")
-    for pnum, wt in weights.items():
-        val = int(scores[pnum])
-        if val not in (1, 2, 3):
-            raise ValueError(f"Parameter P{pnum} score must be 1, 2, or 3; got {val}.")
-        total += Decimal(val) * (wt / HUNDRED)
-    return total.quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    """Reuse `rbia_engine.compute_weighted_axis_score` after validating weights sum to 100.00."""
+    entries = [(int(scores[pnum]), wt) for pnum, wt in weights.items()]
+    return compute_weighted_axis_score(entries)
 
 
-def v10_escalation_text(composite: str, inh_trend: str, ctl_trend: str) -> tuple[bool, str]:
-    """Exact v10 Col X formula."""
+def v10_escalation_text(
+    composite: str,
+    inh_trend: str,
+    ctl_trend: str,
+    matrix_letter: str = "C",
+) -> tuple[bool, str]:
+    """Return escalation flag and label dynamically using the actual matrix cell letter."""
     if composite == "EH":
-        return False, "Cell C - Immediate Audit & Top Mgmt Monitoring"
-    if composite == "VH" and (inh_trend == "Increasing" or ctl_trend == "Increasing"):
-        return True, "ESCALATED: Treat as Cell C Urgency (100% Testing)"
+        return False, f"Cell {matrix_letter} - Immediate Audit & Top Mgmt Monitoring"
+    if composite == "VH" and (
+        inh_trend.upper() == "INCREASING" or ctl_trend.upper() == "INCREASING"
+    ):
+        return True, f"ESCALATED: Treat as Cell {matrix_letter} Urgency (100% Testing)"
     return False, "Standard Matrix Treatment"
 
 
 def v10_sampling_text(composite: str, escalated: bool) -> str:
-    """Exact v10 Col AA formula."""
+    """Return sampling & man-day rule text for the composite rating."""
     if composite == "EH" or (composite == "VH" and escalated):
         return "100% Testing | 1.50x Base Man-Days"
     if composite == "VH":
@@ -372,8 +333,10 @@ def compute_base_ledger_period(
     cycle_months: int,
     qtr: str,
     target_year: int,
+    *,
+    is_baseline: bool | None = None,
 ) -> str:
-    """Exact v10 Audit_Period_Ledger cell formula without status override."""
+    """Compute base ledger review period without status override."""
     offset = target_year - discovery_year
     if offset < 0:
         return "—"
@@ -388,9 +351,8 @@ def compute_base_ledger_period(
     disc_start = date(discovery_year, 4, 1)
     q_start = quarter_start_date(target_year, qtr)
     p_end = q_start - timedelta(days=1)
-    # FY 2627 baseline entities track full historical lookback cycles without stubbing;
-    # newly discovered entities (FY 2728+) start strictly from 01-Apr-{discovery_year}.
-    if discovery_year == 2026:
+    baseline = is_baseline if is_baseline is not None else (discovery_year == FY_START_YEARS[0])
+    if baseline:
         p_start = edate(q_start, -cycle_months)
         return f"{fmt_date(p_start)} to {fmt_date(p_end)}"
 
@@ -406,31 +368,43 @@ def compute_ledger_row(
     discovery_year: int,
     cycle_months: int,
     qtr: str,
-    active_fy: str,
-    execution_status: str,
+    active_fy: str | None = None,
+    execution_status: str | None = None,
+    *,
     status_by_fy: dict[str, str] | None = None,
+    is_baseline: bool | None = None,
 ) -> dict[str, str]:
-    """Compute all 12 FY cells (FY 2627..FY 3738) preserving Completed & Deferred across ALL FYs."""
-    active_status = (execution_status or "Planned").strip()
+    """Compute all 12 FY cells (FY 2627..FY 3738) preserving Completed & Deferred gap-free across ALL FYs."""
     by_fy: dict[str, str] = {k: str(v).strip() for k, v in (status_by_fy or {}).items()}
-    if active_fy not in by_fy and active_status in LEDGER_STATUS_OPTIONS:
-        by_fy[active_fy] = active_status
+    if status_by_fy is None and active_fy and execution_status:
+        st = execution_status.strip()
+        if st in LEDGER_STATUS_OPTIONS:
+            by_fy[active_fy] = st
 
     cells: dict[str, str] = {}
     prev_cell = "—"
     prev_fy_status = "Planned"
+    last_carried_end: date | None = None
 
     for fy_label, y in zip(FY_OPTIONS, FY_START_YEARS, strict=True):
-        base = compute_base_ledger_period(discovery_year, cycle_months, qtr, y)
+        base = compute_base_ledger_period(discovery_year, cycle_months, qtr, y, is_baseline=is_baseline)
         this_status = by_fy.get(fy_label, "Planned")
 
         if prev_fy_status == "Deferred" and prev_cell != "—" and not prev_cell.startswith("Completed"):
             prev_clean = prev_cell.replace("CARRIED FORWARD: ", "")
-            prev_start = prev_clean.split(" to ", 1)[0]
-            carried = f"CARRIED FORWARD: {prev_start} to 31-Mar-{y}"
+            prev_start_str = prev_clean.split(" to ", 1)[0]
+            carry_end = date(y, 3, 31)
+            carried = f"CARRIED FORWARD: {prev_start_str} to {fmt_date(carry_end)}"
             cell_val = f"Completed ({carried})" if this_status == "Completed" else carried
-        elif base != "—" and this_status == "Completed":
-            cell_val = f"Completed ({base})"
+            last_carried_end = carry_end
+        elif base != "—":
+            # Prevent overlap/gap on the very next scheduled period after a carried-forward Q1 audit
+            if last_carried_end is not None and " to " in base:
+                base_end = _parse_dd_mmm_yyyy(base.split(" to ", 1)[1])
+                if base_end is not None and base_end > last_carried_end:
+                    base = f"{fmt_date(last_carried_end + timedelta(days=1))} to {fmt_date(base_end)}"
+                last_carried_end = None
+            cell_val = f"Completed ({base})" if this_status == "Completed" else base
         else:
             cell_val = base
 
@@ -446,9 +420,9 @@ def compute_v10_workbook(
     active_fy: str = DEFAULT_ACTIVE_FY,
     config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute all 4 v10 workbook sheets from the entity rows and dynamic methodology config."""
+    """Compute all 4 v10 workbook sheets from live entity rows and dynamic methodology config."""
     if active_fy not in FY_OPTIONS:
-        active_fy = DEFAULT_ACTIVE_FY
+        raise ValueError(f"Invalid active_fy '{active_fy}'. Must be one of {FY_OPTIONS[0]}..{FY_OPTIONS[-1]}.")
     active_year = fy_start_year(active_fy)
 
     cfg = config if config is not None else default_methodology_config()
@@ -460,14 +434,19 @@ def compute_v10_workbook(
 
     inh_weights = {int(r["param_number"]): q2(Decimal(str(r["weight_num"]))) for r in t1a}
     ctl_weights = {int(r["param_number"]): q2(Decimal(str(r["weight_num"]))) for r in t1b}
-    pair_to_cell: dict[tuple[str, str], tuple[str, str, int]] = {
-        (str(mc["inherent"]), str(mc["control"])): (
-            ck.replace("Cell ", ""),
-            str(mc["code"]),
-            int(mc["cycle_months"]),
-        )
-        for ck, mc in matrix_cells.items()
-    }
+    inh_sum = q2(sum(inh_weights.values(), Decimal("0.00")))
+    ctl_sum = q2(sum(ctl_weights.values(), Decimal("0.00")))
+    if inh_sum != HUNDRED:
+        raise ValueError(f"Table 1A (Inherent) weights must sum to 100.00%; got {inh_sum}%.")
+    if ctl_sum != HUNDRED:
+        raise ValueError(f"Table 1B (Control) weights must sum to 100.00%; got {ctl_sum}%.")
+
+    pair_to_cell: dict[tuple[str, str], tuple[str, str, int]] = {}
+    for ck, mc in matrix_cells.items():
+        pair = (str(mc["inherent"]), str(mc["control"]))
+        if pair in pair_to_cell:
+            raise ValueError(f"Duplicate matrix mapping for (inherent={pair[0]}, control={pair[1]}) in {ck}.")
+        pair_to_cell[pair] = (ck.replace("Cell ", ""), str(mc["code"]), int(mc["cycle_months"]))
 
     universe_out: list[dict[str, Any]] = []
     ledger_out: list[dict[str, Any]] = []
@@ -479,13 +458,13 @@ def compute_v10_workbook(
 
     for raw in rows:
         seq = int(raw["seq"])
-        disc_fy = str(raw.get("discovery_fy") or "FY 2627").strip().upper()
+        disc_fy = str(raw.get("discovery_fy") or FY_OPTIONS[0]).strip().upper()
         disc_year = fy_start_year(disc_fy)
         ent_id = str(raw.get("entity_id") or entity_id_for(disc_fy, seq)).strip().upper()
         entity_name = str(raw["entity_name"]).strip()
         target_qtr = str(raw.get("target_qtr") or "Q1").strip().upper()
         if target_qtr not in QUARTER_OPTIONS:
-            target_qtr = "Q1"
+            raise ValueError(f"Invalid target_qtr '{target_qtr}' for {ent_id}. Must be one of {QUARTER_OPTIONS}.")
         exec_status = str(raw.get("execution_status") or "Planned").strip()
         if exec_status not in LEDGER_STATUS_OPTIONS:
             exec_status = "Planned"
@@ -507,11 +486,17 @@ def compute_v10_workbook(
             (inh_rating, ctl_rating),
             RISK_EXPOSURE_MATRIX[(inh_rating, ctl_rating)],
         )
-        escalated, esc_label = v10_escalation_text(composite, inh_trend, ctl_trend)
+        escalated, esc_label = v10_escalation_text(
+            composite,
+            inh_trend,
+            ctl_trend,
+            matrix_letter=cell_letter,
+        )
         sampling_rule = v10_sampling_text(composite, escalated)
-        next_qtr = target_qtr if target_qtr in QUARTER_OPTIONS else "Q1"
+        next_qtr = target_qtr
 
         status_by_fy = raw.get("status_by_fy") if isinstance(raw.get("status_by_fy"), dict) else None
+        is_baseline = raw.get("is_baseline") if isinstance(raw.get("is_baseline"), bool) else None
         ledger_cells = compute_ledger_row(
             disc_year,
             cycle_months,
@@ -519,6 +504,7 @@ def compute_v10_workbook(
             active_fy,
             exec_status,
             status_by_fy=status_by_fy,
+            is_baseline=is_baseline,
         )
         active_cell = ledger_cells[active_fy]
         is_due = active_cell != "—" and not active_cell.startswith("Completed")
@@ -528,10 +514,14 @@ def compute_v10_workbook(
             aap_seq_counter += 1
             aap_seq = aap_seq_counter
             sched_qtr = "Q1" if active_cell.startswith("CARRIED FORWARD") else next_qtr
-            guidance = f"{sampling_rule} [CELL C URGENCY]" if (composite == "EH" or escalated) else sampling_rule
+            guidance = (
+                f"{sampling_rule} [CELL {cell_letter} URGENCY]"
+                if (composite == "EH" or escalated)
+                else sampling_rule
+            )
             annual_plan_out.append({
                 "aap_seq": aap_seq,
-                "audit_id": str(raw.get("audit_id") or audit_id_for(active_fy, seq)).strip().upper(),
+                "audit_id": str(raw.get("audit_id") or projected_plan_id_for(active_fy, seq)).strip().upper(),
                 "entity_id": ent_id,
                 "entity_name": entity_name,
                 "scheduled_quarter": sched_qtr,

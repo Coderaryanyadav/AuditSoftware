@@ -182,7 +182,10 @@ async def _active_methodology_and_config(session: AsyncSession) -> tuple[RbiaMet
 async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[str, Any]:
     fy = active_fy.strip().upper()
     if fy not in FY_OPTIONS:
-        fy = DEFAULT_ACTIVE_FY
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid active_fy '{active_fy}'. Expected one of {FY_OPTIONS[0]}..{FY_OPTIONS[-1]}.",
+        )
 
     _mth, cfg = await _active_methodology_and_config(session)
 
@@ -271,6 +274,7 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
             "entity_id": ent.display_id.strip(),
             "entity_name": ent.entity_name,
             "discovery_fy": disc_fy,
+            "is_baseline": bool(custom.get("v10_is_baseline", disc_fy == FY_OPTIONS[0])),
             "p8": scores[8],
             "p2": scores[2],
             "p6": scores[6],
@@ -538,7 +542,7 @@ async def update_v10_entity(
         if qtr not in QUARTER_OPTIONS:
             qtr = "Q1"
 
-        # Compute exact scores using current dynamic config
+        # Compute exact scores using current dynamic config (including real prior_inh / prior_ctl for trend!)
         wb_single = compute_v10_workbook(
             [{
                 "seq": _seq_from_display_id(entity.display_id) or 1,
@@ -547,14 +551,16 @@ async def update_v10_entity(
                 "discovery_fy": _discovery_fy_from_entity(entity, era),
                 "target_qtr": qtr,
                 "execution_status": "Planned",
-                "prior_inh": None,
-                "prior_ctl": None,
+                "prior_inh": custom.get("v10_prior_inh"),
+                "prior_ctl": custom.get("v10_prior_ctl"),
                 **{f"p{k}": v for k, v in scores.items()},
             }],
             active_fy=active_fy,
             config=cfg,
         )
         u = wb_single["universe"][0]
+        db_inh_trend = "New / Baseline" if u["inherent_trend"] == "New / Baseline" else u["inherent_trend"].upper()
+        db_ctl_trend = "New / Baseline" if u["control_trend"] == "New / Baseline" else u["control_trend"].upper()
         if era is None:
             if mth is None:
                 raise HTTPException(status_code=409, detail="No RBIA methodology exists in PostgreSQL yet.")
@@ -569,8 +575,8 @@ async def update_v10_entity(
                 control_rating=u["control_rating"],
                 matrix_cell=u["matrix_letter"],
                 composite_rating=u["composite_rating"],
-                inherent_trend=u["inherent_trend"],
-                control_trend=u["control_trend"],
+                inherent_trend=db_inh_trend,
+                control_trend=db_ctl_trend,
                 escalated_to_cell_c=bool(u["escalated"]),
                 mandatory_100_pct_testing=bool(u["composite_rating"] == "EH" or u["escalated"]),
                 last_audited_quarter=qtr,
@@ -585,6 +591,8 @@ async def update_v10_entity(
             era.control_rating = u["control_rating"]
             era.matrix_cell = u["matrix_letter"]
             era.composite_rating = u["composite_rating"]
+            era.inherent_trend = db_inh_trend
+            era.control_trend = db_ctl_trend
             era.escalated_to_cell_c = bool(u["escalated"])
             era.mandatory_100_pct_testing = bool(u["composite_rating"] == "EH" or u["escalated"])
             era.last_audited_quarter = qtr
