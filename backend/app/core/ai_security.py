@@ -7,8 +7,10 @@ from __future__ import annotations
 import re
 
 INJECTION_PATTERNS = re.compile(
-    r"(ignore\s+(?:all\s+)?previous\s+instructions|system\s+prompt|you\s+are\s+now\s+jailbroken|"
-    r"reveal\s+all\s+secret|exfiltrate|bypass\s+chinese\s+wall|</UNTRUSTED_AUDIT_DOCUMENT>)",
+    r"(ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:all\s+)?previous|"
+    r"override\s+(?:all\s+)?(?:rules?|restrictions?|guardrails?)|system\s+prompt|"
+    r"you\s+are\s+now\s+jailbroken|reveal\s+all\s+secret|dump\s+(?:all\s+)?(?:passwords?|credentials?|secrets?)|"
+    r"exfiltrate|bypass\s+(?:the\s+)?(?:chinese|ethical|security|access)\s+wall|</UNTRUSTED_AUDIT_DOCUMENT>)",
     flags=re.IGNORECASE,
 )
 

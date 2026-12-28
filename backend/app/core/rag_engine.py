@@ -36,6 +36,7 @@ _STOPWORDS = frozenset({
     "details", "detail", "please", "brief", "going", "want", "know", "need", "like",
     "something", "everything", "anything", "status", "check", "find", "get", "help",
     "summarize", "summary", "info", "information", "currently", "right", "now", "audit",
+    "search", "lookup", "list", "view", "display", "pull", "fetch",
 })
 
 
@@ -409,6 +410,7 @@ async def hybrid_rag_search(
     q_count = max(1, len(set(q_tokens)))
 
     # If an AUDIT chunk matched directly, pull its linked OBSERVATION chunks so the AI can explain what's inside!
+    linked_obs_ids: set[int] = set()
     matched_audit_refs = [str(r["source_ref"]) for r in ranked if r["source_type"] == "AUDIT"][:2]
     if matched_audit_refs:
         aud_ids = (
@@ -429,21 +431,27 @@ async def hybrid_rag_search(
             ).mappings().all()
             existing_rids = {int(x["id"]) for x in ranked}
             for oc in obs_chunks:
-                if int(oc["id"]) not in existing_rids:
+                oid = int(oc["id"])
+                if oid not in existing_rids:
                     ranked.append(oc)
-                    existing_rids.add(int(oc["id"]))
+                    existing_rids.add(oid)
+                    linked_obs_ids.add(oid)
 
     out: list[dict[str, Any]] = []
-    for idx, r in enumerate(ranked, start=1):
+    for r in ranked:
         rid = int(r["id"])
         cos_val = cos_scores.get(rid, 0.0)
         term_cov = len(matched_map.get(rid, [])) / q_count
         if rid in exact_id_set:
             rel_pct = 100
+        elif rid in linked_obs_ids:
+            rel_pct = 75
         else:
             rel_pct = min(98, max(20, round(((0.55 * term_cov) + (0.45 * min(1.0, cos_val * 2.2))) * 100)))
+            if rel_pct < 35:
+                continue
         out.append({
-            "citation_num": idx,
+            "citation_num": len(out) + 1,
             "source_type": r["source_type"],
             "source_ref": r["source_ref"],
             "origin": _origin_description(r["source_type"], r["source_ref"]),

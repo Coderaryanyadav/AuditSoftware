@@ -792,8 +792,16 @@ async def _answer_exact_id(session: AsyncSession, did: str) -> dict[str, Any] | 
     return None
 
 
-_GREETING_RE = re.compile(r"^(hi+|hello+|hey+|hlo|namaste|good\s+(?:morning|afternoon|evening)|yo)\b[!.?,\s]*$", re.IGNORECASE)
-_THANKS_RE = re.compile(r"^(thanks|thank\s+you|thx|ty|great|awesome|cool|ok+|okay|got\s+it|nice|bye|goodbye)\b[!.?,\s]*$", re.IGNORECASE)
+_GREETING_RE = re.compile(
+    r"^(hi+|hello+|hey+|hlo|namaste|good\s+(?:morning|afternoon|evening)|yo)"
+    r"(?:\s+(?:there|again|pramaan|assistant|team|everyone|all|bot|friend))?[!.?,\s]*$",
+    re.IGNORECASE,
+)
+_THANKS_RE = re.compile(
+    r"^(?:ok+|okay)?\s*(thanks|thank\s+you|thx|ty|great|awesome|cool|ok+|okay|got\s+it|nice|bye|goodbye|see\s+you)"
+    r"(?:\s+(?:so\s+much|a\s+lot|thanks|team|pramaan|assistant|for\s+the\s+help))?[!.?,\s]*$",
+    re.IGNORECASE,
+)
 
 
 def _answer_greeting(query: str) -> dict[str, Any]:
@@ -843,13 +851,29 @@ async def try_answer_live_question(session: AsyncSession, query: str) -> dict[st
             return exact
         return None
 
-    if _has_any(q, "guide me", "how do i", "how to use", "what can you do", "help me", "workflow", "steps to", "getting started"):
+    if _has_any(q, "guide me", "how do i", "how to use", "how to start", "how to launch", "what can you do", "help me", "workflow", "steps to", "getting started"):
         return _answer_guide()
 
     if _has_any(q, "overview", "full summary", "bank summary", "status summary", "everything", "dashboard summary"):
         return await _answer_overview(session)
 
-    if _has_any(q, "audit plan", "plans are executed", "plan executed", "plans executed", "annual plan", "execution status", "how many plans", "how many audits"):
+    if _has_any(
+        q,
+        "audit plan",
+        "plans are executed",
+        "plan executed",
+        "plans executed",
+        "annual plan",
+        "execution status",
+        "how many plans",
+        "how many audits",
+        "total audits",
+        "planned audits",
+        "launched audits",
+        "finalized audits",
+        "audits exist",
+        "audits count",
+    ):
         return await _answer_audit_plans(session)
 
     if _has_any(q, "action plan", "overdue action", "pending action", "remediation"):
