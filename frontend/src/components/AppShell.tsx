@@ -44,7 +44,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8" },
   { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" },
   { href: "/ai-assistant", label: "AI Assistant", matchPrefixes: ["/ai-assistant"], icon: "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" },
-  { href: "/intelligence", label: "Intelligence", matchPrefixes: ["/intelligence"], icon: "M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 0 6h-1v2a4 4 0 0 1-8 0v-2H7a3 3 0 0 1 0-6h1V6a4 4 0 0 1 4-4z" },
+  // { href: "/intelligence", label: "Intelligence", matchPrefixes: ["/intelligence"], icon: "M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 0 6h-1v2a4 4 0 0 1-8 0v-2H7a3 3 0 0 1 0-6h1V6a4 4 0 0 1 4-4z" }, // Hidden per request
   { href: "/admin/users", label: "Admin", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" },
 ];
 
