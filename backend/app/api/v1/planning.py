@@ -823,3 +823,199 @@ async def create_era(
     )
     await session.commit()
     return {"id": era.id, "display_id": did, "matrix_cell": res.matrix_cell, "composite_rating": res.composite_rating}
+
+
+@router.post("/entities/bulk-import", status_code=201)
+async def bulk_import_entities(
+    request: Request,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 7: Bulk CSV import of auditable entities."""
+    import csv
+    from io import StringIO
+
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may bulk-import entities.")
+    raw = await file.read(2 * 1024 * 1024 + 1)
+    if len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV exceeds 2 MB limit.")
+    try:
+        text_body = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="CSV must be UTF-8 encoded.") from exc
+    reader = csv.DictReader(StringIO(text_body))
+    valid_types = {"HO_DEPT", "BRANCH", "REGIONAL_OFFICE", "IT_SYSTEM", "PRODUCT", "OUTSOURCED_BC_VENDOR"}
+    created: list[str] = []
+    skipped = 0
+    for row in reader:
+        name = (row.get("entity_name") or "").strip()
+        etype = (row.get("entity_type") or "").strip().upper()
+        activity = (row.get("business_activity") or "General Banking").strip()
+        head = (row.get("department_head_email") or "").strip().lower()
+        if not name or etype not in valid_types or "@" not in head:
+            skipped += 1
+            continue
+        did = await generate_display_id(session, "ENT", year=utc_now().year)
+        session.add(
+            AuditEntity(
+                display_id=did,
+                entity_name=name[:200],
+                entity_type=etype,
+                business_activity=activity[:200],
+                department_head_email=head[:320],
+            )
+        )
+        created.append(did)
+    if created:
+        await write_audit_log(
+            session,
+            actor_email=principal.email,
+            actor_role=principal.role,
+            module_name="ENT",
+            action_type="CREATE",
+            record_id="BULK_IMPORT",
+            new_value_json={"created_count": len(created), "skipped_count": skipped},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+    await session.commit()
+    return {"created_count": len(created), "skipped_count": skipped, "display_ids": created[:50]}
+
+
+class EntityRetireIn(BaseModel):
+    reason: str
+
+
+@router.post("/entities/{entity_id}/retire")
+async def retire_entity(
+    entity_id: int,
+    payload: EntityRetireIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 7: Soft-retire an auditable entity."""
+    from sqlalchemy import text
+
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may retire entities.")
+    if not payload.reason.strip():
+        raise HTTPException(status_code=422, detail="A retirement reason is required.")
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == entity_id).with_for_update())).scalar_one_or_none()
+    if not ent:
+        raise HTTPException(status_code=404, detail="Entity not found.")
+    await session.execute(
+        text("UPDATE audit_entities SET is_retired = TRUE, retired_at_utc = :now, retired_reason = :r WHERE id = :id"),
+        {"now": utc_now(), "r": payload.reason.strip(), "id": entity_id},
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ENT",
+        action_type="STATUS_CHANGE",
+        record_id=ent.display_id,
+        new_value_json={"is_retired": True, "reason": payload.reason.strip()},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "display_id": ent.display_id, "is_retired": True}
+
+
+class ParameterScoreIn(BaseModel):
+    parameter_number: int
+    raw_metric_value: str
+    evidence_ref: str | None = None
+
+
+@router.post("/eras/{era_id}/parameter-scores", status_code=201)
+async def add_era_parameter_score(
+    era_id: int,
+    payload: ParameterScoreIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 13: Record raw MIS evidence value for an RBI Para 22 parameter."""
+    from sqlalchemy import text
+
+    era = (await session.execute(select(EntityRiskAssessment).where(EntityRiskAssessment.id == era_id))).scalar_one_or_none()
+    if not era:
+        raise HTTPException(status_code=404, detail="ERA not found.")
+    if not (1 <= payload.parameter_number <= 20):
+        raise HTTPException(status_code=422, detail="parameter_number must be between 1 and 20.")
+    await session.execute(
+        text(
+            "INSERT INTO entity_parameter_scores (era_id, parameter_number, raw_metric_value, evidence_ref, verified_by_email) "
+            "VALUES (:eid, :pn, :val, :ref, :by) "
+            "ON CONFLICT (era_id, parameter_number) DO UPDATE SET raw_metric_value = EXCLUDED.raw_metric_value, "
+            "evidence_ref = EXCLUDED.evidence_ref, verified_by_email = EXCLUDED.verified_by_email"
+        ),
+        {
+            "eid": era_id,
+            "pn": payload.parameter_number,
+            "val": payload.raw_metric_value.strip()[:200],
+            "ref": (payload.evidence_ref or "").strip()[:500] or None,
+            "by": principal.email,
+        },
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ERA",
+        action_type="UPDATE",
+        record_id=era.display_id,
+        new_value_json={"parameter_number": payload.parameter_number, "raw_metric_value": payload.raw_metric_value.strip()},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "era_display_id": era.display_id, "parameter_number": payload.parameter_number}
+
+
+class PlanDeferIn(BaseModel):
+    new_quarter: str
+    justification: str
+
+
+@router.post("/plans/{plan_id}/defer")
+async def defer_annual_plan(
+    plan_id: int,
+    payload: PlanDeferIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 16: Defer a planned audit to another quarter with justification."""
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may defer annual plan items.")
+    q = payload.new_quarter.strip().upper()
+    if q not in {"Q1", "Q2", "Q3", "Q4"}:
+        raise HTTPException(status_code=422, detail="new_quarter must be Q1, Q2, Q3, or Q4.")
+    if not payload.justification.strip():
+        raise HTTPException(status_code=422, detail="Deferral justification is mandatory.")
+    plan = (await session.execute(select(AnnualAuditPlan).where(AnnualAuditPlan.id == plan_id).with_for_update())).scalar_one_or_none()
+    if not plan:
+        raise HTTPException(status_code=404, detail="Annual audit plan not found.")
+    if plan.status in ("IN_PROGRESS", "COMPLETED"):
+        raise HTTPException(status_code=409, detail=f"Cannot defer plan in status {plan.status}.")
+    old_q = plan.planned_quarter
+    plan.planned_quarter = q
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="PLN",
+        action_type="UPDATE",
+        record_id=plan.display_id,
+        old_value_json={"planned_quarter": old_q},
+        new_value_json={"planned_quarter": q, "justification": payload.justification.strip()},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "display_id": plan.display_id, "planned_quarter": q}

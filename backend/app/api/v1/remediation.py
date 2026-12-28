@@ -433,8 +433,14 @@ async def add_rca(obs_id: int, payload: RcaCreateIn, principal: Principal = Depe
         raise HTTPException(status_code=404, detail="Observation not found.")
     if obs.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Cannot add RCA to a VERIFIED_CLOSED observation.")
+    cat = payload.category.strip().upper()
+    if cat not in {"SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE"}:
+        raise HTTPException(
+            status_code=422,
+            detail="category must be one of SYSTEM_IT, PROCESS, PEOPLE, BC_VENDOR, or GOVERNANCE.",
+        )
     did = await generate_display_id(session, "RCA", year=utc_now().year)
-    rca = ObservationRca(display_id=did, observation_id=obs_id, category=payload.category.upper(), why_summary=payload.why_summary.strip())
+    rca = ObservationRca(display_id=did, observation_id=obs_id, category=cat, why_summary=payload.why_summary.strip())
     session.add(rca)
     await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="RCA", action_type="CREATE", record_id=did, new_value_json={"observation_display_id": obs.display_id, "category": rca.category})
     await session.commit()
@@ -443,7 +449,7 @@ async def add_rca(obs_id: int, payload: RcaCreateIn, principal: Principal = Depe
 
 @router.post("/rcas/{rca_id}/promote-cau")
 async def promote_rca_to_cau(rca_id: int, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
-    rca = (await session.execute(select(ObservationRca).where(ObservationRca.id == rca_id))).scalar_one_or_none()
+    rca = (await session.execute(select(ObservationRca).where(ObservationRca.id == rca_id).with_for_update())).scalar_one_or_none()
     if not rca:
         raise HTTPException(status_code=404, detail="RCA not found.")
     if rca.promoted_cause_display_id:
@@ -606,5 +612,84 @@ async def download_audit_report(audit_id: int, fmt: str, request: Request, princ
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
+    import hashlib
+
+    from sqlalchemy import text
+
+    await session.execute(
+        text(
+            "INSERT INTO report_exports (audit_id, export_scope, export_format, filename, sha256, exported_by_email) "
+            "VALUES (:aid, 'AUDIT_REPORT', :fmt, :fname, :sha, :email)"
+        ),
+        {
+            "aid": aud.id,
+            "fmt": f.upper(),
+            "fname": fname,
+            "sha": hashlib.sha256(content).hexdigest(),
+            "email": principal.email,
+        },
+    )
     await session.commit()
     return Response(content=content, media_type=media_type, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+_CLOSURE_REJECTION_REASONS = frozenset({
+    "INCOMPLETE_FIX",
+    "CONTROL_STILL_BYPASSABLE",
+    "INSUFFICIENT_PROOF",
+    "UNVERIFIED_POPULATION",
+    "WRONG_ENVIRONMENT_EVIDENCE",
+})
+
+
+class ActionRejectIn(BaseModel):
+    reason: str
+    comments: str | None = None
+
+
+@router.post("/actions/{act_id}/reject-closure")
+async def reject_action_closure(
+    act_id: int,
+    payload: ActionRejectIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 33.2: Return an action plan with a standardized Cosmetic Closure Gap reason."""
+    from sqlalchemy import text
+
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may reject closure.")
+    reason = payload.reason.strip().upper()
+    if reason not in _CLOSURE_REJECTION_REASONS:
+        raise HTTPException(status_code=422, detail=f"reason must be one of {sorted(_CLOSURE_REJECTION_REASONS)}.")
+    act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id).with_for_update())).scalar_one_or_none()
+    if not act:
+        raise HTTPException(status_code=404, detail="Action plan not found.")
+    if act.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Action plan is already VERIFIED_CLOSED.")
+    act.status = "OPEN"
+    if payload.comments:
+        act.management_comments = payload.comments.strip()
+    new_cnt = (
+        await session.execute(
+            text(
+                "UPDATE action_plans SET closure_rejection_count = COALESCE(closure_rejection_count, 0) + 1, "
+                "last_closure_rejection_reason = :r WHERE id = :id RETURNING closure_rejection_count"
+            ),
+            {"r": reason, "id": act_id},
+        )
+    ).scalar_one()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ACT",
+        action_type="STATUS_CHANGE",
+        record_id=act.display_id,
+        new_value_json={"status": "OPEN", "rejection_reason": reason, "closure_rejection_count": int(new_cnt)},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "closure_rejection_count": int(new_cnt), "reason": reason}

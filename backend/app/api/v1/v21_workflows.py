@@ -169,6 +169,8 @@ async def respond_kickoff_nomination(
         raise HTTPException(status_code=404, detail="Kickoff nomination not found.")
     if row.status != "PENDING_NOMINATION":
         raise HTTPException(status_code=409, detail=f"Cannot respond when kickoff status is {row.status}.")
+    if principal.role not in ("Audit_Manager", "HIA_CAE") and principal.email.lower() != row.dept_head_email.lower():
+        raise HTTPException(status_code=403, detail="Only Audit_Manager, HIA_CAE, or the nominated Dept Head may respond.")
     row.primary_spoc_email = str(payload.primary_spoc_email).lower()
     row.co_spoc_email = str(payload.co_spoc_email).lower() if payload.co_spoc_email else None
     row.risk_owner_email = str(payload.risk_owner_email).lower() if payload.risk_owner_email else None
@@ -203,6 +205,8 @@ async def flag_wrong_tag(
         raise HTTPException(status_code=404, detail="Kickoff nomination not found.")
     if row.status not in ("PENDING_NOMINATION", "NOMINATED"):
         raise HTTPException(status_code=409, detail=f"Cannot flag wrong-tag when kickoff status is {row.status}.")
+    if principal.role not in ("Audit_Manager", "HIA_CAE") and principal.email.lower() != row.dept_head_email.lower():
+        raise HTTPException(status_code=403, detail="Only Audit_Manager, HIA_CAE, or the nominated Dept Head may flag wrong-tag.")
     row.status = "WRONG_TAG_PENDING_REVERT"
     row.wrong_tag_flagged_at_utc = utc_now()
     row.wrong_tag_reason = payload.reason.strip()
@@ -231,11 +235,22 @@ async def create_blocker_shift(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    target_rec = payload.target_record_id.strip().upper()
+    if payload.target_module == "OBS":
+        exists_q = select(Observation.id).where(Observation.display_id == target_rec)
+    elif payload.target_module == "ACT":
+        exists_q = select(ActionPlan.id).where(ActionPlan.display_id == target_rec)
+    else:
+        from app.models.modules import AuditIndent
+
+        exists_q = select(AuditIndent.id).where(AuditIndent.display_id == target_rec)
+    if not (await session.execute(exists_q)).scalar_one_or_none():
+        raise HTTPException(status_code=404, detail=f"Target {payload.target_module} record '{target_rec}' not found.")
     blk_id = await generate_display_id(session, "BLK")
     row = BlockerShift(
         display_id=blk_id,
         target_module=payload.target_module,
-        target_record_id=payload.target_record_id.strip().upper(),
+        target_record_id=target_rec,
         raised_by_email=principal.email,
         blocking_dept_head_email=str(payload.blocking_dept_head_email).lower(),
         reason=payload.reason.strip(),
@@ -530,16 +545,22 @@ async def run_zero_stall_sweep(
             act_id = await generate_display_id(session, "ACT")
             sla_days = 30 if obs.severity == "H" else 60 if obs.severity == "M" else 90
             target_date = today + timedelta(days=sla_days)
-            session.add(
-                ActionPlan(
-                    display_id=act_id,
-                    observation_id=obs.id,
-                    action_description="Fallback ACT-001 auto-spawned on Day-5 deemed acceptance.",
-                    action_owner_email=obs.observation_owner_email or "dept.head@bank.in",
-                    department="Department Head (Fallback)",
-                    target_date=target_date,
-                    status="OPEN",
-                )
+            act_obj = ActionPlan(
+                display_id=act_id,
+                observation_id=obs.id,
+                action_description="Fallback ACT-001 auto-spawned on Day-5 deemed acceptance.",
+                action_owner_email=obs.observation_owner_email or "dept.head@bank.in",
+                department="Department Head (Fallback)",
+                target_date=target_date,
+                status="OPEN",
+            )
+            session.add(act_obj)
+            await session.flush()
+            from sqlalchemy import text
+
+            await session.execute(
+                text("UPDATE action_plans SET is_deemed_fallback_act = TRUE WHERE id = :id"),
+                {"id": act_obj.id},
             )
             obs.due_date = target_date
             fallback_acts += 1
@@ -563,3 +584,75 @@ async def run_zero_stall_sweep(
         "deemed_obs_accepted": deemed_obs,
         "fallback_acts_spawned": fallback_acts,
     }
+
+
+@router.post("/kra/{kra_db_id}/lock-hr")
+async def lock_kra_for_hr(
+    kra_db_id: int,
+    hold_malus: bool = False,
+    request: Request = None,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 34.2: HIA_CAE locks a quarterly KRA scorecard for HR appraisal/bonus export."""
+    from sqlalchemy import text
+
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may lock KRA scorecards for HR.")
+    row = (await session.execute(select(KraScorecard).where(KraScorecard.id == kra_db_id).with_for_update())).scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="KRA scorecard not found.")
+    await session.execute(
+        text(
+            "UPDATE kra_scorecards SET is_locked_for_hr = TRUE, hold_malus_flag = :hm, "
+            "locked_by_email = :by, locked_at_utc = :now WHERE id = :id"
+        ),
+        {"hm": hold_malus, "by": principal.email, "now": utc_now(), "id": kra_db_id},
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="KRA",
+        action_type="LOCK",
+        record_id=row.display_id,
+        new_value_json={"is_locked_for_hr": True, "hold_malus_flag": hold_malus},
+        ip_address=request.client.host if (request and request.client) else None,
+        user_agent=request.headers.get("user-agent") if request else None,
+    )
+    await session.commit()
+    return {"ok": True, "display_id": row.display_id, "is_locked_for_hr": True, "hold_malus_flag": hold_malus}
+
+
+@router.get("/kra/export.csv")
+async def export_kra_csv(
+    financial_year: str | None = None,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Export HR consequence scorecards as CSV."""
+    import csv
+    from io import StringIO
+
+    from fastapi.responses import StreamingResponse
+    from sqlalchemy import text
+
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may export KRA scorecards.")
+    q = "SELECT display_id, financial_year, quarter, owner_email, role_bucket, final_kra_score, consequence_band, appraisal_cap, bonus_deduction_pct, hold_malus_flag, is_locked_for_hr FROM kra_scorecards"
+    params: dict[str, str] = {}
+    if financial_year:
+        q += " WHERE financial_year = :fy"
+        params["fy"] = financial_year.strip()
+    q += " ORDER BY id DESC"
+    rows = (await session.execute(text(q), params)).mappings().all()
+    buf = StringIO()
+    w = csv.writer(buf)
+    w.writerow(["display_id", "financial_year", "quarter", "owner_email", "role_bucket", "final_kra_score", "consequence_band", "appraisal_cap", "bonus_deduction_pct", "hold_malus_flag", "is_locked_for_hr"])
+    for r in rows:
+        w.writerow([r[k] for k in ("display_id", "financial_year", "quarter", "owner_email", "role_bucket", "final_kra_score", "consequence_band", "appraisal_cap", "bonus_deduction_pct", "hold_malus_flag", "is_locked_for_hr")])
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="kra_scorecards.csv"'},
+    )

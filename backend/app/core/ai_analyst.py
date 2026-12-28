@@ -187,7 +187,7 @@ async def _answer_observations(session: AsyncSession, q: str) -> dict[str, Any]:
     if want_high:
         filtered = [o for o in filtered if (o.severity or "").upper() == "H"]
     if want_open:
-        filtered = [o for o in filtered if (o.status or "").upper() != "CLOSED"]
+        filtered = [o for o in filtered if (o.status or "").upper() != "VERIFIED_CLOSED"]
 
     sev_counts = {"H": 0, "M": 0, "L": 0}
     status_counts: dict[str, int] = {}
@@ -198,7 +198,7 @@ async def _answer_observations(session: AsyncSession, q: str) -> dict[str, Any]:
             sev_counts[s] += 1
         st = (o.status or "OPEN").upper()
         status_counts[st] = status_counts.get(st, 0) + 1
-        if st != "CLOSED" and o.due_date and o.due_date < today:
+        if st != "VERIFIED_CLOSED" and o.due_date and o.due_date < today:
             overdue += 1
 
     lines = [
@@ -251,9 +251,9 @@ async def _answer_observations(session: AsyncSession, q: str) -> dict[str, Any]:
 async def _answer_actions(session: AsyncSession, q: str) -> dict[str, Any]:
     acts = (await session.execute(select(ActionPlan).order_by(ActionPlan.target_date.asc()))).scalars().all()
     today = ist_today()
-    overdue = [a for a in acts if (a.status or "").upper() != "CLOSED" and a.target_date and a.target_date < today]
-    open_acts = [a for a in acts if (a.status or "").upper() != "CLOSED"]
-    closed_acts = [a for a in acts if (a.status or "").upper() == "CLOSED"]
+    overdue = [a for a in acts if (a.status or "").upper() != "VERIFIED_CLOSED" and a.target_date and a.target_date < today]
+    open_acts = [a for a in acts if (a.status or "").upper() != "VERIFIED_CLOSED"]
+    closed_acts = [a for a in acts if (a.status or "").upper() == "VERIFIED_CLOSED"]
 
     show = overdue if "overdue" in q else (open_acts if ("open" in q or "pending" in q) else acts)
 
@@ -430,10 +430,10 @@ async def _answer_overview(session: AsyncSession) -> dict[str, Any]:
     audits = (await session.execute(select(Audit))).scalars().all()
     done_audits = sum(1 for a in audits if (a.status or "").upper() in ("FINALIZED", "COMPLETED", "CLOSED"))
     obs = (await session.execute(select(Observation))).scalars().all()
-    open_obs = sum(1 for o in obs if (o.status or "").upper() != "CLOSED")
+    open_obs = sum(1 for o in obs if (o.status or "").upper() != "VERIFIED_CLOSED")
     high_obs = sum(1 for o in obs if (o.severity or "").upper() == "H")
     acts = (await session.execute(select(ActionPlan))).scalars().all()
-    open_acts = sum(1 for a in acts if (a.status or "").upper() != "CLOSED")
+    open_acts = sum(1 for a in acts if (a.status or "").upper() != "VERIFIED_CLOSED")
     users = (await session.execute(select(func.count(User.id)))).scalar_one()
     domains = (await session.execute(select(func.count(DomainWhitelist.id)))).scalar_one()
     ctr_cnt = (await session.execute(select(func.count(MasterControl.id)))).scalar_one()

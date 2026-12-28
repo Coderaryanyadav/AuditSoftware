@@ -110,18 +110,6 @@ async def export_audit_logs_csv(
         select(AuditLog), actor_email, action_type, audit_id_context, record_id, from_date, to_date
     )
     rows = (await session.execute(stmt.order_by(AuditLog.timestamp_utc.desc()).limit(5000))).scalars().all()
-    await write_audit_log(
-        session,
-        actor_email=principal.email,
-        actor_role=principal.role,
-        module_name="LOG",
-        action_type="EXPORT",
-        record_id="AUDIT_LOGS_CSV",
-        new_value_json={"row_count": len(rows)},
-        ip_address=request.client.host if request.client else None,
-        user_agent=request.headers.get("user-agent"),
-    )
-    await session.commit()
     buf = StringIO()
     writer = csv.writer(buf)
     writer.writerow([
@@ -143,12 +131,71 @@ async def export_audit_logs_csv(
             _csv_safe(r.old_value_json),
             _csv_safe(r.new_value_json),
         ])
-    buf.seek(0)
+    csv_payload = buf.getvalue()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="LOG",
+        action_type="EXPORT",
+        record_id="AUDIT_LOGS_CSV",
+        new_value_json={"row_count": len(rows)},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
     return StreamingResponse(
-        iter([buf.getvalue()]),
+        iter([csv_payload]),
         media_type="text/csv",
         headers={
             "Content-Disposition": 'attachment; filename="audit_logs.csv"',
             "X-Export-Truncated": "true" if len(rows) >= 5000 else "false",
         },
     )
+
+
+@router.get("/verify-chain")
+async def verify_audit_log_chain(
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Cryptographically verify SHA-256 hash chaining across chained audit_logs rows."""
+    from sqlalchemy import text
+
+    from app.core.audit_logger import compute_log_row_hash
+
+    rows = (
+        await session.execute(
+            text(
+                "SELECT display_id, timestamp_utc, actor_email, record_id, action_type, "
+                "new_value_json, prev_row_hash, row_hash_sha256 "
+                "FROM audit_logs WHERE row_hash_sha256 IS NOT NULL "
+                "ORDER BY timestamp_utc ASC, id ASC LIMIT 10000"
+            )
+        )
+    ).mappings().all()
+
+    checked = 0
+    broken: list[str] = []
+    for r in rows:
+        checked += 1
+        expected = compute_log_row_hash(
+            prev_hash=r["prev_row_hash"] or ("0" * 64),
+            display_id=r["display_id"],
+            timestamp_iso=r["timestamp_utc"].isoformat(),
+            actor_email=r["actor_email"],
+            record_id=r["record_id"],
+            action_type=r["action_type"],
+            new_value_json=r["new_value_json"],
+        )
+        if expected != r["row_hash_sha256"]:
+            broken.append(r["display_id"])
+            if len(broken) >= 10:
+                break
+
+    return {
+        "ok": len(broken) == 0,
+        "checked_rows": checked,
+        "broken_display_ids": broken,
+        "status": "INTACT" if not broken else "TAMPER_DETECTED",
+    }

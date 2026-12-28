@@ -24,12 +24,14 @@ class VaultIntegrityError(RuntimeError):
 
 
 def _vault_key() -> bytes:
+    from app.core.config import get_settings
+
     hex_key = os.getenv("VAULT_KEY_HEX", "").strip()
     if hex_key:
         raw = bytes.fromhex(hex_key)
         if len(raw) == 32:
             return raw
-    secret = os.getenv("SECRET_KEY", "").strip()
+    secret = (os.getenv("SECRET_KEY", "") or get_settings().secret_key or "").strip()
     if not secret:
         raise VaultIntegrityError("VAULT_KEY_HEX or SECRET_KEY must be set to use the encrypted vault.")
     return hashlib.sha256(f"pramaan-vault-v1:{secret}".encode()).digest()
@@ -82,9 +84,10 @@ def seal_artifact(raw_bytes: bytes, *, scope_type: str, record_id: str) -> dict[
     safe_id = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in record_id)[:64]
     rel_path = f"{scope_type.lower()}/{safe_id}.vault"
     final_path = _safe_path(rel_path, root)
-    tmp_path = final_path.with_suffix(".tmp")
+    import tempfile
 
-    fd = os.open(tmp_path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    fd, tmp_name = tempfile.mkstemp(dir=str(final_path.parent), suffix=".tmp")
+    tmp_path = Path(tmp_name)
     try:
         os.write(fd, VAULT_MAGIC + header + b"\n" + ciphertext)
         os.fsync(fd)

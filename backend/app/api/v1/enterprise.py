@@ -48,7 +48,7 @@ async def live_sla_alerts(
     alerts: list[dict[str, str]] = []
 
     acts = (await session.execute(select(ActionPlan))).scalars().all()
-    overdue_acts = [a for a in acts if (a.status or "").upper() != "CLOSED" and a.target_date and a.target_date < today]
+    overdue_acts = [a for a in acts if (a.status or "").upper() != "VERIFIED_CLOSED" and a.target_date and a.target_date < today]
     if overdue_acts:
         alerts.append({
             "type": "OVERDUE_ACTION",
@@ -58,10 +58,14 @@ async def live_sla_alerts(
             "href": "/findings",
         })
 
+    from app.core.policy import policy_row
+
+    pol = await policy_row(session)
+    watch_months = int(pol.get("ceiling_watch_months") or 30)
     ents = (await session.execute(select(AuditEntity))).scalars().all()
     ceiling_ents = [
         e for e in ents
-        if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days * 12) // 365 >= 30
+        if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days * 12) // 365 >= watch_months
     ]
     if ceiling_ents:
         alerts.append({
@@ -150,23 +154,23 @@ async def crosswalk_deltas(
     by_id = {c.id: c for c in clauses}
     deltas = []
     for c in clauses:
-        sup_id = getattr(c, "superseded_by_clause_id", None) or getattr(c, "superseded_by_id", None)
-        if sup_id and sup_id in by_id:
-            new_c = by_id[sup_id]
+        prev_id = getattr(c, "supersedes_clause_id", None)
+        if prev_id and prev_id in by_id:
+            old_c = by_id[prev_id]
             deltas.append({
                 "old_clause": {
+                    "display_id": old_c.display_id,
+                    "framework": old_c.framework_name,
+                    "clause_number": old_c.clause_number,
+                    "title": old_c.clause_title,
+                    "requirement_text": old_c.requirement_text[:300],
+                },
+                "new_clause": {
                     "display_id": c.display_id,
                     "framework": c.framework_name,
                     "clause_number": c.clause_number,
                     "title": c.clause_title,
                     "requirement_text": c.requirement_text[:300],
-                },
-                "new_clause": {
-                    "display_id": new_c.display_id,
-                    "framework": new_c.framework_name,
-                    "clause_number": new_c.clause_number,
-                    "title": new_c.clause_title,
-                    "requirement_text": new_c.requirement_text[:300],
                 },
                 "status": "SUPERSEDED",
             })
@@ -181,12 +185,15 @@ async def vault_seal_and_verify(
     session: AsyncSession = Depends(get_db),
 ):
     """Seal an artifact with AES-256-GCM+AAD and immediately verify decrypt + SHA-256."""
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE may run vault seal-verify self-tests.")
     raw = payload.sample_text.encode("utf-8")
+    safe_scope = "SELFTEST"
     try:
-        sealed = seal_artifact(raw, scope_type=payload.scope_type, record_id=payload.record_id)
+        sealed = seal_artifact(raw, scope_type=safe_scope, record_id=payload.record_id)
         restored = open_artifact(
             sealed["rel_path"],
-            expected_scope=payload.scope_type,
+            expected_scope=safe_scope,
             expected_record_id=payload.record_id,
             expected_sha256=sealed["sha256"],
         )

@@ -32,11 +32,12 @@ _ACTIVE_MODEL_OVERRIDE: str | None = None
 
 async def list_available_chat_models() -> dict[str, Any]:
     """List installed/loaded local chat models (and embedding models separately)."""
-    headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if settings.llm_api_key else {}
+    configured = (settings.llm_base_url or "").rstrip("/")
     for base_url in _candidate_local_bases():
         if not is_safe_llm_url(base_url):
             continue
         endpoint = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+        headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if (settings.llm_api_key and base_url == configured) else {}
         try:
             async with httpx.AsyncClient(timeout=1.5) as client:
                 r = await client.get(endpoint, headers=headers)
@@ -105,7 +106,7 @@ def _find_lms_cli() -> str | None:
 
 async def check_llm_status() -> dict[str, object]:
     """Probe configured LLM_BASE_URL or local LM Studio/Ollama ports for a live chat LLM."""
-    headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if settings.llm_api_key else {}
+    configured = (settings.llm_base_url or "").rstrip("/")
     embed_only_seen: list[str] = []
     reachable_endpoint: str | None = None
 
@@ -113,6 +114,7 @@ async def check_llm_status() -> dict[str, object]:
         if not is_safe_llm_url(base_url):
             continue
         endpoint = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+        headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if (settings.llm_api_key and base_url == configured) else {}
         try:
             async with httpx.AsyncClient(timeout=1.5) as client:
                 r = await client.get(endpoint, headers=headers)
@@ -280,7 +282,7 @@ async def generate_rag_answer(
             for i, s in enumerate(sources)
         )
         headers = {"Content-Type": "application/json"}
-        if settings.llm_api_key:
+        if settings.llm_api_key and base_url == (settings.llm_base_url or "").rstrip("/"):
             headers["Authorization"] = f"Bearer {settings.llm_api_key}"
 
         sys_prompt = (

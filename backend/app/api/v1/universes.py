@@ -721,3 +721,52 @@ async def commit_staging_item(
     )
     await session.commit()
     return {"ok": True, "committed_ids": committed}
+
+
+@router.get("/standards/{framework_code}/program")
+async def generate_framework_audit_program(
+    framework_code: str,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 20.4: One-click Audit Program generation for a regulatory framework."""
+    fw_q = f"%{framework_code.strip()}%"
+    clauses = (
+        await session.execute(
+            select(StandardClause)
+            .where(StandardClause.framework_name.ilike(fw_q))
+            .order_by(StandardClause.clause_number)
+        )
+    ).scalars().all()
+    if not clauses:
+        raise HTTPException(status_code=404, detail=f"No standard clauses found matching '{framework_code}'.")
+    clause_ids = [c.id for c in clauses]
+    mappings = (
+        await session.execute(
+            select(ControlStandardMapping).where(ControlStandardMapping.standard_clause_id.in_(clause_ids))
+        )
+    ).scalars().all()
+    controls = {c.id: c for c in (await session.execute(select(MasterControl))).scalars().all()}
+    by_clause: dict[int, list[dict]] = {}
+    for m in mappings:
+        ctrl = controls.get(m.control_id)
+        if ctrl:
+            by_clause.setdefault(m.standard_clause_id, []).append({
+                "control_display_id": ctrl.display_id,
+                "control_title": ctrl.control_title,
+                "coverage_type": m.coverage_type,
+            })
+    return {
+        "framework_query": framework_code,
+        "clause_count": len(clauses),
+        "program": [
+            {
+                "clause_display_id": c.display_id,
+                "clause_number": c.clause_number,
+                "clause_title": c.clause_title,
+                "mapped_controls": by_clause.get(c.id, []),
+                "gap": len(by_clause.get(c.id, [])) == 0,
+            }
+            for c in clauses
+        ],
+    }

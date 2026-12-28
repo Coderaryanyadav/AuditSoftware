@@ -492,6 +492,9 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
     ).scalars().all()
     for pl in prior_links:
         pl.is_revoked = True
+    from app.core.policy import policy_int
+
+    expiry_days = await policy_int(session, "magic_link_expiry_days", settings.magic_link_ttl_days)
     raw_token = generate_opaque_token()
     session.add(
         MagicLink(
@@ -500,9 +503,15 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
             target_module="IND",
             target_record_id=ind.display_id,
             allowed_actions={"upload_evidence": True},
-            expires_at=utc_now() + timedelta(days=7),
+            expires_at=utc_now() + timedelta(days=expiry_days),
             issued_by_email=principal.email,
         )
+    )
+    link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
+    await send_smtp_email(
+        recipient=ind.spoc_email,
+        subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
+        body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
     )
     await write_audit_log(
         session,
@@ -512,15 +521,9 @@ async def dispatch_indent_magic_link(audit_id: int, ind_id: int, principal: Prin
         action_type="DISPATCH",
         record_id=ind.display_id,
         audit_id_context=aud.display_id,
-        new_value_json={"spoc_email": ind.spoc_email, "emailed": True},
+        new_value_json={"spoc_email": ind.spoc_email, "emailed": True, "expiry_days": expiry_days},
     )
     await session.commit()
-    link_url = f"{settings.frontend_origin.rstrip('/')}/magic/{raw_token}"
-    await send_smtp_email(
-        recipient=ind.spoc_email,
-        subject=f"PRAMAAN — Audit Evidence Request ({ind.display_id})",
-        body_text=f"Please submit evidence for {ind.display_id} ({ind.title}) via:\n{link_url}\n",
-    )
     return {"ok": True, "emailed": True, "spoc_email": ind.spoc_email, "indent_display_id": ind.display_id}
 
 
@@ -581,3 +584,141 @@ async def update_checklist(audit_id: int, chk_id: int, payload: ChecklistUpdateI
     await write_audit_log(session, actor_email=principal.email, actor_role=principal.role, module_name="CHK", action_type="UPDATE", record_id=chk.display_id, audit_id_context=aud.display_id, new_value_json={"result": res, "exceptions_count": payload.exceptions_count})
     await session.commit()
     return {"ok": True, "result": chk.result}
+
+
+class CoSpocIn(BaseModel):
+    email: EmailStr
+    role_label: str = "CO_SPOC"
+
+
+@router.get("/{audit_id}/co-spocs")
+async def list_co_spocs(
+    audit_id: int,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    from sqlalchemy import text
+
+    rows = (
+        await session.execute(
+            text("SELECT id, email, role_label, added_by_email, created_at_utc FROM audit_co_spocs WHERE audit_id = :aid ORDER BY id"),
+            {"aid": audit_id},
+        )
+    ).mappings().all()
+    return [{**dict(r), "created_at_utc": r["created_at_utc"].isoformat()} for r in rows]
+
+
+@router.post("/{audit_id}/co-spocs", status_code=201)
+async def add_co_spoc(
+    audit_id: int,
+    payload: CoSpocIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 26.3: Add a technical/external Co-SPOC to an active audit."""
+    from sqlalchemy import text
+
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot modify Co-SPOCs on a FINALIZED audit.")
+    clean_email = payload.email.strip().lower()
+    dup = (
+        await session.execute(
+            text("SELECT id FROM audit_co_spocs WHERE audit_id = :aid AND email = :em"),
+            {"aid": audit_id, "em": clean_email},
+        )
+    ).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=409, detail="Co-SPOC already assigned to this audit.")
+    new_id = (
+        await session.execute(
+            text(
+                "INSERT INTO audit_co_spocs (audit_id, email, role_label, added_by_email) "
+                "VALUES (:aid, :em, :lbl, :by) RETURNING id"
+            ),
+            {"aid": audit_id, "em": clean_email, "lbl": payload.role_label.strip()[:80] or "CO_SPOC", "by": principal.email},
+        )
+    ).scalar_one()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AUD",
+        action_type="UPDATE",
+        record_id=aud.display_id,
+        audit_id_context=aud.display_id,
+        new_value_json={"co_spoc_added": clean_email, "role_label": payload.role_label},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"id": new_id, "email": clean_email, "role_label": payload.role_label}
+
+
+_INDENT_REJECTION_REASONS = frozenset({
+    "CONTROL_OWNER_BAD_DATA",
+    "SPOC_NO_BASIC_CHECK",
+    "INCOMPLETE_POPULATION",
+    "WRONG_PERIOD_EVIDENCE",
+})
+
+
+class IndentRejectIn(BaseModel):
+    reason: str
+    notes: str | None = None
+
+
+@router.post("/{audit_id}/indents/{ind_id}/reject")
+async def reject_indent_evidence(
+    audit_id: int,
+    ind_id: int,
+    payload: IndentRejectIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 28: Return submitted IND evidence with a SPOC safe-harbor reason code."""
+    from sqlalchemy import text
+
+    reason = payload.reason.strip().upper()
+    if reason not in _INDENT_REJECTION_REASONS:
+        raise HTTPException(status_code=422, detail=f"reason must be one of {sorted(_INDENT_REJECTION_REASONS)}.")
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud.status == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot reject evidence on a FINALIZED audit.")
+    ind = (
+        await session.execute(
+            select(AuditIndent).where(AuditIndent.id == ind_id, AuditIndent.audit_id == audit_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not ind:
+        raise HTTPException(status_code=404, detail="Indent not found.")
+    ind.status = "OPEN"
+    new_cnt = (
+        await session.execute(
+            text(
+                "UPDATE audit_indents SET indent_rejection_count = COALESCE(indent_rejection_count, 0) + 1, "
+                "last_indent_rejection_reason = :r WHERE id = :id RETURNING indent_rejection_count"
+            ),
+            {"r": reason, "id": ind_id},
+        )
+    ).scalar_one()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="IND",
+        action_type="STATUS_CHANGE",
+        record_id=ind.display_id,
+        audit_id_context=aud.display_id,
+        new_value_json={"status": "OPEN", "rejection_reason": reason, "indent_rejection_count": int(new_cnt), "notes": payload.notes},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "status": "OPEN", "indent_rejection_count": int(new_cnt), "reason": reason}

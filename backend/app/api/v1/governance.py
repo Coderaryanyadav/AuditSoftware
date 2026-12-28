@@ -123,7 +123,8 @@ async def governance_metrics(
         ceiling_watch = sum(
             1
             for e in entities
-            if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days / 30.4375) >= watch_months
+            if e.last_closed_audit_date is None
+            or (Decimal((today - e.last_closed_audit_date).days) / Decimal("30.4375")) >= Decimal(watch_months)
         )
         q_summary = []
         for q in ("Q1", "Q2", "Q3", "Q4"):
@@ -204,7 +205,15 @@ async def governance_metrics(
         }
 
     if key == "D5":
-        actions = (await session.execute(select(ActionPlan))).scalars().all()
+        act_stmt = select(ActionPlan)
+        if fy:
+            fy_audit_ids = select(Audit.id).where(
+                Audit.plan_id.in_(select(AnnualAuditPlan.id).where(AnnualAuditPlan.financial_year == fy))
+            )
+            act_stmt = act_stmt.where(
+                ActionPlan.observation_id.in_(select(Observation.id).where(Observation.audit_id.in_(fy_audit_ids)))
+            )
+        actions = (await session.execute(act_stmt)).scalars().all()
         closed_acts = sum(1 for a in actions if a.status == "VERIFIED_CLOSED")
         closure_pct = (
             ((Decimal(closed_acts) / Decimal(len(actions))) * Decimal("100.00")).quantize(
@@ -223,8 +232,9 @@ async def governance_metrics(
             )
         ).scalars().all()
         today = ist_today()
+        tenure_min_years = int(pol.get("staff_tenure_min_years") or 3)
         tenure_ok = sum(
-            1 for u in users if u.audit_tenure_start_date and (today - u.audit_tenure_start_date).days >= 3 * 365
+            1 for u in users if u.audit_tenure_start_date and (today - u.audit_tenure_start_date).days >= tenure_min_years * 365
         )
         mths = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
         locked_mth = next((m for m in mths if m.status == "ACB_APPROVED_LOCKED"), None)

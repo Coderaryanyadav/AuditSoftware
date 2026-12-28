@@ -276,12 +276,17 @@ async def list_review_notes(
 async def create_review_note(
     audit_id: int,
     payload: ReviewNoteIn,
+    request: Request,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    aud = (await session.execute(text("SELECT id FROM audits WHERE id = :aid"), {"aid": audit_id})).first()
+    aud = (
+        await session.execute(text("SELECT id, display_id, status FROM audits WHERE id = :aid"), {"aid": audit_id})
+    ).mappings().first()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
+    if aud["status"] == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot add review notes to a FINALIZED audit.")
     mod = payload.target_module.strip().upper()
     if mod not in {"AUD", "RSK", "IND", "CHK", "OBS", "ACT"}:
         raise HTTPException(status_code=422, detail="target_module must be one of AUD, RSK, IND, CHK, OBS, or ACT.")
@@ -298,6 +303,18 @@ async def create_review_note(
         {"aid": audit_id, "mod": mod, "tid": payload.target_id.strip(), "email": principal.email, "txt": payload.note_text.strip()},
     )
     note_id = res.scalar_one()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="RVN",
+        action_type="CREATE",
+        record_id=payload.target_id.strip(),
+        audit_id_context=aud["display_id"],
+        new_value_json={"note_id": note_id, "target_module": mod, "status": "OPEN"},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {"id": note_id, "status": "OPEN"}
 

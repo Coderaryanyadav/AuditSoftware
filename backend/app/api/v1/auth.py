@@ -287,12 +287,12 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
             request_ip=ip,
         )
     )
-    await session.commit()
     await send_smtp_email(
         recipient=link.auditee_email,
         subject=f"SFB RBIA — Verification OTP for {link.target_record_id}",
         body_text=f"Your verification code for {link.target_record_id} is {otp}. Expires in {ttl} minutes.",
     )
+    await session.commit()
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
 
 
@@ -302,10 +302,7 @@ async def magic_verify_otp(token: str, payload: MagicVerifyOtpIn, request: Reque
     link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == token_hash))).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now():
         raise HTTPException(status_code=410, detail="Magic link invalid or expired.")
-    domain = link.auditee_email.split("@")[-1].strip().lower()
-    if not (await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == domain))).scalar_one_or_none():
-        raise HTTPException(status_code=403, detail="Auditee email domain is no longer whitelisted.")
-    dom_name = link.auditee_email.split("@")[-1].lower()
+    dom_name = link.auditee_email.split("@")[-1].strip().lower()
     dom = (await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == dom_name))).scalar_one_or_none()
     if not dom:
         await write_audit_log(
