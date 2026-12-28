@@ -15,6 +15,7 @@ from app.api.v1 import (
     auth,
     automation,
     cyber,
+    enterprise,
     execution,
     governance,
     planning,
@@ -138,6 +139,7 @@ app.include_router(execution.router, prefix="/api/v1")
 app.include_router(remediation.router, prefix="/api/v1")
 app.include_router(search.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1")
+app.include_router(enterprise.router, prefix="/api/v1")
 app.include_router(upgrades.router, prefix="/api/v1")
 app.include_router(v21_workflows.router, prefix="/api/v1")
 app.include_router(cyber.router, prefix="/api/v1")
