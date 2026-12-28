@@ -22,10 +22,12 @@ interface EntityRow {
 }
 
 const CATEGORIES = ["HO_DEPT", "BRANCH", "REGIONAL_OFFICE", "IT_SYSTEM", "PRODUCT", "OUTSOURCED_BC_VENDOR"];
+const PAGE_SIZE = 10;
 
 export default function EntitiesPage() {
   const [rows, setRows] = useState<EntityRow[]>([]);
   const [catFilter, setCatFilter] = useState("");
+  const [page, setPage] = useState(1);
   const [showAdd, setShowAdd] = useState(false);
   const [entityName, setEntityName] = useState("");
   const [entityType, setEntityType] = useState("IT_SYSTEM");
@@ -86,6 +88,9 @@ export default function EntitiesPage() {
   }
 
   const filtered = catFilter ? rows.filter((r) => r.entity_type === catFilter) : rows;
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   return (
     <AppShell>
@@ -95,7 +100,7 @@ export default function EntitiesPage() {
         subtitle="Business-activity granularity per RBI SFB Directions Para 51J(1) & 51K(4)(iii)(f) — including outsourced BCs & vendors."
         actions={
           <>
-            <select value={catFilter} onChange={(e) => setCatFilter(e.target.value)} className="h-9 rounded-lg border border-[#E5E9F0] bg-white px-3 text-xs">
+            <select value={catFilter} onChange={(e) => { setCatFilter(e.target.value); setPage(1); }} className="h-9 rounded-lg border border-[#E5E9F0] bg-white px-3 text-xs">
               <option value="">All Categories</option>
               {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
@@ -150,7 +155,7 @@ export default function EntitiesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((e) => (
+                {pageRows.map((e) => (
                   <tr key={e.display_id} className="hover:bg-slate-50/70">
                     <td className="px-5 py-3"><IdBadge id={e.display_id} /></td>
                     <td className="px-5 py-3">
@@ -188,6 +193,41 @@ export default function EntitiesPage() {
               </tbody>
             </table>
           </div>
+          {totalPages > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/50 px-5 py-3 text-xs">
+              <span className="text-slate-600">
+                Showing <span className="font-semibold text-slate-900">{(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filtered.length)}</span> of <span className="font-semibold text-slate-900">{filtered.length}</span> entities
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-3 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setPage(n)}
+                    className={`h-8 w-8 rounded-lg font-mono text-xs font-semibold ${n === safePage ? "bg-[#0F1E33] text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}
+                  >
+                    {n}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-3 font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </AppShell>
