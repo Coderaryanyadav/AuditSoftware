@@ -30,7 +30,9 @@ from app.core.execution_engine import place_on_mf_matrix
 from app.core.rag_engine import index_entire_project
 from app.core.rbia_engine import (
     evaluate_risk_exposure,
+    next_scheduled_quarter_label,
 )
+from app.core.remediation_engine import compute_100_point_audit_rating
 from app.core.time_utils import ist_today, utc_now
 from app.models.modules import (
     AuditChecklist,
@@ -102,7 +104,13 @@ ERA_PROFILES: list[tuple[int, int, int, int, int, int, int, int, int, Decimal | 
     (3, 3, 3, 2, 2, 2, 2, 2, 2, Decimal("2.55"), Decimal("2.00"), "Q1", 10),  # 26 Cyber IR -> B (VH)
 ]
 
-_NEXT_QTR = {"Q1": "Q2 FY 2026-27", "Q2": "Q3 FY 2026-27", "Q3": "Q4 FY 2026-27", "Q4": "Q1 FY 2027-28"}
+# Table 1B P7 helper: <=12m -> 1, >12..24m -> 2, >24m -> 3
+def _p7_from_months(months_ago: int) -> int:
+    if months_ago <= 12:
+        return 1
+    if months_ago <= 24:
+        return 2
+    return 3
 
 
 def _did(prefix: str, n: int) -> str:
@@ -275,7 +283,8 @@ async def main() -> None:
         era_results = []
         param_meta = {p[0]: (p[3], p[4]) for p in METHODOLOGY_PARAMS}
         for idx, ent in enumerate(entity_objs, start=1):
-            p8, p2, p6, p3, p9, p1, p4, p5, p7, prior_i, prior_c, last_q, _m_ago = ERA_PROFILES[idx - 1]
+            p8, p2, p6, p3, p9, p1, p4, p5, _p7_raw, prior_i, prior_c, last_q, m_ago = ERA_PROFILES[idx - 1]
+            p7 = _p7_from_months(m_ago)  # Strictly match Table 1B months elapsed rule
             inh_inputs = [(p8, Decimal("35")), (p2, Decimal("25")), (p6, Decimal("15")), (p3, Decimal("15")), (p9, Decimal("10"))]
             ctl_inputs = [(p1, Decimal("35")), (p4, Decimal("30")), (p5, Decimal("20")), (p7, Decimal("15"))]
             ev = evaluate_risk_exposure(
@@ -308,7 +317,7 @@ async def main() -> None:
                 escalated_to_cell_c=ev.escalated_to_cell_c,
                 mandatory_100_pct_testing=ev.mandatory_100_pct_testing,
                 last_audited_quarter=last_q,
-                next_scheduled_quarter=_NEXT_QTR[last_q],
+                next_scheduled_quarter=next_scheduled_quarter_label(last_q),
                 parameter_inputs_json=param_json,
             )
             s.add(era)
@@ -332,14 +341,30 @@ async def main() -> None:
                     },
                 )
 
-        # 6. Seed 26 Annual Audit Plan items (PLN-2026-000000001..026)
+        # 6. Seed 26 Annual Audit Plan items (status strictly derived from audit_specs below)
+        audit_specs = [
+            (8, "FINALIZED", -95),    # Network Management
+            (11, "FINALIZED", -80),   # Patch/Vuln/Change
+            (12, "FINALIZED", -70),   # User Access Mgmt
+            (17, "FINALIZED", -65),   # Third-Party Arrangements
+            (2, "FINALIZED", -50),    # DLP
+            (9, "FINALIZED", -40),    # AppSec
+            (14, "REPORTING", -25),   # Customer Auth
+            (23, "FIELDWORK", -15),   # VAPT Process
+            (25, "FIELDWORK", -12),   # BCP/DR
+            (26, "FIELDWORK", -10),   # Cyber IR
+            (7, "SCOPING", -5),       # Secure Config
+            (20, "SCOPING", -3),      # Continuous Surv
+        ]
+        ent_audit_status = {ent_num: st for ent_num, st, _off in audit_specs}
         quarters = ["Q1", "Q2", "Q3", "Q4"]
         plan_objs: list[AnnualAuditPlan] = []
         for idx, (ent, era, ev) in enumerate(zip(entity_objs, era_objs, era_results, strict=True), start=1):
             cycle_m = ev.cycle_months
             qtr = quarters[(idx - 1) % 4]
             tier = ev.plan_tier
-            pln_status = "COMPLETED" if idx <= 6 else ("IN_PROGRESS" if idx <= 12 else "PLANNED")
+            aud_st = ent_audit_status.get(idx)
+            pln_status = "COMPLETED" if aud_st == "FINALIZED" else ("IN_PROGRESS" if aud_st is not None else "PLANNED")
             pln = AnnualAuditPlan(
                 display_id=_did("PLN", idx),
                 financial_year=FY,
@@ -358,22 +383,9 @@ async def main() -> None:
         await s.flush()
 
         # 7. Seed 12 linked Audits covering the highest-priority entities (Q1-Q4 mix)
-        audit_specs = [
-            (8, "FINALIZED", Decimal("54.00"), "H", -95),    # Network Management
-            (11, "FINALIZED", Decimal("58.50"), "H", -80),   # Patch/Vuln/Change
-            (12, "FINALIZED", Decimal("72.00"), "M", -70),   # User Access Mgmt
-            (17, "FINALIZED", Decimal("56.00"), "H", -65),   # Third-Party Arrangements
-            (2, "FINALIZED", Decimal("84.00"), "L", -50),    # DLP
-            (9, "FINALIZED", Decimal("81.50"), "L", -40),    # AppSec
-            (14, "REPORTING", Decimal("68.00"), "M", -25),   # Customer Auth
-            (23, "FIELDWORK", None, None, -15),              # VAPT Process
-            (25, "FIELDWORK", None, None, -12),              # BCP/DR
-            (26, "FIELDWORK", None, None, -10),              # Cyber IR
-            (7, "SCOPING", None, None, -5),                  # Secure Config
-            (20, "SCOPING", None, None, -3),                 # Continuous Surv
-        ]
         audit_objs: list[Audit] = []
-        for a_idx, (ent_num, st, score, rating, start_offset) in enumerate(audit_specs, start=1):
+        chk_by_audit: dict[int, tuple[int, int]] = {}
+        for a_idx, (ent_num, st, start_offset) in enumerate(audit_specs, start=1):
             ent = entity_objs[ent_num - 1]
             era = era_objs[ent_num - 1]
             pln = plan_objs[ent_num - 1]
@@ -386,8 +398,8 @@ async def main() -> None:
                 mandatory_100_pct_testing=era.mandatory_100_pct_testing,
                 audit_spoc_email=ent.department_head_email,
                 status=st,
-                control_health_score=score,
-                report_rating=rating,
+                control_health_score=None,
+                report_rating=None,
                 start_date=today + timedelta(days=start_offset),
                 target_end_date=today + timedelta(days=start_offset + 30),
                 finalized_at_utc=(now - timedelta(days=abs(start_offset) - 20)) if st == "FINALIZED" else None,
@@ -396,7 +408,7 @@ async def main() -> None:
             await s.flush()
             audit_objs.append(aud)
 
-            # Link 2 scope risks + 1 indent + 1 checklist per audit
+            # Link 1 scope risk + 1 indent + 1 checklist per audit
             r1 = risk_objs[(ent_num - 1) % len(risk_objs)]
             mag, freq = (3, 3) if era.composite_rating in ("EH", "VH") else (2, 2)
             mf = place_on_mf_matrix(mag, freq)
@@ -408,7 +420,7 @@ async def main() -> None:
                 inherent_frequency=freq,
                 inherent_risk_score=mf.risk_score,
                 inherent_matrix_cell=mf.matrix_cell,
-                control_effectiveness="WEAK" if rating == "H" else "MODERATE",
+                control_effectiveness="WEAK" if st == "FINALIZED" and ent_num in (8, 11, 17) else "MODERATE",
                 manager_signed_off=True,
                 manager_signed_off_by="manager@xyzbank.in",
             )
@@ -427,6 +439,9 @@ async def main() -> None:
             s.add(ind)
             await s.flush()
 
+            samp = 100 if era.mandatory_100_pct_testing else 25
+            excs = 3 if st == "FINALIZED" and ent_num in (8, 11, 17) else (1 if st in ("FINALIZED", "REPORTING") else 0)
+            chk_by_audit[a_idx - 1] = (samp, excs)
             s.add(AuditChecklist(
                 display_id=_did("CHK", a_idx),
                 audit_id=aud.id,
@@ -435,9 +450,9 @@ async def main() -> None:
                 step_title=f"TOE Testing — {ent.entity_name}",
                 test_type="TOE",
                 population_size=100,
-                sample_size=100 if era.mandatory_100_pct_testing else 25,
-                exceptions_count=3 if rating == "H" else (1 if rating == "M" else 0),
-                result="FAIL" if rating == "H" else ("PASS" if rating == "L" else "PENDING"),
+                sample_size=samp,
+                exceptions_count=excs,
+                result="FAIL" if excs >= 3 else ("PASS" if st == "FINALIZED" and excs <= 1 else "PENDING"),
                 notes=f"Sampled against {r1.display_id}",
             ))
 
@@ -496,6 +511,27 @@ async def main() -> None:
                 why_summary=f"Confirmed root cause: {title} ({cau.display_id}).",
                 promoted_cause_display_id=cau.display_id,
             ))
+
+        # 8b. Compute REAL Control Health Score & H/M/L Rating from each audit's actual observations + CHK failure rate
+        for a_idx, aud in enumerate(audit_objs):
+            if aud.status not in ("FINALIZED", "REPORTING"):
+                continue
+            a_obs = [o for o in obs_specs if o[0] == a_idx]
+            h_cnt = sum(1 for o in a_obs if o[1] == "H")
+            m_cnt = sum(1 for o in a_obs if o[1] == "M")
+            l_cnt = sum(1 for o in a_obs if o[1] == "L")
+            r_cnt = sum(1 for o in a_obs if o[4])
+            samp, excs = chk_by_audit[a_idx]
+            fail_pct = (Decimal(excs) * Decimal("100") / Decimal(max(samp, 1))).quantize(Decimal("0.01"))
+            res = compute_100_point_audit_rating(
+                high_obs_count=h_cnt,
+                medium_obs_count=m_cnt,
+                low_obs_count=l_cnt,
+                repeat_obs_count=r_cnt,
+                chk_failure_rate_pct=fail_pct,
+            )
+            aud.control_health_score = res["control_health_score"]
+            aud.report_rating = res["report_rating"]
 
         # 9. Sync id_sequences so future API creates never collide
         seq_counts = {
