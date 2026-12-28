@@ -27,6 +27,37 @@ settings = get_settings()
 
 _CITATION_TAG_RE = re.compile(r"\[([A-Z]{3}-\d{4}-\d{9}|[^\]]+\.pdf#p\d+|POLICY-v\d+)\]")
 _EMBED_KEYWORDS = ("embed", "nomic-embed", "bge-", "minilm")
+_ACTIVE_MODEL_OVERRIDE: str | None = None
+
+
+async def list_available_chat_models() -> dict[str, Any]:
+    """List installed/loaded local chat models (and embedding models separately)."""
+    headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if settings.llm_api_key else {}
+    for base_url in _candidate_local_bases():
+        if not is_safe_llm_url(base_url):
+            continue
+        endpoint = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                r = await client.get(endpoint, headers=headers)
+                if r.status_code == 200:
+                    chat, embed = _split_chat_and_embed_models(r.json().get("data", []))
+                    return {
+                        "endpoint": base_url,
+                        "chat_models": chat,
+                        "embedding_models": embed,
+                        "active_model": _ACTIVE_MODEL_OVERRIDE or (chat[0] if chat else None),
+                    }
+        except Exception as exc:
+            logger.debug("Model listing failed for %s: %s", base_url, exc)
+            continue
+    return {"endpoint": None, "chat_models": [], "embedding_models": [], "active_model": None}
+
+
+def set_active_chat_model(model_id: str | None) -> str | None:
+    global _ACTIVE_MODEL_OVERRIDE
+    _ACTIVE_MODEL_OVERRIDE = model_id.strip() if model_id and model_id.strip() else None
+    return _ACTIVE_MODEL_OVERRIDE
 
 
 def _candidate_local_bases() -> list[str]:
@@ -90,7 +121,8 @@ async def check_llm_status() -> dict[str, object]:
                 reachable_endpoint = base_url
                 chat_models, embed_models = _split_chat_and_embed_models(r.json().get("data", []))
                 if chat_models:
-                    selected = settings.llm_model if (settings.llm_model in chat_models) else chat_models[0]
+                    preferred = _ACTIVE_MODEL_OVERRIDE or settings.llm_model
+                    selected = preferred if (preferred in chat_models) else chat_models[0]
                     return {
                         "llm_online": True,
                         "provider": f"local-llm:{selected}",

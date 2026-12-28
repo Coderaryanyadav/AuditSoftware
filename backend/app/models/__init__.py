@@ -1,4 +1,4 @@
-from app.models.ai_rag import AiDocChunk
+from app.models.ai_rag import AiChatMessage, AiChatThread, AiDocChunk
 from app.models.cyber import (
     CyberAuditFinding,
     CyberCause,
@@ -50,6 +50,8 @@ from app.models.v21 import BlockerShift, KickoffNomination, KraScorecard
 
 __all__ = [
     "ActionPlan",
+    "AiChatMessage",
+    "AiChatThread",
     "AiDocChunk",
     "AnnualAuditPlan",
     "CyberAuditFinding",

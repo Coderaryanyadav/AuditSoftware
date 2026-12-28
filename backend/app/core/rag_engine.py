@@ -370,9 +370,14 @@ async def hybrid_rag_search(
     fts_order = {int(r["id"]): idx + 1 for idx, r in enumerate(meaningful_candidates)}
     cos_order = {rid: idx + 1 for idx, (rid, _) in enumerate(sorted(cos_scores.items(), key=lambda x: x[1], reverse=True))}
 
+    # Optional LM Studio embedding semantic rerank (auto-uses nomic-embed-text-v1.5 when online)
+    embed_scores = await _maybe_embedding_rerank(q_clean, meaningful_candidates[:16])
+
     def _rrf_score(row: Any) -> float:
         rid = int(row["id"])
         base = (1.0 / (RRF_K + fts_order[rid])) + (1.0 / (RRF_K + cos_order[rid]))
+        if rid in embed_scores:
+            base += 0.08 * embed_scores[rid]
         if rid in exact_id_set:
             base += 1.0
         return base
@@ -402,3 +407,64 @@ async def hybrid_rag_search(
             "chunk_index": int(r["chunk_index"]),
         })
     return out
+
+
+async def _maybe_embedding_rerank(query: str, rows: list[Any]) -> dict[int, float]:
+    """Best-effort cosine rerank using local LM Studio embedding model if reachable."""
+    import httpx
+
+    bases = ("http://host.docker.internal:1234/v1", "http://127.0.0.1:1234/v1")
+    for base in bases:
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                mr = await client.get(f"{base}/models")
+                if mr.status_code != 200:
+                    continue
+                embed_models = [
+                    str(m.get("id"))
+                    for m in mr.json().get("data", [])
+                    if any(k in str(m.get("id", "")).lower() for k in ("embed", "nomic-embed", "bge-", "minilm"))
+                ]
+                if not embed_models:
+                    return {}
+                texts = [query[:500]] + [str(r["content"])[:500] for r in rows]
+                er = await client.post(f"{base}/embeddings", json={"model": embed_models[0], "input": texts})
+                if er.status_code != 200:
+                    return {}
+                vecs = [item["embedding"] for item in er.json().get("data", [])]
+                if len(vecs) != len(texts):
+                    return {}
+                qv = vecs[0]
+                qnorm = math.sqrt(sum(x * x for x in qv)) or 1.0
+                scores: dict[int, float] = {}
+                for row, dv in zip(rows, vecs[1:], strict=True):
+                    dnorm = math.sqrt(sum(x * x for x in dv)) or 1.0
+                    scores[int(row["id"])] = sum(a * b for a, b in zip(qv, dv, strict=True)) / (qnorm * dnorm)
+                return scores
+        except Exception as exc:
+            logger.debug("Embedding rerank skipped for %s: %s", base, exc)
+            continue
+    return {}
+
+
+async def upsert_doc_chunk(
+    session: AsyncSession,
+    *,
+    source_type: str,
+    source_ref: str,
+    title: str,
+    content: str,
+    audit_id: int | None = None,
+) -> None:
+    """Auto-reindex a single created/updated record into ai_doc_chunks."""
+    await session.execute(
+        delete(AiDocChunk).where(AiDocChunk.source_type == source_type, AiDocChunk.source_ref == source_ref)
+    )
+    await _insert_chunks_fast(
+        session,
+        source_type=source_type,
+        source_ref=source_ref,
+        title=title,
+        content=content,
+        audit_id=audit_id,
+    )

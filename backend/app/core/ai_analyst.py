@@ -514,4 +514,146 @@ async def try_answer_live_question(session: AsyncSession, query: str) -> dict[st
         if _has_any(q, "how many", "count", "total", "summary", "records"):
             return await _answer_library_counts(session)
 
+    if _has_any(q, "methodolog", "mth-", "era", "risk assessment", "matrix", "cell "):
+        return await _answer_methodologies_and_eras(session)
+
+    if _has_any(q, "ceiling", "36 month", "36-month", "overdue entity", "last closed audit"):
+        return await _answer_ceiling_watch(session)
+
+    if _has_any(q, "kickoff", "knf", "blocker", "blk", "kra", "consequence", "zero stall", "zero-stall"):
+        return await _answer_v21_workflows(session)
+
+    if _has_any(q, "audit log", "who did", "recent activity", "recent log", "trail"):
+        return await _answer_audit_logs(session)
+
     return None
+
+
+async def _answer_methodologies_and_eras(session: AsyncSession) -> dict[str, Any]:
+    mths = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
+    eras = (await session.execute(select(EntityRiskAssessment).order_by(EntityRiskAssessment.id.desc()))).scalars().all()
+    entities = {e.id: e.entity_name for e in (await session.execute(select(AuditEntity))).scalars().all()}
+    cell_counts: dict[str, int] = {}
+    for er in eras:
+        c = (er.matrix_cell or "?").upper()
+        cell_counts[c] = cell_counts.get(c, 0) + 1
+
+    lines = [
+        "### Executive Summary",
+        f"There are **{len(mths)}** RBIA methodology version(s) and **{len(eras)}** Entity Risk Assessment(s) (`ERA-*`).",
+        "",
+        "### Methodologies",
+        "| ID | Name | Version | Status | ACB Ref |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for m in mths[:10]:
+        lines.append(f"| `{m.display_id}` | {m.name} | v{m.version} | `{m.status}` | {m.acb_reference_number or '—'} |")
+    if eras:
+        lines.extend([
+            "",
+            "### Risk Assessments (`ERA-*`)",
+            "| ERA ID | Entity | FY | Cell | Rating | Mandatory 100% |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ])
+        for er in eras[:12]:
+            lines.append(
+                f"| `{er.display_id}` | {entities.get(er.entity_id, er.entity_id)} | {er.financial_year} | `{er.matrix_cell}` | `{er.composite_rating}` | {'Yes' if er.mandatory_100_pct_testing else 'No'} |"
+            )
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "METHODOLOGY", "rbia_methodologies", "Live PostgreSQL · rbia_methodologies", "RBIA Methodologies & ERAs", f"{len(mths)} methodologies, {len(eras)} ERAs, cells={cell_counts}")],
+        "follow_ups": ["How many audit plans are executed?", "Which entities are nearing the 36-month ceiling?", "Give me a full bank audit overview"],
+    }
+
+
+async def _answer_ceiling_watch(session: AsyncSession) -> dict[str, Any]:
+    ents = (await session.execute(select(AuditEntity).order_by(AuditEntity.last_closed_audit_date.asc().nullsfirst()))).scalars().all()
+    today = ist_today()
+    flagged = []
+    for e in ents:
+        if e.last_closed_audit_date is None:
+            flagged.append((e, None))
+        else:
+            months = round(((today - e.last_closed_audit_date).days * 12) // 365)
+            if months >= 24:
+                flagged.append((e, months))
+    lines = [
+        "### 36-Month Regulatory Ceiling Watch",
+        f"As of `{today}` IST, **{len(flagged)}** entity/entities are either unaudited or >= 24 months since last closed audit.",
+        "",
+        "| Entity ID | Name | Last Closed Audit | Age (Months) |",
+        "| --- | --- | --- | --- |",
+    ]
+    for e, m in flagged[:15]:
+        lines.append(f"| `{e.display_id}` | {e.entity_name} | {e.last_closed_audit_date or 'UNAUDITED'} | {m if m is not None else 'UNAUDITED'} |")
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "ENTITY", "audit_entities", "Live PostgreSQL · audit_entities", "Ceiling Watch", f"{len(flagged)} entities flagged")],
+        "follow_ups": ["How many audit plans are executed?", "Give me a full bank audit overview"],
+    }
+
+
+async def _answer_v21_workflows(session: AsyncSession) -> dict[str, Any]:
+    knf_cnt = (await session.execute(text("SELECT COUNT(*) FROM kickoff_nominations"))).scalar_one()
+    blk_cnt = (await session.execute(text("SELECT COUNT(*) FROM blocker_shifts"))).scalar_one()
+    kra_cnt = (await session.execute(text("SELECT COUNT(*) FROM kra_scorecards"))).scalar_one()
+    lines = [
+        "### v2.1 Zero-Stall & KRA Consequence Summary",
+        "| Workflow Table | Records |",
+        "| --- | --- |",
+        f"| Kickoff Nominations (`KNF-*`) | **{knf_cnt}** |",
+        f"| Blocker Shifts (`BLK-*`) | **{blk_cnt}** |",
+        f"| KRA Scorecards (`KRA-*`) | **{kra_cnt}** |",
+    ]
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "V21", "kickoff_nominations/blocker_shifts/kra_scorecards", "Live PostgreSQL · v2.1 Tables", "Zero-Stall & KRA", f"KNF={knf_cnt}, BLK={blk_cnt}, KRA={kra_cnt}")],
+        "follow_ups": ["Show recent audit logs", "Give me a full bank audit overview"],
+    }
+
+
+async def _answer_audit_logs(session: AsyncSession) -> dict[str, Any]:
+    rows = (
+        await session.execute(
+            text("SELECT display_id, actor_email, module_name, action_type, record_id, timestamp_utc FROM audit_logs ORDER BY timestamp_utc DESC LIMIT 10")
+        )
+    ).mappings().all()
+    lines = [
+        "### Latest Immutable Audit Log Events",
+        "| Log ID | Actor | Module | Action | Record |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for r in rows:
+        lines.append(f"| `{r['display_id']}` | {r['actor_email']} | `{r['module_name']}` | `{r['action_type']}` | `{r['record_id'] or '—'}` |")
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "AUDIT_LOG", "audit_logs", "Live PostgreSQL · audit_logs (WORM)", "Recent Audit Trail", f"Showing latest {len(rows)} events")],
+        "follow_ups": ["Give me a full bank audit overview", "How many audit plans are executed?"],
+    }
+
+
+def resolve_coreference(query: str, compressed_context: str, history: list[dict[str, str]]) -> str:
+    """Resolve pronouns like 'which ones' or 'those' using the previous user topic."""
+    q = (query or "").strip()
+    low = q.lower()
+    if not any(w in low for w in ("which ones", "those", "them", "these", "the same", "more about it")):
+        return q
+    prev_user = next((m["content"] for m in reversed(history or []) if m.get("role") == "user"), "")
+    if prev_user:
+        return f"{q} (referring to: {prev_user[:140]})"
+    if compressed_context:
+        last_line = compressed_context.splitlines()[-1][:140]
+        return f"{q} (context: {last_line})"
+    return q

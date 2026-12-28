@@ -427,19 +427,29 @@ async def upload_circular(
     except Exception:
         extracted_lines = []
 
+    from app.core.circular_analyzer import analyze_clause_for_library
+    from app.core.llm_client import check_llm_status
+
+    llm_st = await check_llm_status()
     staged_count = 0
-    for idx, line in enumerate(extracted_lines[:30], start=1):
-        if len(line) < 12:
+    for idx, line in enumerate(extracted_lines[:20], start=1):
+        if len(line) < 20:
             continue
         m = re.match(r"^(?:Clause|Para|Paragraph|Section)\s+([0-9A-Za-z.()\-]+)[:\s]+(.+)$", line, flags=re.IGNORECASE)
         clause_no = m.group(1)[:60] if m else f"C-{idx}"
         req_text = (m.group(2) if m else line)[:2000]
+        suggestion = await analyze_clause_for_library(
+            framework_name=framework_name.strip(),
+            clause_number=clause_no,
+            requirement_text=req_text,
+            llm_status=llm_st,
+        )
         session.add(
             IngestionStagingItem(
                 ingestion_id=ing.id,
                 clause_number=clause_no,
                 requirement_text=req_text,
-                draft_crcic_json={"clause_title": f"{framework_name.strip()} {clause_no}", "source": "EXTRACTED"},
+                draft_crcic_json=suggestion,
                 status="AI_DRAFT",
             )
         )
@@ -464,6 +474,59 @@ async def upload_circular(
     }
 
 
+class StagingEditIn(BaseModel):
+    draft_crcic_json: dict
+
+
+class StagingStatusIn(BaseModel):
+    status: str = Field(pattern="^(MARKED_NA|MERGED_EXISTING|AI_DRAFT)$")
+
+
+@router.patch("/ingestions/staging/{item_id}")
+async def edit_staging_item(
+    item_id: int,
+    payload: StagingEditIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id).with_for_update())).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Staging item not found.")
+    if item.status == "APPROVED":
+        raise HTTPException(status_code=409, detail="Cannot edit an already committed staging item.")
+    merged = dict(item.draft_crcic_json or {})
+    merged.update(payload.draft_crcic_json)
+    item.draft_crcic_json = merged
+    await session.commit()
+    return {"ok": True, "draft_crcic_json": item.draft_crcic_json}
+
+
+@router.post("/ingestions/staging/{item_id}/status")
+async def set_staging_item_status(
+    item_id: int,
+    payload: StagingStatusIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == item_id).with_for_update())).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Staging item not found.")
+    if item.status == "APPROVED":
+        raise HTTPException(status_code=409, detail="Already committed items cannot change status.")
+    item.status = payload.status
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ING",
+        action_type="UPDATE",
+        record_id=f"STG-{item_id}",
+        new_value_json={"status": payload.status},
+    )
+    await session.commit()
+    return {"ok": True, "status": item.status}
+
+
 @router.post("/ingestions/staging/{item_id}/commit")
 async def commit_staging_item(
     item_id: int,
@@ -480,18 +543,105 @@ async def commit_staging_item(
     ing = (await session.execute(select(RegulatoryIngestion).where(RegulatoryIngestion.id == item.ingestion_id))).scalar_one_or_none()
     if ing and ing.uploaded_by_email and principal.email.lower() == ing.uploaded_by_email.lower():
         raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Circular uploader cannot self-approve staged clauses.")
-    std_did = await generate_display_id(session, "STD", year=utc_now().year)
+
+    draft = item.draft_crcic_json or {}
+    yr = utc_now().year
+    fw = ing.framework_name if ing else "RBI SFB 2026"
+
+    # 1. Standard Clause (STD)
+    std_did = await generate_display_id(session, "STD", year=yr)
     clause = StandardClause(
         display_id=std_did,
-        framework_name=ing.framework_name if ing else "RBI SFB 2026",
-        version="2026",
+        framework_name=fw,
+        version=str(yr),
         clause_number=item.clause_number,
-        clause_title=item.requirement_text[:120],
+        clause_title=str(draft.get("clause_title") or item.requirement_text[:120])[:240],
         requirement_text=item.requirement_text,
     )
     session.add(clause)
+    await session.flush()
+
+    committed: dict[str, str] = {"std_display_id": std_did}
+
+    # 2. Cause (CAU)
+    if draft.get("cause_title"):
+        cau_cat = str(draft.get("cause_category") or "PROCESS").upper()
+        if cau_cat not in {"SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE"}:
+            cau_cat = "PROCESS"
+        cau_did = await generate_display_id(session, "CAU", year=yr)
+        cau = MasterCause(display_id=cau_did, title=str(draft["cause_title"])[:240], description=item.requirement_text[:2000], category=cau_cat)
+        session.add(cau)
+        await session.flush()
+        committed["cau_display_id"] = cau_did
+
+        # 3. Risk (RSK)
+        rsk_id = None
+        if draft.get("risk_event"):
+            rsk_did = await generate_display_id(session, "RSK", year=yr)
+            ev = str(draft["risk_event"])[:500]
+            con = str(draft.get("potential_consequence") or f"Compliance breach under {fw}")[:500]
+            rsk = MasterRisk(display_id=rsk_did, cause_id=cau.id, risk_event=ev, potential_consequence=con, risk_statement=f"Risk of {con} due to {ev}"[:1000])
+            session.add(rsk)
+            await session.flush()
+            rsk_id = rsk.id
+            committed["rsk_display_id"] = rsk_did
+
+        # 4. Control (CTR — linked to Cause!)
+        if draft.get("control_title"):
+            ctype = str(draft.get("control_type") or "PREVENTIVE").upper()
+            if ctype not in {"PREVENTIVE", "DETECTIVE", "CORRECTIVE"}:
+                ctype = "PREVENTIVE"
+            auto = str(draft.get("automation_level") or "MANUAL").upper()
+            if auto not in {"MANUAL", "SEMI_AUTOMATED", "AUTOMATED"}:
+                auto = "MANUAL"
+            ctr_did = await generate_display_id(session, "CTR", year=yr)
+            ctr = MasterControl(
+                display_id=ctr_did,
+                cause_id=cau.id,
+                risk_id=rsk_id,
+                control_title=str(draft["control_title"])[:240],
+                control_description=str(draft.get("control_description") or item.requirement_text)[:2000],
+                control_type=ctype,
+                automation_level=auto,
+            )
+            session.add(ctr)
+            await session.flush()
+            committed["ctr_display_id"] = ctr_did
+
+            # Map Control -> Standard Clause (CSM)
+            csm_did = await generate_display_id(session, "CSM", year=yr)
+            session.add(ControlStandardMapping(display_id=csm_did, control_id=ctr.id, standard_clause_id=clause.id))
+            committed["csm_display_id"] = csm_did
+
+            # 5. Indent Template (IND)
+            if draft.get("indent_title"):
+                ind_did = await generate_display_id(session, "IND", year=yr)
+                session.add(MasterIndentTemplate(display_id=ind_did, control_id=ctr.id, title=str(draft["indent_title"])[:240], request_description=str(draft.get("indent_description") or item.requirement_text)[:2000]))
+                committed["ind_display_id"] = ind_did
+
+            # 6. Checklist Template (CHK)
+            if draft.get("checklist_title"):
+                ttype = str(draft.get("test_type") or "TOE").upper()
+                if ttype not in {"TOD", "TOE"}:
+                    ttype = "TOE"
+                chk_did = await generate_display_id(session, "CHK", year=yr)
+                session.add(MasterChecklistTemplate(display_id=chk_did, control_id=ctr.id, step_title=str(draft["checklist_title"])[:240], test_procedure=str(draft.get("test_procedure") or item.requirement_text)[:2000], test_type=ttype))
+                committed["chk_display_id"] = chk_did
+
     item.status = "APPROVED"
-    item.committed_ids_json = {"std_display_id": std_did}
+    item.committed_ids_json = committed
+
+    # Auto-reindex committed Standard Clause into AI RAG chunks
+    from app.core.rag_engine import upsert_doc_chunk
+
+    await upsert_doc_chunk(
+        session,
+        source_type="STANDARD",
+        source_ref=std_did,
+        title=clause.clause_title,
+        content=f"Standard {std_did} ({fw} {item.clause_number}): {clause.clause_title}. {item.requirement_text}",
+    )
+
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -499,6 +649,7 @@ async def commit_staging_item(
         module_name="ING",
         action_type="APPROVE",
         record_id=std_did,
+        new_value_json=committed,
     )
     await session.commit()
-    return {"ok": True, "committed_ids": item.committed_ids_json}
+    return {"ok": True, "committed_ids": committed}
