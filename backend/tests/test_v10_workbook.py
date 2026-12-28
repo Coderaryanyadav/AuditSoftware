@@ -155,6 +155,26 @@ class TestV10WorkbookParity(unittest.TestCase):
         self.assertEqual(wb["universe"][0]["entity_id"], "ENT-2026-000000001")
         self.assertEqual(wb["annual_plan"]["rows"][0]["audit_id"], "AUD-2026-000000001")
 
+    def test_deferred_persists_across_fy_switch_and_forces_q1(self):
+        rows = [{
+            "seq": 3,
+            "entity_id": "ENT-2026-000000003",
+            "entity_name": "Data Migration Controls",
+            "discovery_fy": "FY 2627",
+            "p8": 3, "p2": 3, "p6": 2, "p3": 1, "p9": 2, "prior_inh": "bad-value",
+            "p1": 1, "p4": 1, "p5": 2, "p7": 2, "prior_ctl": None,
+            "target_qtr": "Q2",
+            "execution_status": "Planned",
+            "status_by_fy": {"FY 2627": "Deferred"},
+        }]
+        wb = compute_v10_workbook(rows, active_fy="FY 2728")
+        self.assertEqual(wb["universe"][0]["inherent_trend"], "New / Baseline")
+        ledger_row = wb["ledger"]["rows"][0]
+        self.assertEqual(ledger_row["cells"]["FY 2728"], "CARRIED FORWARD: 01-Jul-2025 to 31-Mar-2027")
+        aap_row = wb["annual_plan"]["rows"][0]
+        self.assertEqual(aap_row["scheduled_quarter"], "Q1")
+        self.assertTrue(aap_row["review_period"].startswith("CARRIED FORWARD"))
+
 
 if __name__ == "__main__":
     unittest.main()

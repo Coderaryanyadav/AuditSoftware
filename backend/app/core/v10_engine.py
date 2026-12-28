@@ -21,7 +21,7 @@ HUNDRED = Decimal("100.00")
 
 FY_START_YEARS = list(range(2026, 2038))
 FY_OPTIONS: list[str] = [f"FY {y % 100:02d}{(y + 1) % 100:02d}" for y in FY_START_YEARS]
-DEFAULT_ACTIVE_FY = "FY 2728"
+DEFAULT_ACTIVE_FY = "FY 2627"
 
 SCORE_OPTIONS = (1, 2, 3)
 QUARTER_OPTIONS = ("Q1", "Q2", "Q3", "Q4")
@@ -302,11 +302,23 @@ def v10_rating(
     return "L"
 
 
+def _safe_prior_str(prior_raw: str | None) -> str:
+    if prior_raw is None or str(prior_raw).strip() == "":
+        return ""
+    try:
+        return f"{q2(Decimal(str(prior_raw).strip())):.2f}"
+    except Exception:
+        return ""
+
+
 def v10_trend(curr: Decimal, prior_raw: str | None) -> str:
-    """Exact v10 Col N / Col V formula."""
+    """Exact v10 Col N / Col V formula with safe parsing for blank/invalid prior values."""
     if prior_raw is None or str(prior_raw).strip() == "":
         return "New / Baseline"
-    prev = q2(Decimal(str(prior_raw)))
+    try:
+        prev = q2(Decimal(str(prior_raw).strip()))
+    except Exception:
+        return "New / Baseline"
     c = q2(curr)
     if c > prev:
         return "Increasing"
@@ -396,27 +408,35 @@ def compute_ledger_row(
     qtr: str,
     active_fy: str,
     execution_status: str,
+    status_by_fy: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Compute all 12 FY cells (FY 2627..FY 3738) applying Completed & Deferred rules."""
-    status = (execution_status or "Planned").strip()
-    active_year = fy_start_year(active_fy)
+    """Compute all 12 FY cells (FY 2627..FY 3738) preserving Completed & Deferred across ALL FYs."""
+    active_status = (execution_status or "Planned").strip()
+    by_fy: dict[str, str] = {k: str(v).strip() for k, v in (status_by_fy or {}).items()}
+    if active_fy not in by_fy and active_status in LEDGER_STATUS_OPTIONS:
+        by_fy[active_fy] = active_status
+
     cells: dict[str, str] = {}
     prev_cell = "—"
+    prev_fy_status = "Planned"
 
     for fy_label, y in zip(FY_OPTIONS, FY_START_YEARS, strict=True):
         base = compute_base_ledger_period(discovery_year, cycle_months, qtr, y)
-        # Apply active FY status override
-        if y == active_year and base != "—" and status == "Completed":
-            cell_val = f"Completed ({base})"
-        # If prior FY (which equals active_fy) was Deferred and had a review period, carry forward into next FY
-        elif (y == active_year + 1) and status == "Deferred" and prev_cell != "—":
+        this_status = by_fy.get(fy_label, "Planned")
+
+        if prev_fy_status == "Deferred" and prev_cell != "—" and not prev_cell.startswith("Completed"):
             prev_clean = prev_cell.replace("CARRIED FORWARD: ", "")
             prev_start = prev_clean.split(" to ", 1)[0]
-            cell_val = f"CARRIED FORWARD: {prev_start} to 31-Mar-{y}"
+            carried = f"CARRIED FORWARD: {prev_start} to 31-Mar-{y}"
+            cell_val = f"Completed ({carried})" if this_status == "Completed" else carried
+        elif base != "—" and this_status == "Completed":
+            cell_val = f"Completed ({base})"
         else:
             cell_val = base
+
         cells[fy_label] = cell_val
         prev_cell = cell_val
+        prev_fy_status = this_status
 
     return cells
 
@@ -491,7 +511,15 @@ def compute_v10_workbook(
         sampling_rule = v10_sampling_text(composite, escalated)
         next_qtr = target_qtr if target_qtr in QUARTER_OPTIONS else "Q1"
 
-        ledger_cells = compute_ledger_row(disc_year, cycle_months, next_qtr, active_fy, exec_status)
+        status_by_fy = raw.get("status_by_fy") if isinstance(raw.get("status_by_fy"), dict) else None
+        ledger_cells = compute_ledger_row(
+            disc_year,
+            cycle_months,
+            next_qtr,
+            active_fy,
+            exec_status,
+            status_by_fy=status_by_fy,
+        )
         active_cell = ledger_cells[active_fy]
         is_due = active_cell != "—" and not active_cell.startswith("Completed")
 
@@ -534,7 +562,7 @@ def compute_v10_workbook(
             "p9": inh_scores[9],
             "inherent_score": f"{inh_score:.2f}",
             "inherent_rating": inh_rating,
-            "prior_inh": f"{q2(Decimal(str(prior_inh))):.2f}" if prior_inh not in (None, "") else "",
+            "prior_inh": _safe_prior_str(prior_inh),
             "inherent_trend": inh_trend,
             "p1": ctl_scores[1],
             "p4": ctl_scores[4],
@@ -542,7 +570,7 @@ def compute_v10_workbook(
             "p7": ctl_scores[7],
             "control_score": f"{ctl_score:.2f}",
             "control_rating": ctl_rating,
-            "prior_ctl": f"{q2(Decimal(str(prior_ctl))):.2f}" if prior_ctl not in (None, "") else "",
+            "prior_ctl": _safe_prior_str(prior_ctl),
             "control_trend": ctl_trend,
             "matrix_cell": f"Cell {cell_letter}",
             "matrix_letter": cell_letter,

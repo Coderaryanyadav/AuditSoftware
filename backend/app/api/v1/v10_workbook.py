@@ -250,6 +250,22 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
         if qtr not in QUARTER_OPTIONS:
             qtr = "Q1"
 
+        # Build full per-FY status map so Completed & Deferred persist when switching Active FY
+        status_by_fy: dict[str, str] = {}
+        raw_by_fy = custom.get("v10_status_by_fy")
+        if isinstance(raw_by_fy, dict):
+            for k, v in raw_by_fy.items():
+                vs = str(v or "").strip()
+                if k in FY_OPTIONS and vs in LEDGER_STATUS_OPTIONS:
+                    status_by_fy[k] = vs
+        if latest_audit is not None:
+            aud_fy = _fy_label_from_display_id(latest_audit.display_id)
+            if aud_fy in FY_OPTIONS and aud_fy not in status_by_fy:
+                if latest_audit.status == "FINALIZED":
+                    status_by_fy[aud_fy] = "Completed"
+                elif latest_audit.status in ("SCOPING", "FIELDWORK", "REPORTING"):
+                    status_by_fy[aud_fy] = "In Progress"
+
         rows.append({
             "seq": _seq_from_display_id(ent.display_id) or idx,
             "entity_id": ent.display_id.strip(),
@@ -268,6 +284,7 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
             "prior_ctl": prior_ctl_val,
             "target_qtr": qtr,
             "execution_status": exec_status,
+            "status_by_fy": status_by_fy,
             "audit_id": latest_audit.display_id.strip() if (latest_audit and _fy_label_from_display_id(latest_audit.display_id) == fy) else None,
         })
 
