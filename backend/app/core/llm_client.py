@@ -312,7 +312,7 @@ async def generate_rag_answer(
         }
         endpoint = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
         try:
-            async with httpx.AsyncClient(timeout=min(settings.llm_timeout_seconds, 60)) as client:
+            async with httpx.AsyncClient(timeout=min(max(settings.llm_timeout_seconds, 90), 120)) as client:
                 r = await client.post(endpoint, headers=headers, json=payload)
                 r.raise_for_status()
                 msg_obj = r.json()["choices"][0]["message"]

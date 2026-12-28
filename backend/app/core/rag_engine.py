@@ -32,7 +32,10 @@ _STOPWORDS = frozenset({
     "when", "where", "who", "how", "why", "into", "have", "has", "had", "was",
     "were", "will", "can", "could", "should", "would", "about", "there", "their",
     "is", "in", "on", "of", "to", "at", "by", "or", "as", "be", "me", "my", "tell",
-    "show", "give", "all", "any", "does", "do",
+    "show", "give", "all", "any", "does", "do", "happening", "explain", "describe",
+    "details", "detail", "please", "brief", "going", "want", "know", "need", "like",
+    "something", "everything", "anything", "status", "check", "find", "get", "help",
+    "summarize", "summary", "info", "information", "currently", "right", "now", "audit",
 })
 
 
@@ -286,7 +289,7 @@ async def hybrid_rag_search(
             stmt_exact = stmt_exact.where(AiDocChunk.source_type == source_type)
         exact_rows = (await session.execute(stmt_exact.limit(10))).mappings().all()
 
-    # 1. PostgreSQL FTS candidate retrieval (fully parameterized)
+    # 1. PostgreSQL FTS candidate retrieval (strict AND first, then flexible OR over meaningful tokens)
     fts_rows = (
         await session.execute(
             text(
@@ -301,6 +304,26 @@ async def hybrid_rag_search(
             {"q": q_clean, "aid": audit_id, "st": source_type},
         )
     ).mappings().all()
+
+    # Flexible OR FTS using meaningful domain keywords (handles natural questions like "what is happening in core banking itgc explain me")
+    if not fts_rows:
+        or_tokens = [t for t in _tokenize(q_clean) if len(t) >= 2 and not t.isdigit()][:8]
+        if or_tokens:
+            or_query = " | ".join(or_tokens)
+            fts_rows = (
+                await session.execute(
+                    text(
+                        "SELECT id, source_type, source_ref, title, content, chunk_index, "
+                        "ts_rank_cd(search_vec, to_tsquery('english', :oq)) AS rank "
+                        "FROM ai_doc_chunks "
+                        "WHERE (CAST(:aid AS integer) IS NULL OR audit_id = CAST(:aid AS integer)) "
+                        "  AND (CAST(:st AS text) IS NULL OR source_type = CAST(:st AS text)) "
+                        "  AND search_vec @@ to_tsquery('english', :oq) "
+                        "ORDER BY rank DESC LIMIT 40"
+                    ),
+                    {"oq": or_query, "aid": audit_id, "st": source_type},
+                )
+            ).mappings().all()
 
     # Fallback ILIKE if natural-language query has strict stem mismatch
     if not fts_rows:
@@ -384,6 +407,31 @@ async def hybrid_rag_search(
 
     ranked = sorted(meaningful_candidates, key=_rrf_score, reverse=True)[:top_k]
     q_count = max(1, len(set(q_tokens)))
+
+    # If an AUDIT chunk matched directly, pull its linked OBSERVATION chunks so the AI can explain what's inside!
+    matched_audit_refs = [str(r["source_ref"]) for r in ranked if r["source_type"] == "AUDIT"][:2]
+    if matched_audit_refs:
+        aud_ids = (
+            await session.execute(select(Audit.id).where(Audit.display_id.in_(matched_audit_refs)))
+        ).scalars().all()
+        if aud_ids:
+            obs_chunks = (
+                await session.execute(
+                    select(
+                        AiDocChunk.id,
+                        AiDocChunk.source_type,
+                        AiDocChunk.source_ref,
+                        AiDocChunk.title,
+                        AiDocChunk.content,
+                        AiDocChunk.chunk_index,
+                    ).where(AiDocChunk.audit_id.in_(aud_ids), AiDocChunk.source_type == "OBSERVATION").limit(5)
+                )
+            ).mappings().all()
+            existing_rids = {int(x["id"]) for x in ranked}
+            for oc in obs_chunks:
+                if int(oc["id"]) not in existing_rids:
+                    ranked.append(oc)
+                    existing_rids.add(int(oc["id"]))
 
     out: list[dict[str, Any]] = []
     for idx, r in enumerate(ranked, start=1):
