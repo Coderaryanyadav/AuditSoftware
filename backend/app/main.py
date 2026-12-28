@@ -31,7 +31,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0016_master_control_cause_fk"
+EXPECTED_ALEMBIC_HEAD = "0017_ai_rag_chunks"
 
 
 @asynccontextmanager

@@ -1,0 +1,320 @@
+"""PostgreSQL Hybrid RBIA RAG Engine (tsvector FTS + TF-IDF Cosine + RRF).
+
+Adapted from AegisLawyer's ai/rag.py using PostgreSQL 16 instead of SQLite.
+Indexes RBI PDFs, all 6,500+ Library records, Entities, Audits, Observations,
+Action Plans, RCAs, Standards, Methodologies, and Policy Config.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import os
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import delete, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.ai_rag import AiDocChunk
+from app.models.modules import ObservationRca, StandardClause
+from app.models.rbia import ActionPlan, Audit, AuditEntity, Observation, RbiaMethodology
+
+logger = logging.getLogger(__name__)
+
+CHUNK_SIZE = 900
+CHUNK_OVERLAP = 150
+RRF_K = 60
+
+_STOPWORDS = frozenset({
+    "and", "the", "are", "for", "with", "that", "this", "from", "what", "which",
+    "when", "where", "who", "how", "why", "into", "have", "has", "had", "was",
+    "were", "will", "can", "could", "should", "would", "about", "there", "their",
+    "is", "in", "on", "of", "to", "at", "by", "or", "as", "be", "me", "my", "tell",
+    "show", "give", "all", "any", "does", "do",
+})
+
+
+def _chunk_text(raw: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    clean = re.sub(r"\s+", " ", raw or "").strip()
+    if not clean:
+        return []
+    if len(clean) <= size:
+        return [clean]
+    out: list[str] = []
+    start = 0
+    n = len(clean)
+    while start < n:
+        end = min(n, start + size)
+        part = clean[start:end].strip()
+        if part:
+            out.append(part)
+        if end >= n:
+            break
+        start = max(start + 1, end - overlap)
+    return out
+
+
+def _tokenize(raw: str) -> list[str]:
+    return [t for t in re.findall(r"[a-z0-9]{2,}", (raw or "").lower()) if t not in _STOPWORDS]
+
+
+async def index_entire_project(session: AsyncSession) -> dict[str, int]:
+    """Idempotently index RBI PDFs + live PRAMAAN DB records into ai_doc_chunks."""
+    stats = {"rbi_pdf_chunks": 0, "library_chunks": 0, "audit_chunks": 0, "governance_chunks": 0}
+
+    # Clear & rebuild cleanly in one transaction so stale deleted records never linger
+    await session.execute(delete(AiDocChunk))
+
+    # 1. Index RBI/*.pdf if present
+    rbi_dir_env = os.getenv("RBI_DOCS_DIR")
+    candidates = [Path(rbi_dir_env)] if rbi_dir_env else [Path("/app/RBI"), Path(__file__).resolve().parents[3] / "RBI"]
+    rbi_dir = next((p for p in candidates if p.exists() and p.is_dir()), None)
+    if rbi_dir:
+        from pypdf import PdfReader
+
+        for pdf_path in sorted(rbi_dir.glob("*.pdf")):
+            try:
+                reader = PdfReader(str(pdf_path))
+                for p_idx, page in enumerate(reader.pages, start=1):
+                    txt = (page.extract_text() or "").strip()
+                    if len(txt) < 30:
+                        continue
+                    stats["rbi_pdf_chunks"] += await _insert_chunks_fast(
+                        session,
+                        source_type="RBI_PDF",
+                        source_ref=f"{pdf_path.name}#p{p_idx}",
+                        title=f"{pdf_path.stem} (Page {p_idx})",
+                        content=txt[:4000],
+                    )
+            except Exception as exc:
+                logger.warning("Skipping unreadable RBI PDF %s: %s", pdf_path.name, exc)
+                continue
+
+    # 2. Index Entities, Methodologies, Standards, Policy
+    for e in (await session.execute(select(AuditEntity))).scalars().all():
+        txt = (
+            f"Entity {e.display_id}: {e.entity_name} ({e.entity_type}). "
+            f"Activity: {e.business_activity}. Head: {e.department_head_email}. "
+            f"Flags: fraud_prone={e.is_fraud_prone}, aml_cft={e.is_aml_cft}, critical_it={e.is_critical_it}, "
+            f"outsourced={e.is_outsourced}. Last closed audit: {e.last_closed_audit_date or 'UNAUDITED'}."
+        )
+        stats["governance_chunks"] += await _insert_chunks_fast(session, source_type="ENTITY", source_ref=e.display_id, title=e.entity_name, content=txt)
+
+    for m in (await session.execute(select(RbiaMethodology))).scalars().all():
+        txt = f"Methodology {m.display_id}: {m.name} v{m.version} status={m.status} ref={m.acb_reference_number or 'N/A'}."
+        stats["governance_chunks"] += await _insert_chunks_fast(session, source_type="METHODOLOGY", source_ref=m.display_id, title=m.name, content=txt)
+
+    for st in (await session.execute(select(StandardClause))).scalars().all():
+        txt = f"Standard {st.display_id} ({st.framework_name} {st.clause_number}): {st.clause_title}. {st.requirement_text}"
+        stats["governance_chunks"] += await _insert_chunks_fast(session, source_type="STANDARD", source_ref=st.display_id, title=f"{st.framework_name} {st.clause_number}", content=txt)
+
+    pol_row = (await session.execute(text("SELECT * FROM bank_policy_config ORDER BY version DESC LIMIT 1"))).mappings().first()
+    if pol_row:
+        ptxt = (
+            f"Bank Policy v{pol_row['version']}: {pol_row['bank_name']} (domain {pol_row['primary_domain']}). "
+            f"Cutoffs: low_max={pol_row['low_max']}, medium_max={pol_row['medium_max']}, high_max={pol_row['high_max']}. "
+            f"Cycles: high={pol_row['freq_eh_vh_h_months']}m, med={pol_row['freq_medium_months']}m, low={pol_row['freq_low_months']}m. "
+            f"Ceiling={pol_row['regulatory_ceiling_months']}m. OTP TTL={pol_row['otp_ttl_minutes']}m, session={pol_row['session_timeout_minutes']}m."
+        )
+        stats["governance_chunks"] += await _insert_chunks_fast(session, source_type="POLICY", source_ref=f"POLICY-v{pol_row['version']}", title=f"{pol_row['bank_name']} Policy Config", content=ptxt)
+
+    # 3. Index Audits, Observations, Action Plans, RCAs
+    for a in (await session.execute(select(Audit))).scalars().all():
+        txt = (
+            f"Audit {a.display_id}: {a.audit_title}. Status={a.status}. "
+            f"Score={a.control_health_score or 'PENDING'}, Rating={a.report_rating or 'DRAFT'}. SPOC={a.audit_spoc_email}."
+        )
+        stats["audit_chunks"] += await _insert_chunks_fast(session, source_type="AUDIT", source_ref=a.display_id, title=a.audit_title, content=txt, audit_id=a.id)
+
+    for o in (await session.execute(select(Observation))).scalars().all():
+        txt = (
+            f"Observation {o.display_id} [Severity {o.severity}]: {o.title}. Status={o.status}. "
+            f"Owner={o.observation_owner_email}. Condition: {o.criteria_condition}. Recommendation: {o.recommendation}"
+        )
+        stats["audit_chunks"] += await _insert_chunks_fast(session, source_type="OBSERVATION", source_ref=o.display_id, title=o.title, content=txt, audit_id=o.audit_id)
+
+    for act in (await session.execute(select(ActionPlan))).scalars().all():
+        txt = (
+            f"Action Plan {act.display_id}: {act.action_description}. Status={act.status}. "
+            f"Owner={act.action_owner_email}, Dept={act.department}, Target={act.target_date}."
+        )
+        stats["audit_chunks"] += await _insert_chunks_fast(session, source_type="ACTION_PLAN", source_ref=act.display_id, title=act.action_description[:120], content=txt)
+
+    for rca in (await session.execute(select(ObservationRca))).scalars().all():
+        txt = f"RCA {rca.display_id} ({rca.category}): {rca.why_summary}. Promoted={rca.promoted_cause_display_id or 'None'}."
+        stats["audit_chunks"] += await _insert_chunks_fast(session, source_type="RCA", source_ref=rca.display_id, title=f"RCA {rca.category}", content=txt)
+
+    # 4. Bulk-index Library (CAU, RSK, CTR, IND, CHK) via fast SQL INSERT ... SELECT
+    stats["library_chunks"] += await _bulk_index_library(session)
+
+    await session.commit()
+    stats["total_chunks"] = sum(stats.values())
+    return stats
+
+
+async def _insert_chunks_fast(
+    session: AsyncSession,
+    *,
+    source_type: str,
+    source_ref: str,
+    title: str,
+    content: str,
+    audit_id: int | None = None,
+) -> int:
+    chunks = _chunk_text(content)
+    for idx, ch in enumerate(chunks):
+        await session.execute(
+            text(
+                "INSERT INTO ai_doc_chunks (source_type, source_ref, audit_id, title, chunk_index, content, search_vec) "
+                "VALUES (:st, :sr, :aid, :title, :idx, :content, to_tsvector('english', :vec_text))"
+            ),
+            {
+                "st": source_type,
+                "sr": source_ref,
+                "aid": audit_id,
+                "title": title[:240],
+                "idx": idx,
+                "content": ch,
+                "vec_text": f"{source_ref} {title} {ch}",
+            },
+        )
+    return len(chunks)
+
+
+async def _bulk_index_library(session: AsyncSession) -> int:
+    sqls = [
+        """
+        INSERT INTO ai_doc_chunks (source_type, source_ref, title, chunk_index, content, search_vec)
+        SELECT 'CAU', display_id, LEFT(title, 240), 0,
+               'Cause ' || display_id || ' [' || category || ']: ' || title || ' ' || COALESCE(description, ''),
+               to_tsvector('english', display_id || ' ' || category || ' ' || title || ' ' || COALESCE(description, ''))
+        FROM master_causes
+        """,
+        """
+        INSERT INTO ai_doc_chunks (source_type, source_ref, title, chunk_index, content, search_vec)
+        SELECT 'RSK', display_id, LEFT(risk_event, 240), 0,
+               'Risk ' || display_id || ': ' || risk_statement,
+               to_tsvector('english', display_id || ' ' || risk_statement)
+        FROM master_risks
+        """,
+        """
+        INSERT INTO ai_doc_chunks (source_type, source_ref, title, chunk_index, content, search_vec)
+        SELECT 'CTR', display_id, LEFT(control_title, 240), 0,
+               'Control ' || display_id || ' [' || control_type || '/' || automation_level || ']: ' || control_title || ' ' || control_description,
+               to_tsvector('english', display_id || ' ' || control_type || ' ' || control_title || ' ' || control_description)
+        FROM master_controls
+        """,
+        """
+        INSERT INTO ai_doc_chunks (source_type, source_ref, title, chunk_index, content, search_vec)
+        SELECT 'IND_TPL', display_id, LEFT(title, 240), 0,
+               'Indent Template ' || display_id || ': ' || title || ' ' || request_description,
+               to_tsvector('english', display_id || ' ' || title || ' ' || request_description)
+        FROM master_indent_templates
+        """,
+        """
+        INSERT INTO ai_doc_chunks (source_type, source_ref, title, chunk_index, content, search_vec)
+        SELECT 'CHK_TPL', display_id, LEFT(step_title, 240), 0,
+               'Checklist ' || display_id || ' [' || test_type || ']: ' || step_title || ' ' || test_procedure,
+               to_tsvector('english', display_id || ' ' || step_title || ' ' || test_procedure)
+        FROM master_checklist_templates
+        """,
+    ]
+    total = 0
+    for q in sqls:
+        res = await session.execute(text(q))
+        total += int(res.rowcount or 0)
+    return total
+
+
+async def hybrid_rag_search(
+    session: AsyncSession,
+    *,
+    query: str,
+    audit_id: int | None = None,
+    source_type: str | None = None,
+    top_k: int = 8,
+) -> list[dict[str, Any]]:
+    """Combine PostgreSQL tsvector BM25-like ranking + TF-IDF cosine via Reciprocal Rank Fusion."""
+    q_clean = (query or "").strip()
+    if not q_clean:
+        return []
+
+    # 1. PostgreSQL FTS candidate retrieval (fully parameterized)
+    fts_rows = (
+        await session.execute(
+            text(
+                "SELECT id, source_type, source_ref, title, content, "
+                "ts_rank_cd(search_vec, websearch_to_tsquery('english', :q)) AS rank "
+                "FROM ai_doc_chunks "
+                "WHERE (CAST(:aid AS integer) IS NULL OR audit_id = CAST(:aid AS integer)) "
+                "  AND (CAST(:st AS text) IS NULL OR source_type = CAST(:st AS text)) "
+                "  AND search_vec @@ websearch_to_tsquery('english', :q) "
+                "ORDER BY rank DESC LIMIT 40"
+            ),
+            {"q": q_clean, "aid": audit_id, "st": source_type},
+        )
+    ).mappings().all()
+
+    # Fallback ILIKE if natural-language query has strict stem mismatch
+    if not fts_rows:
+        tokens = _tokenize(q_clean)[:4]
+        if tokens:
+            stmt = select(
+                AiDocChunk.id,
+                AiDocChunk.source_type,
+                AiDocChunk.source_ref,
+                AiDocChunk.title,
+                AiDocChunk.content,
+            ).where(or_(*[AiDocChunk.content.ilike(f"%{tok}%") for tok in tokens]))
+            if audit_id is not None:
+                stmt = stmt.where(AiDocChunk.audit_id == audit_id)
+            if source_type:
+                stmt = stmt.where(AiDocChunk.source_type == source_type)
+            fts_rows = (await session.execute(stmt.limit(40))).mappings().all()
+
+    if not fts_rows:
+        return []
+
+    # 2. Compute TF-IDF cosine over candidates
+    q_tokens = _tokenize(q_clean)
+    doc_toks = [_tokenize(r["content"]) for r in fts_rows]
+    n_docs = len(fts_rows)
+    df: Counter[str] = Counter()
+    for toks in doc_toks:
+        for t in set(toks):
+            df[t] += 1
+
+    def tfidf_vec(toks: list[str]) -> dict[str, float]:
+        tf = Counter(toks)
+        return {t: (1.0 + math.log(c)) * (math.log((n_docs + 1) / (df.get(t, 0) + 1)) + 1.0) for t, c in tf.items()}
+
+    qv = tfidf_vec(q_tokens)
+    qnorm = math.sqrt(sum(v * v for v in qv.values())) or 1.0
+
+    cos_scores: dict[int, float] = {}
+    for row, dt in zip(fts_rows, doc_toks, strict=True):
+        dv = tfidf_vec(dt)
+        dnorm = math.sqrt(sum(v * v for v in dv.values())) or 1.0
+        cos_scores[int(row["id"])] = sum(qv[t] * dv.get(t, 0.0) for t in qv) / (qnorm * dnorm)
+
+    # 3. Reciprocal Rank Fusion
+    fts_order = {int(r["id"]): idx + 1 for idx, r in enumerate(fts_rows)}
+    cos_order = {rid: idx + 1 for idx, (rid, _) in enumerate(sorted(cos_scores.items(), key=lambda x: x[1], reverse=True))}
+
+    ranked = sorted(
+        fts_rows,
+        key=lambda r: (1.0 / (RRF_K + fts_order[int(r["id"])])) + (1.0 / (RRF_K + cos_order[int(r["id"])])),
+        reverse=True,
+    )[:top_k]
+
+    return [
+        {
+            "source_type": r["source_type"],
+            "source_ref": r["source_ref"],
+            "title": r["title"],
+            "excerpt": r["content"][:420],
+        }
+        for r in ranked
+    ]

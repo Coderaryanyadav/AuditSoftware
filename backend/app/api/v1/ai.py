@@ -1,11 +1,21 @@
-from fastapi import APIRouter, Depends, Request
+"""PRAMAAN Local AI Intelligence Router (Aegis-inspired Hybrid RAG + Discrepancy + Drafting)."""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
+from app.core.ai_security import inspect_prompt_injection, redact_pii_for_prompt
 from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
-from app.core.llm_client import invoke_llm_json
+from app.core.discrepancy import analyze_audit_discrepancies
+from app.core.llm_client import check_llm_status, generate_rag_answer, invoke_llm_json
+from app.core.rag_engine import hybrid_rag_search, index_entire_project
+from app.models.ai_rag import AiDocChunk
+from app.models.modules import AuditChecklist, AuditIndent
+from app.models.rbia import ActionPlan, Audit, Observation
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -19,6 +29,132 @@ class CircularParseIn(BaseModel):
 class RefineMapIn(BaseModel):
     observation_title: str = Field(min_length=1, max_length=240)
     raw_action_plan: str = Field(min_length=1, max_length=4000)
+
+
+class AskAiIn(BaseModel):
+    question: str = Field(min_length=2, max_length=1000)
+    audit_id: int | None = None
+    source_type: str | None = Field(default=None, max_length=32)
+    top_k: int = Field(default=8, ge=1, le=20)
+
+
+@router.get("/status")
+async def ai_status(
+    _principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    llm = await check_llm_status()
+    total_chunks = (await session.execute(select(func.count(AiDocChunk.id)))).scalar_one()
+    by_type = dict((await session.execute(select(AiDocChunk.source_type, func.count()).group_by(AiDocChunk.source_type))).all())
+    return {**llm, "indexed_chunks": total_chunks, "chunks_by_type": by_type}
+
+
+@router.post("/index-all")
+async def ai_index_all(
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role not in ("HIA_CAE", "Audit_Manager", "Auditor"):
+        raise HTTPException(status_code=403, detail="Only audit-function staff may rebuild the AI index.")
+    stats = await index_entire_project(session)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AI",
+        action_type="AI_ACTION",
+        record_id="RAG_INDEX_ALL",
+        new_value_json=stats,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, **stats}
+
+
+@router.post("/ask")
+async def ai_ask(
+    payload: AskAiIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    clean_q = redact_pii_for_prompt(payload.question.strip())
+    flagged = inspect_prompt_injection(clean_q)
+    if flagged:
+        raise HTTPException(status_code=400, detail="Input blocked by prompt-injection safety guardrail.")
+
+    sources = await hybrid_rag_search(
+        session,
+        query=clean_q,
+        audit_id=payload.audit_id,
+        source_type=payload.source_type,
+        top_k=payload.top_k,
+    )
+    answer, provider = await generate_rag_answer(clean_q, sources)
+
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AI",
+        action_type="AI_ACTION",
+        record_id="ASK_PRAMAAN",
+        new_value_json={"provider": provider, "source_count": len(sources), "audit_id": payload.audit_id},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"answer": answer, "provider": provider, "sources": sources}
+
+
+@router.post("/audits/{audit_id}/discrepancies")
+async def audit_discrepancies(
+    audit_id: int,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud:
+        raise HTTPException(status_code=404, detail="Audit not found.")
+
+    docs: list[dict[str, str]] = [
+        {"doc_id": aud.display_id, "title": f"Audit {aud.display_id}", "text": f"{aud.audit_title} start={aud.start_date} target={aud.target_end_date}"},
+    ]
+    for o in (await session.execute(select(Observation).where(Observation.audit_id == audit_id))).scalars().all():
+        docs.append({
+            "doc_id": o.display_id,
+            "title": f"Observation {o.display_id}: {o.title}",
+            "text": f"{o.title}. {o.criteria_condition}. {o.recommendation}. due={o.due_date or ''}",
+        })
+        for act in (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == o.id))).scalars().all():
+            docs.append({
+                "doc_id": act.display_id,
+                "title": f"Action {act.display_id}",
+                "text": f"{act.action_description}. {act.management_comments or ''}. target={act.target_date}",
+            })
+    for ind in (await session.execute(select(AuditIndent).where(AuditIndent.audit_id == audit_id))).scalars().all():
+        docs.append({"doc_id": ind.display_id, "title": f"Indent {ind.display_id}", "text": f"{ind.title}. {ind.request_description}"})
+    for chk in (await session.execute(select(AuditChecklist).where(AuditChecklist.audit_id == audit_id))).scalars().all():
+        docs.append({"doc_id": chk.display_id, "title": f"Checklist {chk.display_id}", "text": f"{chk.step_title}. {chk.notes or ''}"})
+
+    findings = analyze_audit_discrepancies(docs)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AI",
+        action_type="AI_ACTION",
+        record_id=aud.display_id,
+        audit_id_context=aud.display_id,
+        new_value_json={"discrepancies_found": len(findings)},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"audit_display_id": aud.display_id, "documents_scanned": len(docs), "discrepancies": findings}
 
 
 @router.post("/draft-crcic")

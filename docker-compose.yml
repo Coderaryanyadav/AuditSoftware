@@ -76,6 +76,7 @@ services:
       - "127.0.0.1:8000:8000"
     volumes:
       - rbia_uploads:/app/uploads
+      - ./RBI:/app/RBI:ro
     networks:
       - app_net
       - db_net
