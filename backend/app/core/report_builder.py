@@ -362,6 +362,34 @@ def build_acb_governance_pdf(
         story.append(Paragraph(_safe(f"{tab_key} — {tab_title}"), h1))
         kpis, tables = _flatten_metrics(data)
 
+        # Add crisp ReportLab vector bar chart for numeric KPIs (Decimal only)
+        from decimal import Decimal, InvalidOperation
+
+        from reportlab.graphics.charts.barcharts import VerticalBarChart
+        from reportlab.graphics.shapes import Drawing
+
+        pdf_num_kpis: list[tuple[str, Decimal]] = []
+        for mk, mv in kpis:
+            try:
+                pdf_num_kpis.append((mk[:16], Decimal(str(mv).replace(",", ""))))
+            except (InvalidOperation, ValueError):
+                continue
+        if len(pdf_num_kpis) >= 2:
+            d = Drawing(520, 125)
+            bc = VerticalBarChart()
+            bc.x = 30
+            bc.y = 24
+            bc.height = 88
+            bc.width = 460
+            bc.data = [[int(x[1]) for x in pdf_num_kpis[:6]]]
+            bc.categoryAxis.categoryNames = [x[0] for x in pdf_num_kpis[:6]]
+            bc.categoryAxis.labels.fontSize = 7
+            bc.valueAxis.valueMin = 0
+            bc.bars[0].fillColor = navy
+            d.add(bc)
+            story.append(d)
+            story.append(Spacer(1, 3 * mm))
+
         if kpis:
             rows = [[Paragraph("Metric", hdr_style), Paragraph("Value", hdr_style)]]
             for mk, mv in kpis[:14]:
