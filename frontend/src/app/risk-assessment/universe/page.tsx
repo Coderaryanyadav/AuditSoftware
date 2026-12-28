@@ -442,8 +442,25 @@ export default function AuditUniversePage() {
                         <td className="border border-slate-300 bg-[#E6F4EA] px-1 py-1 text-center font-mono font-bold text-[#1E4E3D]">
                           {row.inherent_rating}
                         </td>
-                        <td className="border border-slate-300 bg-[#FFFBEB] px-1 py-1 text-center font-mono tabular-nums text-slate-700">
-                          {row.prior_inh || "—"}
+                        <td className="border border-slate-300 bg-[#FFFBEB] p-0.5 text-center">
+                          <input
+                            key={`pi-${row.entity_id}-${row.prior_inh}`}
+                            disabled={readOnly}
+                            type="number"
+                            step="0.01"
+                            min="1.00"
+                            max="3.00"
+                            defaultValue={row.prior_inh}
+                            placeholder="—"
+                            onBlur={(e) => {
+                              const v = e.target.value.trim();
+                              if (v !== (row.prior_inh || "")) patchRow(row, { prior_inh: v });
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                            }}
+                            className="h-6 w-14 border border-slate-200 bg-white text-center font-mono text-[10px] tabular-nums text-slate-800 focus:border-[#1E4E3D] focus:outline-none disabled:bg-transparent"
+                          />
                         </td>
                         <td className={`border border-slate-300 bg-[#E6F4EA] px-1 py-1 text-center font-mono text-[10px] ${row.inherent_trend === "Increasing" ? "font-bold text-rose-700" : "text-[#1E4E3D]"}`}>
                           {row.inherent_trend}
@@ -472,8 +489,25 @@ export default function AuditUniversePage() {
                         <td className="border border-slate-300 bg-[#EBF8FF] px-1 py-1 text-center font-mono font-bold text-[#1A365D]">
                           {row.control_rating}
                         </td>
-                        <td className="border border-slate-300 bg-[#FFFBEB] px-1 py-1 text-center font-mono tabular-nums text-slate-700">
-                          {row.prior_ctl || "—"}
+                        <td className="border border-slate-300 bg-[#FFFBEB] p-0.5 text-center">
+                          <input
+                            key={`pc-${row.entity_id}-${row.prior_ctl}`}
+                            disabled={readOnly}
+                            type="number"
+                            step="0.01"
+                            min="1.00"
+                            max="3.00"
+                            defaultValue={row.prior_ctl}
+                            placeholder="—"
+                            onBlur={(e) => {
+                              const v = e.target.value.trim();
+                              if (v !== (row.prior_ctl || "")) patchRow(row, { prior_ctl: v });
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                            }}
+                            className="h-6 w-14 border border-slate-200 bg-white text-center font-mono text-[10px] tabular-nums text-slate-800 focus:border-[#1A365D] focus:outline-none disabled:bg-transparent"
+                          />
                         </td>
                         <td className={`border border-slate-300 bg-[#EBF8FF] px-1 py-1 text-center font-mono text-[10px] ${row.control_trend === "Increasing" ? "font-bold text-rose-700" : "text-[#1A365D]"}`}>
                           {row.control_trend}

@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import Principal, require_audit_function
 from app.core.database import get_db
@@ -92,16 +93,32 @@ def _discovery_fy_from_entity(entity: AuditEntity, latest_era: EntityRiskAssessm
     return "FY 2627"
 
 
-def _status_from_db(entity: AuditEntity, latest_audit: Audit | None) -> str:
+def _fy_label_from_display_id(display_id: str | None) -> str | None:
+    """Convert 'AUD-2026-000000001' -> 'FY 2627'."""
+    if not display_id:
+        return None
+    parts = display_id.strip().split("-")
+    if len(parts) >= 2 and len(parts[1]) == 4 and parts[1].isdigit():
+        y = int(parts[1])
+        return f"FY {y % 100:02d}{(y + 1) % 100:02d}"
+    return None
+
+
+def _status_from_db(entity: AuditEntity, latest_audit: Audit | None, active_fy: str) -> str:
+    """Resolve execution status strictly for the selected `active_fy` so FY 2627 audits never leak into future years."""
     custom = entity.custom_data or {}
-    override = str(custom.get("v10_execution_status") or "").strip()
-    if override in LEDGER_STATUS_OPTIONS:
-        return override
+    by_fy = custom.get("v10_status_by_fy")
+    if isinstance(by_fy, dict):
+        fy_override = str(by_fy.get(active_fy) or "").strip()
+        if fy_override in LEDGER_STATUS_OPTIONS:
+            return fy_override
     if latest_audit is not None:
-        if latest_audit.status == "FINALIZED":
-            return "Completed"
-        if latest_audit.status in ("SCOPING", "FIELDWORK", "REPORTING"):
-            return "In Progress"
+        audit_fy = _fy_label_from_display_id(latest_audit.display_id)
+        if audit_fy == active_fy:
+            if latest_audit.status == "FINALIZED":
+                return "Completed"
+            if latest_audit.status in ("SCOPING", "FIELDWORK", "REPORTING"):
+                return "In Progress"
     return "Planned"
 
 
@@ -208,9 +225,22 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
 
         scores = _extract_scores(ent, latest_era)
         disc_fy = _discovery_fy_from_entity(ent, latest_era)
-        exec_status = _status_from_db(ent, latest_audit)
+        exec_status = _status_from_db(ent, latest_audit, fy)
 
         custom = ent.custom_data or {}
+        custom_prior_inh = custom.get("v10_prior_inh")
+        custom_prior_ctl = custom.get("v10_prior_ctl")
+        prior_inh_val = (
+            f"{q2(prior_era.inherent_numeric_score):.2f}"
+            if prior_era
+            else (str(custom_prior_inh).strip() if custom_prior_inh not in (None, "") else None)
+        )
+        prior_ctl_val = (
+            f"{q2(prior_era.control_numeric_score):.2f}"
+            if prior_era
+            else (str(custom_prior_ctl).strip() if custom_prior_ctl not in (None, "") else None)
+        )
+
         qtr = str(
             custom.get("v10_target_qtr")
             or (latest_era.last_audited_quarter if latest_era else None)
@@ -230,15 +260,15 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
             "p6": scores[6],
             "p3": scores[3],
             "p9": scores[9],
-            "prior_inh": f"{q2(prior_era.inherent_numeric_score):.2f}" if prior_era else None,
+            "prior_inh": prior_inh_val,
             "p1": scores[1],
             "p4": scores[4],
             "p5": scores[5],
             "p7": scores[7],
-            "prior_ctl": f"{q2(prior_era.control_numeric_score):.2f}" if prior_era else None,
+            "prior_ctl": prior_ctl_val,
             "target_qtr": qtr,
             "execution_status": exec_status,
-            "audit_id": latest_audit.display_id.strip() if latest_audit else None,
+            "audit_id": latest_audit.display_id.strip() if (latest_audit and _fy_label_from_display_id(latest_audit.display_id) == fy) else None,
         })
 
     return compute_v10_workbook(rows, active_fy=fy, config=cfg)
@@ -267,6 +297,8 @@ class UniverseUpdatePayload(BaseModel):
     p4: int | None = Field(default=None, ge=1, le=3)
     p5: int | None = Field(default=None, ge=1, le=3)
     p7: int | None = Field(default=None, ge=1, le=3)
+    prior_inh: str | None = None
+    prior_ctl: str | None = None
     target_qtr: str | None = None
     execution_status: str | None = None
 
@@ -447,8 +479,29 @@ async def update_v10_entity(
         st = str(data["execution_status"]).strip()
         if st not in LEDGER_STATUS_OPTIONS:
             raise HTTPException(status_code=422, detail=f"Invalid execution_status '{st}'.")
-        custom["v10_execution_status"] = st
+        by_fy = dict(custom.get("v10_status_by_fy") or {})
+        by_fy[active_fy.strip().upper()] = st
+        custom["v10_status_by_fy"] = by_fy
+    if "prior_inh" in data:
+        val = str(data["prior_inh"] or "").strip()
+        if val == "":
+            custom.pop("v10_prior_inh", None)
+        else:
+            p_dec = q2(Decimal(val))
+            if p_dec < Decimal("1.00") or p_dec > Decimal("3.00"):
+                raise HTTPException(status_code=422, detail="Prior Inherent Score must be between 1.00 and 3.00.")
+            custom["v10_prior_inh"] = f"{p_dec:.2f}"
+    if "prior_ctl" in data:
+        val = str(data["prior_ctl"] or "").strip()
+        if val == "":
+            custom.pop("v10_prior_ctl", None)
+        else:
+            p_dec = q2(Decimal(val))
+            if p_dec < Decimal("1.00") or p_dec > Decimal("3.00"):
+                raise HTTPException(status_code=422, detail="Prior Control Score must be between 1.00 and 3.00.")
+            custom["v10_prior_ctl"] = f"{p_dec:.2f}"
     entity.custom_data = custom
+    flag_modified(entity, "custom_data")
 
     # Persist updated P1..P9 scores directly into PostgreSQL entity_risk_assessments
     score_updates = {int(k[1:]): v for k, v in data.items() if k in ("p8", "p2", "p6", "p3", "p9", "p1", "p4", "p5", "p7") and v is not None}
@@ -633,8 +686,11 @@ async def update_v10_ledger_status(
         raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
 
     custom = dict(entity.custom_data or {})
-    custom["v10_execution_status"] = st
+    by_fy = dict(custom.get("v10_status_by_fy") or {})
+    by_fy[active_fy.strip().upper()] = st
+    custom["v10_status_by_fy"] = by_fy
     entity.custom_data = custom
+    flag_modified(entity, "custom_data")
     await session.commit()
     return await _build_live_workbook(session, active_fy)
 

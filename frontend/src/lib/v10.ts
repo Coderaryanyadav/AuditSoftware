@@ -128,8 +128,8 @@ export interface V10Workbook {
 }
 
 export function getSavedV10Fy(): string {
-  if (typeof window === "undefined") return "FY 2728";
-  return window.localStorage.getItem("pramaan_v10_active_fy") || "FY 2728";
+  if (typeof window === "undefined") return "FY 2627";
+  return window.localStorage.getItem("pramaan_v10_active_fy") || "FY 2627";
 }
 
 export function saveV10Fy(fy: string): void {
