@@ -2,7 +2,6 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
-import { PageHeader } from "@/components/ui/PageHeader";
 import { apiFetch } from "@/lib/api";
 
 interface AiStatus {
@@ -22,8 +21,6 @@ interface RagSource {
   excerpt: string;
   relevance_pct?: number;
   matched_terms?: string[];
-  exact_id_match?: boolean;
-  chunk_index?: number;
 }
 
 interface AskResponse {
@@ -32,6 +29,7 @@ interface AskResponse {
   grounding?: string;
   unverified_citations?: string[];
   sources: RagSource[];
+  follow_ups?: string[];
 }
 
 interface ChatTurn {
@@ -40,8 +38,8 @@ interface ChatTurn {
   answer: string;
   provider: string;
   grounding: string;
-  unverified_citations: string[];
   sources: RagSource[];
+  follow_ups: string[];
   timestamp: string;
 }
 
@@ -66,7 +64,6 @@ interface DiscrepancyItem {
   source_a: DiscrepancySource;
   source_b: DiscrepancySource;
   limitations?: string;
-  review_status?: string;
 }
 
 interface DiscrepancyResponse {
@@ -81,25 +78,48 @@ const SOURCE_TYPE_OPTIONS = [
   { value: "CAU", label: "Causes (CAU)" },
   { value: "RSK", label: "Risks (RSK)" },
   { value: "CTR", label: "Controls (CTR)" },
-  { value: "IND_TPL", label: "Indent Templates" },
-  { value: "CHK_TPL", label: "Checklist Templates" },
   { value: "ENTITY", label: "Entities" },
   { value: "AUDIT", label: "Audits" },
   { value: "OBSERVATION", label: "Observations" },
   { value: "ACTION_PLAN", label: "Action Plans" },
   { value: "STANDARD", label: "Standards" },
-  { value: "METHODOLOGY", label: "Methodologies" },
   { value: "POLICY", label: "Bank Policy" },
 ];
 
-const SAMPLE_QUESTIONS = [
-  "What are the controls for stale privileged accounts in CBS?",
-  "Summarize open observations for Mumbai Fort branch",
-  "What does RBI say about digital payment security controls?",
-  "What is our bank policy for audit frequency cycles?",
+const STARTER_CARDS = [
+  {
+    title: "Audit Plan Execution",
+    prompt: "How many audit plans are executed?",
+    desc: "Live counts of planned, in-progress & finalized audits",
+  },
+  {
+    title: "Full Bank Overview",
+    prompt: "Give me a full bank audit overview",
+    desc: "Entities, ERAs, plans, audits, observations & actions",
+  },
+  {
+    title: "High-Severity Findings",
+    prompt: "Show open High-severity observations",
+    desc: "Open H-rated findings with due dates & owners",
+  },
+  {
+    title: "Overdue Action Plans",
+    prompt: "Which action plans are overdue?",
+    desc: "Check pending remediation past target date",
+  },
+  {
+    title: "Guide Me (Workflow)",
+    prompt: "Guide me through the full RBIA workflow",
+    desc: "Step-by-step walkthrough across PRAMAAN modules",
+  },
+  {
+    title: "RBI Guidelines",
+    prompt: "What does RBI say about digital payment security controls?",
+    desc: "Search indexed RBI PDFs with exact page citations",
+  },
 ];
 
-/** Safe inline Markdown parser (**bold**, _italic_, `code`) — zero dangerouslySetInnerHTML. */
+/** Safe inline Markdown parser (**bold**, _italic_, `code`). */
 function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\b_[^_]+_\b)/g;
@@ -141,7 +161,7 @@ function renderInline(text: string): React.ReactNode[] {
   return nodes;
 }
 
-/** Clean ChatGPT-style structured Markdown renderer (headings, tables, lists, blockquotes). */
+/** ChatGPT-style structured Markdown renderer (headings, tables, ul/ol lists, blockquotes). */
 function StructuredMarkdown({ content }: { content: string }) {
   const lines = content.split("\n");
   const blocks: React.ReactNode[] = [];
@@ -149,20 +169,17 @@ function StructuredMarkdown({ content }: { content: string }) {
   let bKey = 0;
 
   while (i < lines.length) {
-    const line = lines[i];
-    const trimmed = line.trim();
-
+    const trimmed = lines[i].trim();
     if (!trimmed) {
       i++;
       continue;
     }
 
-    // Heading
     if (trimmed.startsWith("### ")) {
       blocks.push(
         <h3
           key={`h3-${bKey++}`}
-          className="mt-4 first:mt-0 border-b border-slate-100 pb-1 text-[14px] font-bold text-[#0F2540]"
+          className="mt-3.5 first:mt-0 border-b border-slate-100 pb-1 text-[13.5px] font-bold text-[#0F2540]"
         >
           {renderInline(trimmed.slice(4))}
         </h3>
@@ -170,17 +187,7 @@ function StructuredMarkdown({ content }: { content: string }) {
       i++;
       continue;
     }
-    if (trimmed.startsWith("## ")) {
-      blocks.push(
-        <h2 key={`h2-${bKey++}`} className="mt-4 first:mt-0 text-[15px] font-bold text-[#0F172A]">
-          {renderInline(trimmed.slice(3))}
-        </h2>
-      );
-      i++;
-      continue;
-    }
 
-    // Blockquote
     if (trimmed.startsWith("> ")) {
       blocks.push(
         <blockquote
@@ -194,7 +201,6 @@ function StructuredMarkdown({ content }: { content: string }) {
       continue;
     }
 
-    // Markdown table
     if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
       const tableLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith("|") && lines[i].trim().endsWith("|")) {
@@ -210,7 +216,7 @@ function StructuredMarkdown({ content }: { content: string }) {
         const headers = parseRow(tableLines[0]);
         const bodyRows = tableLines.slice(2).map(parseRow);
         blocks.push(
-          <div key={`tbl-${bKey++}`} className="my-2.5 overflow-x-auto rounded-lg border border-[#E5E9F0]">
+          <div key={`tbl-${bKey++}`} className="my-2 overflow-x-auto rounded-lg border border-[#E5E9F0]">
             <table className="min-w-full divide-y divide-[#E5E9F0] text-left text-xs">
               <thead className="bg-slate-50">
                 <tr>
@@ -225,7 +231,7 @@ function StructuredMarkdown({ content }: { content: string }) {
                 {bodyRows.map((row, ri) => (
                   <tr key={ri} className="hover:bg-slate-50/60">
                     {row.map((cell, ci) => (
-                      <td key={ci} className="px-3 py-2 align-top text-slate-700">
+                      <td key={ci} className="px-3 py-1.5 align-top text-slate-700">
                         {renderInline(cell)}
                       </td>
                     ))}
@@ -239,7 +245,22 @@ function StructuredMarkdown({ content }: { content: string }) {
       }
     }
 
-    // Bullet list
+    if (/^\d+\.\s/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+\.\s/, ""));
+        i++;
+      }
+      blocks.push(
+        <ol key={`ol-${bKey++}`} className="my-1.5 list-decimal space-y-1.5 pl-5 text-[13px] leading-relaxed text-slate-800">
+          {items.map((it, li) => (
+            <li key={li}>{renderInline(it)}</li>
+          ))}
+        </ol>
+      );
+      continue;
+    }
+
     if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
       const items: string[] = [];
       while (i < lines.length && (lines[i].trim().startsWith("- ") || lines[i].trim().startsWith("* "))) {
@@ -247,7 +268,7 @@ function StructuredMarkdown({ content }: { content: string }) {
         i++;
       }
       blocks.push(
-        <ul key={`ul-${bKey++}`} className="my-1.5 list-disc space-y-1.5 pl-5 text-[13px] leading-relaxed text-slate-800">
+        <ul key={`ul-${bKey++}`} className="my-1.5 list-disc space-y-1 pl-5 text-[13px] leading-relaxed text-slate-800">
           {items.map((it, li) => (
             <li key={li}>{renderInline(it)}</li>
           ))}
@@ -256,9 +277,8 @@ function StructuredMarkdown({ content }: { content: string }) {
       continue;
     }
 
-    // Paragraph
     blocks.push(
-      <p key={`p-${bKey++}`} className="my-1.5 text-[13px] leading-relaxed text-slate-800">
+      <p key={`p-${bKey++}`} className="my-1 text-[13px] leading-relaxed text-slate-800">
         {renderInline(trimmed)}
       </p>
     );
@@ -271,33 +291,34 @@ function StructuredMarkdown({ content }: { content: string }) {
 function groundingBadge(level: string) {
   switch ((level || "").toUpperCase()) {
     case "HIGH":
-      return { cls: "border-emerald-200 bg-emerald-50 text-emerald-800", label: "High Grounding · Verified" };
+      return { cls: "border-emerald-200 bg-emerald-50 text-emerald-800", label: "Verified · Exact" };
     case "MODERATE":
-      return { cls: "border-sky-200 bg-sky-50 text-sky-800", label: "Moderate Grounding" };
+      return { cls: "border-sky-200 bg-sky-50 text-sky-800", label: "Grounded" };
     case "LOW":
-      return { cls: "border-amber-200 bg-amber-50 text-amber-800", label: "Low Grounding · Verify Manually" };
+      return { cls: "border-amber-200 bg-amber-50 text-amber-800", label: "Low Match" };
     default:
-      return { cls: "border-rose-200 bg-rose-50 text-rose-800", label: "Insufficient Evidence" };
+      return { cls: "border-rose-200 bg-rose-50 text-rose-800", label: "Insufficient Data" };
   }
 }
 
 export default function AiAssistantPage() {
-  const [tab, setTab] = useState<"ask" | "discrepancy">("ask");
+  const [tab, setTab] = useState<"chat" | "discrepancy">("chat");
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [audits, setAudits] = useState<AuditSummary[]>([]);
   const [indexing, setIndexing] = useState(false);
-  const [indexMsg, setIndexMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Multi-turn chat state
+  // Chat state
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [question, setQuestion] = useState("");
   const [scopeAuditId, setScopeAuditId] = useState<string>("");
   const [sourceType, setSourceType] = useState<string>("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [asking, setAsking] = useState(false);
-  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const [expandedSrc, setExpandedSrc] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const scrollEndRef = useRef<HTMLDivElement>(null);
 
   // Discrepancy state
   const [checkAuditId, setCheckAuditId] = useState<string>("");
@@ -316,7 +337,7 @@ export default function AiAssistantPage() {
         setCheckAuditId(String(auds[0].id));
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load AI assistant status.");
+      setError(e instanceof Error ? e.message : "Failed to load AI status.");
     }
   }, [checkAuditId]);
 
@@ -325,41 +346,32 @@ export default function AiAssistantPage() {
   }, [loadMeta]);
 
   useEffect(() => {
-    if (turns.length > 0) {
-      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
+    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [turns.length, asking]);
 
   async function onReindex() {
     setError(null);
-    setIndexMsg(null);
+    setToast(null);
     setIndexing(true);
     try {
-      const res = await apiFetch<{
-        ok: boolean;
-        total_chunks: number;
-        rbi_pdf_chunks: number;
-        library_chunks: number;
-        audit_chunks: number;
-        governance_chunks: number;
-      }>("/api/v1/ai/index-all", { method: "POST" });
-      setIndexMsg(
-        `Indexed ${res.total_chunks.toLocaleString()} chunks (RBI PDFs: ${res.rbi_pdf_chunks}, Library: ${res.library_chunks}, Audits: ${res.audit_chunks}, Governance: ${res.governance_chunks}).`
-      );
+      const res = await apiFetch<{ total_chunks: number }>("/api/v1/ai/index-all", { method: "POST" });
+      setToast(`Index updated: ${res.total_chunks.toLocaleString()} chunks ready.`);
       await loadMeta();
+      setTimeout(() => setToast(null), 4000);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to rebuild knowledge index.");
+      setError(e instanceof Error ? e.message : "Failed to rebuild index.");
     } finally {
       setIndexing(false);
     }
   }
 
-  async function onAsk(e?: React.FormEvent, presetQuestion?: string) {
+  async function onAsk(e?: React.FormEvent, preset?: string) {
     if (e) e.preventDefault();
-    const q = (presetQuestion ?? question).trim();
-    if (q.length < 2) return;
+    const q = (preset ?? question).trim();
+    if (q.length < 2 || asking) return;
     setError(null);
     setAsking(true);
+    setFiltersOpen(false);
     try {
       const res = await apiFetch<AskResponse>("/api/v1/ai/ask", {
         method: "POST",
@@ -370,32 +382,34 @@ export default function AiAssistantPage() {
           top_k: 8,
         }),
       });
-      const turn: ChatTurn = {
-        id: `${Date.now()}`,
-        question: q,
-        answer: res.answer,
-        provider: res.provider,
-        grounding: res.grounding || (res.sources.length > 0 ? "MODERATE" : "INSUFFICIENT"),
-        unverified_citations: res.unverified_citations || [],
-        sources: res.sources,
-        timestamp: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
-      };
-      setTurns((prev) => [...prev, turn]);
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}`,
+          question: q,
+          answer: res.answer,
+          provider: res.provider,
+          grounding: res.grounding || (res.sources.length > 0 ? "MODERATE" : "INSUFFICIENT"),
+          sources: res.sources,
+          follow_ups: res.follow_ups || [],
+          timestamp: new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
+        },
+      ]);
       setQuestion("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "AI query failed.");
+      setError(err instanceof Error ? err.message : "Query failed.");
     } finally {
       setAsking(false);
     }
   }
 
-  async function onCopyAnswer(turn: ChatTurn) {
+  async function onCopy(turn: ChatTurn) {
     try {
       await navigator.clipboard.writeText(turn.answer);
       setCopiedId(turn.id);
-      setTimeout(() => setCopiedId(null), 1800);
+      setTimeout(() => setCopiedId(null), 1500);
     } catch {
-      // ignore clipboard errors in restricted browsers
+      // clipboard unavailable
     }
   }
 
@@ -416,317 +430,311 @@ export default function AiAssistantPage() {
     }
   }
 
-  function conflictBadge(conflictType: string) {
-    if ((conflictType || "").includes("MONETARY")) {
-      return "bg-rose-50 text-rose-700 border-rose-200";
-    }
-    return "bg-amber-50 text-amber-700 border-amber-200";
-  }
+  const activeFilterCount = (scopeAuditId ? 1 : 0) + (sourceType ? 1 : 0);
 
   return (
     <AppShell>
-      <div className="mx-auto max-w-5xl space-y-4">
-        <PageHeader
-          title="AI Assistant"
-          subtitle="Zero-hallucination, PII-redacted structured Q&A across RBI circulars, Library, audits, findings, and bank policy."
-          actions={
-            <div className="flex flex-wrap items-center gap-2">
-              {status && (
-                <span
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-                    status.llm_online
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                      : "border-sky-200 bg-sky-50 text-sky-800"
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      status.llm_online ? "bg-emerald-500" : "bg-sky-500"
-                    }`}
-                  />
-                  {status.llm_online ? `Local LLM: ${status.model}` : "Grounded Engine v2"}
-                </span>
-              )}
-              <span className="rounded-lg border border-[#E5E9F0] bg-white px-2.5 py-1.5 font-mono text-xs text-slate-700">
-                {status ? `${status.indexed_chunks.toLocaleString()} chunks` : "…"}
+      <div className="mx-auto flex h-[calc(100vh-5.5rem)] max-w-5xl flex-col">
+        {/* Compact Top Strip */}
+        <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E5E9F0] pb-2.5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTab("chat")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                tab === "chat"
+                  ? "bg-[#0F2540] text-white"
+                  : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab("discrepancy")}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                tab === "discrepancy"
+                  ? "bg-[#0F2540] text-white"
+                  : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Conflict Check
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {status && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E9F0] bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700">
+                <span className={`h-1.5 w-1.5 rounded-full ${status.llm_online ? "bg-emerald-500" : "bg-sky-500"}`} />
+                {status.llm_online ? status.model : "Live DB + RBI RAG"} · {status.indexed_chunks.toLocaleString()}
               </span>
-              {turns.length > 0 && tab === "ask" && (
-                <button
-                  type="button"
-                  onClick={() => setTurns([])}
-                  className="rounded-lg border border-[#E5E9F0] bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  New Chat
-                </button>
-              )}
+            )}
+            {turns.length > 0 && tab === "chat" && (
               <button
                 type="button"
-                onClick={onReindex}
-                disabled={indexing}
-                className="rounded-lg bg-[#0F2540] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-60"
+                onClick={() => setTurns([])}
+                className="rounded-lg border border-[#E5E9F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
               >
-                {indexing ? "Indexing…" : "Re-Index"}
+                New Chat
               </button>
-            </div>
-          }
-        />
+            )}
+            <button
+              type="button"
+              onClick={onReindex}
+              disabled={indexing}
+              className="rounded-lg border border-[#E5E9F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0F2540] hover:bg-slate-50 disabled:opacity-50"
+            >
+              {indexing ? "Syncing…" : "Re-Index"}
+            </button>
+          </div>
+        </div>
 
         {error && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800"
-          >
+          <div role="alert" className="mb-2 shrink-0 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
             {error}
           </div>
         )}
-
-        {indexMsg && (
-          <div
-            role="status"
-            className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800"
-          >
-            {indexMsg}
+        {toast && (
+          <div role="status" className="mb-2 shrink-0 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+            {toast}
           </div>
         )}
 
-        {/* Tabs */}
-        <div className="flex gap-2 border-b border-[#E5E9F0] pb-2">
-          <button
-            type="button"
-            onClick={() => setTab("ask")}
-            className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
-              tab === "ask"
-                ? "bg-[#0F2540] text-white"
-                : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            Ask PRAMAAN
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("discrepancy")}
-            className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition-colors ${
-              tab === "discrepancy"
-                ? "bg-[#0F2540] text-white"
-                : "border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
-            }`}
-          >
-            Discrepancy Checker
-          </button>
-        </div>
-
-        {tab === "ask" ? (
-          <div className="space-y-4">
-            {/* Conversation Thread */}
-            {turns.length === 0 ? (
-              <div className="rounded-xl border border-[#E5E9F0] bg-white p-6 text-center shadow-sm">
-                <div className="mx-auto mb-2 flex h-10 w-10 items-center justify-center rounded-xl bg-[#0F2540]/10 text-[#0F2540]">
-                  <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-                    <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" />
-                  </svg>
-                </div>
-                <h3 className="text-sm font-semibold text-[#0F172A]">Ask anything about PRAMAAN or RBI circulars</h3>
-                <p className="mt-1 text-xs text-slate-500">
-                  Every answer includes structured sections, exact database/PDF references, relevance scores, and verbatim source quotes.
-                </p>
-                <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  {SAMPLE_QUESTIONS.map((sq) => (
-                    <button
-                      key={sq}
-                      type="button"
-                      onClick={() => onAsk(undefined, sq)}
-                      className="rounded-full border border-[#E5E9F0] bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-700 hover:border-slate-300 hover:bg-slate-100"
-                    >
-                      {sq}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {turns.map((turn) => {
-                  const gBadge = groundingBadge(turn.grounding);
-                  return (
-                    <div key={turn.id} className="space-y-2.5">
-                      {/* User Message */}
-                      <div className="flex justify-end">
-                        <div className="max-w-[82%] rounded-2xl rounded-br-sm bg-[#0F2540] px-4 py-2.5 text-sm text-white shadow-sm">
-                          <div>{turn.question}</div>
-                          <div className="mt-1 text-right text-[10px] text-sky-200/80">{turn.timestamp}</div>
-                        </div>
-                      </div>
-
-                      {/* Assistant Response Card */}
-                      <div className="rounded-2xl rounded-tl-sm border border-[#E5E9F0] bg-white p-5 shadow-sm space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-bold text-[#0F2540]">PRAMAAN AI</span>
-                            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${gBadge.cls}`}>
-                              {gBadge.label}
-                            </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                              {turn.provider}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => onCopyAnswer(turn)}
-                            className="rounded-md border border-[#E5E9F0] bg-slate-50 px-2 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
-                          >
-                            {copiedId === turn.id ? "Copied" : "Copy"}
-                          </button>
-                        </div>
-
-                        <StructuredMarkdown content={turn.answer} />
-
-                        {turn.sources.length > 0 && (
-                          <div className="border-t border-slate-100 pt-3">
-                            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                              Verified Source Cards ({turn.sources.length})
-                            </div>
-                            <div className="space-y-1.5">
-                              {turn.sources.map((src, idx) => {
-                                const key = `${turn.id}-${idx}`;
-                                const open = !!expandedMap[key];
-                                return (
-                                  <div
-                                    key={key}
-                                    className="rounded-lg border border-[#E5E9F0] bg-[#F8FAFC]"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedMap((prev) => ({ ...prev, [key]: !prev[key] }))
-                                      }
-                                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-slate-100/70"
-                                    >
-                                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                        <span className="shrink-0 rounded bg-[#0F2540] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                                          [{src.citation_num ?? idx + 1}]
-                                        </span>
-                                        <span className="shrink-0 font-mono text-[11px] font-semibold text-slate-800">
-                                          {src.source_ref}
-                                        </span>
-                                        <span className="truncate text-slate-600">{src.title}</span>
-                                        {src.relevance_pct !== undefined && (
-                                          <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-700">
-                                            {src.relevance_pct}%
-                                          </span>
-                                        )}
-                                      </div>
-                                      <span className="shrink-0 text-[10px] font-medium text-slate-500">
-                                        {open ? "Hide" : "Quote"}
-                                      </span>
-                                    </button>
-                                    {open && (
-                                      <div className="border-t border-[#E5E9F0] bg-white px-3 py-2.5 text-xs space-y-1.5">
-                                        {src.origin && (
-                                          <div className="text-[11px] font-medium text-slate-500">
-                                            Origin: <span className="text-slate-700">{src.origin}</span>
-                                          </div>
-                                        )}
-                                        <p className="leading-relaxed text-slate-800">{src.excerpt}</p>
-                                        {src.matched_terms && src.matched_terms.length > 0 && (
-                                          <div className="flex flex-wrap gap-1 pt-1">
-                                            {src.matched_terms.map((t) => (
-                                              <span
-                                                key={t}
-                                                className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600"
-                                              >
-                                                {t}
-                                              </span>
-                                            ))}
-                                          </div>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                {asking && (
-                  <div className="rounded-2xl border border-[#E5E9F0] bg-white px-5 py-4 text-xs font-medium text-slate-500 shadow-sm">
-                    Searching verified PRAMAAN records & RBI circulars…
+        {tab === "chat" ? (
+          <>
+            {/* Scrollable Chat Thread */}
+            <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+              {turns.length === 0 ? (
+                <div className="flex h-full flex-col items-center justify-center py-6">
+                  <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#0F2540] text-sky-300 shadow-sm">
+                    <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                      <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" />
+                    </svg>
                   </div>
-                )}
-                <div ref={chatEndRef} />
-              </div>
-            )}
+                  <h1 className="text-lg font-bold text-[#0F172A]">What can I help you check today?</h1>
+                  <p className="mt-1 max-w-lg text-center text-xs text-slate-500">
+                    Ask live questions about your audits, plans, observations, action plans, workflows, or RBI circulars. Every answer cites exact database tables or PDF pages.
+                  </p>
 
-            {/* Composer */}
-            <form
-              onSubmit={onAsk}
-              className="sticky bottom-3 rounded-xl border border-[#E5E9F0] bg-white/95 p-3.5 shadow-md backdrop-blur-sm space-y-2.5"
-            >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <select
-                  aria-label="Scope"
-                  value={scopeAuditId}
-                  onChange={(e) => setScopeAuditId(e.target.value)}
-                  className="rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-slate-800 focus:border-[#0F2540] focus:bg-white focus:outline-none"
+                  <div className="mt-6 grid w-full max-w-3xl grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {STARTER_CARDS.map((card) => (
+                      <button
+                        key={card.title}
+                        type="button"
+                        onClick={() => onAsk(undefined, card.prompt)}
+                        className="group rounded-xl border border-[#E5E9F0] bg-white p-3.5 text-left shadow-sm transition-all hover:border-[#0F2540]/40 hover:shadow"
+                      >
+                        <div className="text-xs font-semibold text-[#0F2540] group-hover:text-sky-700">
+                          {card.title}
+                        </div>
+                        <div className="mt-1 text-[11px] leading-snug text-slate-500">{card.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4 pb-4">
+                  {turns.map((turn) => {
+                    const g = groundingBadge(turn.grounding);
+                    return (
+                      <div key={turn.id} className="space-y-2.5">
+                        {/* User Bubble */}
+                        <div className="flex justify-end">
+                          <div className="max-w-[78%] rounded-2xl rounded-br-sm bg-[#0F2540] px-4 py-2.5 text-[13px] text-white shadow-sm">
+                            <div>{turn.question}</div>
+                            <div className="mt-0.5 text-right text-[10px] text-sky-200/75">{turn.timestamp}</div>
+                          </div>
+                        </div>
+
+                        {/* Assistant Card */}
+                        <div className="flex gap-2.5">
+                          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#0F2540] text-sky-300">
+                            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" />
+                            </svg>
+                          </div>
+                          <div className="min-w-0 flex-1 rounded-2xl rounded-tl-sm border border-[#E5E9F0] bg-white p-4 shadow-sm space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${g.cls}`}>
+                                  {g.label}
+                                </span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                                  {turn.provider}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => onCopy(turn)}
+                                className="rounded border border-[#E5E9F0] bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+                              >
+                                {copiedId === turn.id ? "Copied" : "Copy"}
+                              </button>
+                            </div>
+
+                            <StructuredMarkdown content={turn.answer} />
+
+                            {/* Compact Expandable Sources */}
+                            {turn.sources.length > 0 && (
+                              <div className="border-t border-slate-100 pt-2.5">
+                                <div className="mb-1.5 flex flex-wrap gap-1.5">
+                                  {turn.sources.map((src, idx) => {
+                                    const key = `${turn.id}-${idx}`;
+                                    const open = !!expandedSrc[key];
+                                    return (
+                                      <button
+                                        key={key}
+                                        type="button"
+                                        onClick={() => setExpandedSrc((p) => ({ ...p, [key]: !p[key] }))}
+                                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-medium transition-colors ${
+                                          open
+                                            ? "border-[#0F2540] bg-[#0F2540] text-white"
+                                            : "border-[#E5E9F0] bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                        }`}
+                                      >
+                                        <span>[{src.citation_num ?? idx + 1}]</span>
+                                        <span className="max-w-[160px] truncate">{src.source_ref}</span>
+                                        {src.relevance_pct !== undefined && <span className="opacity-75">{src.relevance_pct}%</span>}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {turn.sources.map((src, idx) => {
+                                  const key = `${turn.id}-${idx}`;
+                                  if (!expandedSrc[key]) return null;
+                                  return (
+                                    <div key={`exp-${key}`} className="mt-1.5 rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] p-2.5 text-xs">
+                                      <div className="font-medium text-[#0F2540]">
+                                        [{src.citation_num ?? idx + 1}] {src.origin || src.source_type}
+                                      </div>
+                                      <p className="mt-1 text-slate-700">{src.excerpt}</p>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {/* Guided Follow-Up Suggestions */}
+                            {turn.follow_ups.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 border-t border-slate-100 pt-2.5">
+                                <span className="self-center text-[10px] font-semibold uppercase tracking-wide text-slate-400 mr-1">
+                                  Next:
+                                </span>
+                                {turn.follow_ups.map((fq) => (
+                                  <button
+                                    key={fq}
+                                    type="button"
+                                    onClick={() => onAsk(undefined, fq)}
+                                    className="rounded-full border border-sky-200 bg-sky-50/70 px-2.5 py-1 text-[11px] font-medium text-sky-900 hover:bg-sky-100"
+                                  >
+                                    {fq}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {asking && (
+                    <div className="flex items-center gap-2.5 text-xs text-slate-500">
+                      <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0F2540] text-sky-300">…</div>
+                      <span>Checking live PRAMAAN database & RBI circulars…</span>
+                    </div>
+                  )}
+                  <div ref={scrollEndRef} />
+                </div>
+              )}
+            </div>
+
+            {/* Slim Bottom ChatGPT-style Composer */}
+            <div className="relative mt-2 shrink-0">
+              {filtersOpen && (
+                <div className="mb-2 grid grid-cols-1 gap-2 rounded-xl border border-[#E5E9F0] bg-white p-3 shadow-lg sm:grid-cols-2">
+                  <select
+                    aria-label="Audit Scope"
+                    value={scopeAuditId}
+                    onChange={(e) => setScopeAuditId(e.target.value)}
+                    className="rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-slate-800"
+                  >
+                    <option value="">Scope: Entire Project + RBI PDFs</option>
+                    {audits.map((a) => (
+                      <option key={a.id} value={String(a.id)}>
+                        {a.display_id} — {a.entity_name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Source Filter"
+                    value={sourceType}
+                    onChange={(e) => setSourceType(e.target.value)}
+                    className="rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-slate-800"
+                  >
+                    {SOURCE_TYPE_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        Source: {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <form
+                onSubmit={onAsk}
+                className="flex items-center gap-2 rounded-2xl border border-[#CBD5E1] bg-white px-3 py-2 shadow-sm focus-within:border-[#0F2540] focus-within:ring-2 focus-within:ring-[#0F2540]/10"
+              >
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  title="Scope & source filters"
+                  className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition-colors ${
+                    activeFilterCount > 0 || filtersOpen
+                      ? "border-[#0F2540] bg-[#0F2540] text-white"
+                      : "border-[#E5E9F0] bg-slate-50 text-slate-600 hover:bg-slate-100"
+                  }`}
                 >
-                  <option value="">Scope: All Project + RBI PDFs</option>
-                  {audits.map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.display_id} — {a.entity_name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Source Filter"
-                  value={sourceType}
-                  onChange={(e) => setSourceType(e.target.value)}
-                  className="rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-slate-800 focus:border-[#0F2540] focus:bg-white focus:outline-none"
-                >
-                  {SOURCE_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      Source: {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="flex gap-2">
+                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path d="M4 6h16M7 12h10M10 18h4" strokeLinecap="round" />
+                  </svg>
+                  {activeFilterCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-sky-400 text-[9px] font-bold text-slate-900">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
                 <input
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
-                  placeholder="Ask a follow-up or paste an ID (e.g., AUD-2026-000000001, OBS-2026-000000001)…"
-                  className="flex-1 rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F2540] focus:bg-white focus:outline-none"
+                  placeholder="Ask anything — e.g. 'How many audit plans are executed?' or 'Guide me'"
+                  className="flex-1 bg-transparent px-1 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={asking || question.trim().length < 2}
-                  className="rounded-lg bg-[#0F2540] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-50"
+                  className="inline-flex h-8 items-center rounded-xl bg-[#0F2540] px-4 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-40"
                 >
-                  {asking ? "Thinking…" : "Send"}
+                  Send
                 </button>
-              </div>
-            </form>
-          </div>
+              </form>
+            </div>
+          </>
         ) : (
-          <div className="space-y-4">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto">
             <div className="flex flex-col gap-3 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:flex-row sm:items-end">
               <label className="flex-1 text-xs font-medium text-slate-600">
                 Select Audit Engagement
                 <select
                   value={checkAuditId}
                   onChange={(e) => setCheckAuditId(e.target.value)}
-                  className="mt-1 block w-full rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-3 py-2 text-xs text-slate-800 focus:border-[#0F2540] focus:bg-white focus:outline-none"
+                  className="mt-1 block w-full rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-3 py-2 text-xs text-slate-800"
                 >
-                  {audits.length === 0 ? (
-                    <option value="">No audits available</option>
-                  ) : (
-                    audits.map((a) => (
-                      <option key={a.id} value={String(a.id)}>
-                        {a.display_id} — {a.entity_name} ({a.audit_title})
-                      </option>
-                    ))
-                  )}
+                  {audits.map((a) => (
+                    <option key={a.id} value={String(a.id)}>
+                      {a.display_id} — {a.entity_name} ({a.audit_title})
+                    </option>
+                  ))}
                 </select>
               </label>
               <button
@@ -740,63 +748,38 @@ export default function AiAssistantPage() {
             </div>
 
             {scanResult && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between rounded-xl border border-[#E5E9F0] bg-white px-4 py-3 text-xs">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between rounded-xl border border-[#E5E9F0] bg-white px-4 py-2.5 text-xs">
                   <span className="font-semibold text-[#0F172A]">
                     {scanResult.audit_display_id}: {scanResult.discrepancies.length} conflict(s) found
                   </span>
-                  <span className="text-slate-500">
-                    Scanned {scanResult.documents_scanned} document(s)
-                  </span>
+                  <span className="text-slate-500">Scanned {scanResult.documents_scanned} document(s)</span>
                 </div>
-
                 {scanResult.discrepancies.length === 0 ? (
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-6 text-center text-xs font-medium text-emerald-800">
-                    No conflicting dates or INR monetary figures detected across this audit&apos;s narrative text.
+                    No conflicting dates or INR monetary figures found in this audit&apos;s narrative text.
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {scanResult.discrepancies.map((d, i) => (
-                      <div
-                        key={d.id || `${d.source_a.doc_id}-${d.source_b.doc_id}-${i}`}
-                        className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm space-y-3"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${conflictBadge(
-                              d.conflict_type
-                            )}`}
-                          >
-                            {d.conflict_type}
-                          </span>
-                          <span className="text-xs font-semibold text-[#0F172A]">{d.explanation}</span>
-                        </div>
-                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                            <div className="font-mono text-[11px] font-semibold text-[#0F2540]">
-                              {d.source_a.doc_id}
-                            </div>
-                            <div className="text-[11px] font-medium text-slate-600">
-                              {d.source_a.title}
-                            </div>
-                            <p className="mt-1.5 text-xs text-slate-800">{d.source_a.quote}</p>
-                          </div>
-                          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                            <div className="font-mono text-[11px] font-semibold text-[#0F2540]">
-                              {d.source_b.doc_id}
-                            </div>
-                            <div className="text-[11px] font-medium text-slate-600">
-                              {d.source_b.title}
-                            </div>
-                            <p className="mt-1.5 text-xs text-slate-800">{d.source_b.quote}</p>
-                          </div>
-                        </div>
-                        {d.limitations && (
-                          <div className="text-[11px] text-slate-500">{d.limitations}</div>
-                        )}
+                  scanResult.discrepancies.map((d, i) => (
+                    <div key={d.id || i} className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800">
+                          {d.conflict_type}
+                        </span>
+                        <span className="text-xs font-semibold text-[#0F172A]">{d.explanation}</span>
                       </div>
-                    ))}
-                  </div>
+                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
+                          <div className="font-mono text-[10px] font-semibold text-[#0F2540]">{d.source_a.doc_id}</div>
+                          <p className="mt-1 text-slate-800">{d.source_a.quote}</p>
+                        </div>
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs">
+                          <div className="font-mono text-[10px] font-semibold text-[#0F2540]">{d.source_b.doc_id}</div>
+                          <p className="mt-1 text-slate-800">{d.source_b.quote}</p>
+                        </div>
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
             )}

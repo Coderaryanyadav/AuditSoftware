@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
+from app.core.ai_analyst import try_answer_live_question
 from app.core.ai_security import inspect_prompt_injection, redact_pii_for_prompt
 from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
@@ -85,6 +86,29 @@ async def ai_ask(
     if flagged:
         raise HTTPException(status_code=400, detail="Input blocked by prompt-injection safety guardrail.")
 
+    # 1. Try live PostgreSQL analytics / guided workflow first (exact numbers, zero hallucination)
+    live_res = await try_answer_live_question(session, clean_q)
+    if live_res is not None:
+        await write_audit_log(
+            session,
+            actor_email=principal.email,
+            actor_role=principal.role,
+            module_name="AI",
+            action_type="AI_ACTION",
+            record_id="ASK_PRAMAAN",
+            new_value_json={
+                "provider": live_res["provider"],
+                "grounding": live_res["grounding"],
+                "source_count": len(live_res["sources"]),
+                "audit_id": payload.audit_id,
+            },
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+        await session.commit()
+        return live_res
+
+    # 2. Hybrid RAG over RBI PDFs + 6,528 Library records + exact IDs
     sources = await hybrid_rag_search(
         session,
         query=clean_q,
@@ -93,6 +117,13 @@ async def ai_ask(
         top_k=payload.top_k,
     )
     answer, provider, grounding, unverified_citations = await generate_rag_answer(clean_q, sources)
+
+    follow_ups = [
+        "How many audit plans are executed?",
+        "Give me a full bank audit overview",
+        "Show open High-severity observations",
+        "Guide me through the full RBIA workflow",
+    ]
 
     await write_audit_log(
         session,
@@ -118,6 +149,7 @@ async def ai_ask(
         "grounding": grounding,
         "unverified_citations": unverified_citations,
         "sources": sources,
+        "follow_ups": follow_ups,
     }
 
 

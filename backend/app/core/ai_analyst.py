@@ -1,0 +1,517 @@
+"""Live PostgreSQL Audit Analytics & Guided Workflow Engine for PRAMAAN AI.
+
+Answers operational questions ("how many audit plans are executed?", "show open H observations",
+"give me a full overview", "guide me through PRAMAAN") directly from live PostgreSQL tables
+with ZERO hallucination, exact record citations, and contextual follow-up prompts.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.time_utils import ist_today
+from app.models.foundation import DomainWhitelist, User
+from app.models.modules import (
+    MasterCause,
+    MasterChecklistTemplate,
+    MasterControl,
+    MasterIndentTemplate,
+    MasterRisk,
+    StandardClause,
+)
+from app.models.rbia import (
+    ActionPlan,
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    EntityRiskAssessment,
+    Observation,
+    RbiaMethodology,
+)
+
+
+def _norm(q: str) -> str:
+    return re.sub(r"\s+", " ", (q or "").lower()).strip()
+
+
+def _has_any(q: str, *phrases: str) -> bool:
+    return any(p in q for p in phrases)
+
+
+def _src(num: int, stype: str, ref: str, origin: str, title: str, excerpt: str) -> dict[str, Any]:
+    return {
+        "citation_num": num,
+        "source_type": stype,
+        "source_ref": ref,
+        "origin": origin,
+        "title": title,
+        "excerpt": excerpt,
+        "relevance_pct": 100,
+        "matched_terms": ["live_db_query"],
+        "exact_id_match": True,
+        "chunk_index": 0,
+    }
+
+
+async def _answer_audit_plans(session: AsyncSession) -> dict[str, Any]:
+    plans = (await session.execute(select(AnnualAuditPlan).order_by(AnnualAuditPlan.id))).scalars().all()
+    audits = (await session.execute(select(Audit).order_by(Audit.id))).scalars().all()
+    entities = {e.id: e.entity_name for e in (await session.execute(select(AuditEntity))).scalars().all()}
+
+    plan_by_status: dict[str, int] = {}
+    for p in plans:
+        st = (p.status or "UNKNOWN").upper()
+        plan_by_status[st] = plan_by_status.get(st, 0) + 1
+
+    audit_by_status: dict[str, int] = {}
+    for a in audits:
+        st = (a.status or "UNKNOWN").upper()
+        audit_by_status[st] = audit_by_status.get(st, 0) + 1
+
+    executed_audits = [a for a in audits if (a.status or "").upper() == "FINALIZED"]
+    in_progress_audits = [a for a in audits if (a.status or "").upper() in ("SCOPING", "FIELDWORK", "DRAFT_REPORT")]
+    planned_only = [p for p in plans if (p.status or "").upper() == "PLANNED"]
+    total_plans = len(plans)
+    launched_count = len(audits)
+    exec_pct = round((len(executed_audits) / total_plans) * 100) if total_plans else 0
+
+    lines = [
+        "### Executive Summary",
+        (
+            f"Out of **{total_plans}** annual audit plan(s), **{launched_count}** audit engagement(s) have been launched: "
+            f"**{len(executed_audits)}** finalized (**{exec_pct}%** execution), "
+            f"**{len(in_progress_audits)}** currently active (`SCOPING` / `FIELDWORK` / `DRAFT_REPORT`), and **{len(planned_only)}** still in `PLANNED` status."
+        ),
+        "",
+        "### Audit Plan Status Breakdown",
+        "| Metric | Count |",
+        "| --- | --- |",
+        f"| Total Annual Audit Plans (`PLN-*`) | **{total_plans}** |",
+    ]
+    for st, cnt in sorted(plan_by_status.items()):
+        lines.append(f"| Plans in `{st}` | **{cnt}** |")
+    lines.append(f"| Total Launched Audits (`AUD-*`) | **{launched_count}** |")
+    for st, cnt in sorted(audit_by_status.items()):
+        lines.append(f"| Audits in `{st}` | **{cnt}** |")
+
+    if plans:
+        lines.extend([
+            "",
+            "### Annual Audit Plans Detail",
+            "| Plan ID | Entity | FY | Quarter | Tier | Status |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ])
+        for p in plans[:12]:
+            ename = entities.get(p.entity_id, f"Entity #{p.entity_id}")
+            lines.append(f"| `{p.display_id}` | {ename} | {p.financial_year} | {p.planned_quarter} | `{p.plan_tier}` | `{p.status}` |")
+
+    if audits:
+        lines.extend([
+            "",
+            "### Launched Audit Engagements",
+            "| Audit ID | Entity | Title | Status | Rating |",
+            "| --- | --- | --- | --- | --- |",
+        ])
+        for a in audits[:12]:
+            ename = entities.get(a.entity_id, f"Entity #{a.entity_id}")
+            lines.append(
+                f"| `{a.display_id}` | {ename} | {a.audit_title} | `{a.status}` | `{a.report_rating or 'DRAFT'}` |"
+            )
+
+    lines.extend([
+        "",
+        "### Where to Act Next",
+        "- Launch remaining planned audits from **Planning → 4. Matrix & Plan** (`/planning`).",
+        "- Track fieldwork, checklists, and finalization inside **Audits** (`/audits`).",
+    ])
+
+    sources = [
+        _src(1, "PLAN", "annual_audit_plans", "Live PostgreSQL · annual_audit_plans", "Annual Audit Plans", f"{total_plans} plans: {plan_by_status}"),
+        _src(2, "AUDIT", "audits", "Live PostgreSQL · audits", "Audit Engagements", f"{launched_count} audits: {audit_by_status}"),
+    ]
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": sources,
+        "follow_ups": [
+            "Show all open observations",
+            "Which action plans are overdue?",
+            "How many auditable entities are there?",
+            "Give me a full bank audit overview",
+        ],
+    }
+
+
+async def _answer_observations(session: AsyncSession, q: str) -> dict[str, Any]:
+    obs = (await session.execute(select(Observation).order_by(Observation.id.desc()))).scalars().all()
+    today = ist_today()
+    want_high = _has_any(q, "high", "severe", "h-rated", "h rated")
+    want_open = "open" in q
+
+    filtered = obs
+    if want_high:
+        filtered = [o for o in filtered if (o.severity or "").upper() == "H"]
+    if want_open:
+        filtered = [o for o in filtered if (o.status or "").upper() != "CLOSED"]
+
+    sev_counts = {"H": 0, "M": 0, "L": 0}
+    status_counts: dict[str, int] = {}
+    overdue = 0
+    for o in obs:
+        s = (o.severity or "L").upper()
+        if s in sev_counts:
+            sev_counts[s] += 1
+        st = (o.status or "OPEN").upper()
+        status_counts[st] = status_counts.get(st, 0) + 1
+        if st != "CLOSED" and o.due_date and o.due_date < today:
+            overdue += 1
+
+    lines = [
+        "### Executive Summary",
+        (
+            f"There are **{len(obs)}** total observation(s) in PRAMAAN: "
+            f"**{sev_counts['H']} High (H)**, **{sev_counts['M']} Medium (M)**, and **{sev_counts['L']} Low (L)**. "
+            f"**{overdue}** open observation(s) are currently past their due date."
+        ),
+        "",
+        "### Status Breakdown",
+        "| Status | Count |",
+        "| --- | --- |",
+    ]
+    for st, cnt in sorted(status_counts.items()):
+        lines.append(f"| `{st}` | **{cnt}** |")
+
+    if filtered:
+        lines.extend([
+            "",
+            f"### Matching Observations ({len(filtered)})",
+            "| ID | Severity | Title | Status | Due Date | Owner |",
+            "| --- | --- | --- | --- | --- | --- |",
+        ])
+        for o in filtered[:15]:
+            lines.append(
+                f"| `{o.display_id}` | `{o.severity}` | {o.title} | `{o.status}` | {o.due_date or '—'} | {o.observation_owner_email} |"
+            )
+
+    lines.extend([
+        "",
+        "### Where to Act Next",
+        "- Manage remediation status, RCA, and audit reports in **Findings** (`/findings`).",
+    ])
+
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "OBSERVATION", "observations", "Live PostgreSQL · observations", "Observations Register", f"Total {len(obs)} (H={sev_counts['H']}, M={sev_counts['M']}, L={sev_counts['L']}, overdue={overdue})")],
+        "follow_ups": [
+            "Which action plans are overdue?",
+            "How many audit plans are executed?",
+            "Give me a full bank audit overview",
+        ],
+    }
+
+
+async def _answer_actions(session: AsyncSession, q: str) -> dict[str, Any]:
+    acts = (await session.execute(select(ActionPlan).order_by(ActionPlan.target_date.asc()))).scalars().all()
+    today = ist_today()
+    overdue = [a for a in acts if (a.status or "").upper() != "CLOSED" and a.target_date and a.target_date < today]
+    open_acts = [a for a in acts if (a.status or "").upper() != "CLOSED"]
+    closed_acts = [a for a in acts if (a.status or "").upper() == "CLOSED"]
+
+    show = overdue if "overdue" in q else (open_acts if ("open" in q or "pending" in q) else acts)
+
+    lines = [
+        "### Executive Summary",
+        (
+            f"PRAMAAN tracks **{len(acts)}** action plan(s): **{len(open_acts)}** open/active, "
+            f"**{len(closed_acts)}** closed, and **{len(overdue)}** overdue (past target date as of `{today}` IST)."
+        ),
+        "",
+        "| Metric | Count |",
+        "| --- | --- |",
+        f"| Total Action Plans | **{len(acts)}** |",
+        f"| Open / In Progress | **{len(open_acts)}** |",
+        f"| Closed | **{len(closed_acts)}** |",
+        f"| Overdue | **{len(overdue)}** |",
+    ]
+    if show:
+        lines.extend([
+            "",
+            f"### Action Plans ({len(show)})",
+            "| ID | Action | Status | Target Date | Owner |",
+            "| --- | --- | --- | --- | --- |",
+        ])
+        for a in show[:15]:
+            lines.append(
+                f"| `{a.display_id}` | {a.action_description[:70]} | `{a.status}` | {a.target_date} | {a.action_owner_email} |"
+            )
+    elif "overdue" in q:
+        lines.append("\nNo action plans are currently overdue.")
+
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "ACTION_PLAN", "action_plans", "Live PostgreSQL · action_plans", "Action Plans Register", f"Total={len(acts)}, open={len(open_acts)}, overdue={len(overdue)}")],
+        "follow_ups": [
+            "Show open High-severity observations",
+            "How many audit plans are executed?",
+            "Give me a full bank audit overview",
+        ],
+    }
+
+
+async def _answer_entities(session: AsyncSession) -> dict[str, Any]:
+    ents = (await session.execute(select(AuditEntity).order_by(AuditEntity.id))).scalars().all()
+    by_type: dict[str, int] = {}
+    unaudited = [e for e in ents if e.last_closed_audit_date is None]
+    crit_it = [e for e in ents if e.is_critical_it]
+    fraud = [e for e in ents if e.is_fraud_prone]
+    for e in ents:
+        by_type[e.entity_type] = by_type.get(e.entity_type, 0) + 1
+
+    lines = [
+        "### Executive Summary",
+        (
+            f"There are **{len(ents)}** auditable entities registered: "
+            f"**{len(unaudited)}** unaudited, **{len(crit_it)}** critical IT, and **{len(fraud)}** fraud-prone."
+        ),
+        "",
+        "| Entity Type | Count |",
+        "| --- | --- |",
+    ]
+    for t, c in sorted(by_type.items()):
+        lines.append(f"| `{t}` | **{c}** |")
+
+    if ents:
+        lines.extend([
+            "",
+            "### Registered Entities",
+            "| ID | Name | Type | Last Closed Audit | Flags |",
+            "| --- | --- | --- | --- | --- |",
+        ])
+        for e in ents[:15]:
+            flags = [f for f, v in [("IT", e.is_critical_it), ("AML", e.is_aml_cft), ("Fraud", e.is_fraud_prone), ("Outsourced", e.is_outsourced)] if v]
+            lines.append(f"| `{e.display_id}` | {e.entity_name} | `{e.entity_type}` | {e.last_closed_audit_date or 'UNAUDITED'} | {', '.join(flags) or '—'} |")
+
+    lines.append("\nManage entities in **Planning → 1. Entities** (`/entities`).")
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "ENTITY", "audit_entities", "Live PostgreSQL · audit_entities", "Audit Universe", f"{len(ents)} entities, {len(unaudited)} unaudited")],
+        "follow_ups": [
+            "How many audit plans are executed?",
+            "What is our bank policy for audit frequency cycles?",
+            "Give me a full bank audit overview",
+        ],
+    }
+
+
+async def _answer_library_counts(session: AsyncSession) -> dict[str, Any]:
+    counts = {
+        "Causes (CAU)": (await session.execute(select(func.count(MasterCause.id)))).scalar_one(),
+        "Risks (RSK)": (await session.execute(select(func.count(MasterRisk.id)))).scalar_one(),
+        "Controls (CTR)": (await session.execute(select(func.count(MasterControl.id)))).scalar_one(),
+        "Indent Templates (IND)": (await session.execute(select(func.count(MasterIndentTemplate.id)))).scalar_one(),
+        "Checklist Templates (CHK)": (await session.execute(select(func.count(MasterChecklistTemplate.id)))).scalar_one(),
+        "Standard Clauses (STD)": (await session.execute(select(func.count(StandardClause.id)))).scalar_one(),
+    }
+    total = sum(counts.values())
+    lines = [
+        "### Executive Summary",
+        f"Your PRAMAAN **Library** currently holds **{total:,}** reusable records across causes, risks, controls, templates, and regulatory clauses.",
+        "",
+        "| Module | Records |",
+        "| --- | --- |",
+    ]
+    for k, v in counts.items():
+        lines.append(f"| {k} | **{v:,}** |")
+    lines.append("\nBrowse and filter by Domain A–Z inside **Libraries → Library** (`/universes`).")
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "LIBRARY", "master_*", "Live PostgreSQL · Master Universes", "Library Summary", f"{total:,} total records")],
+        "follow_ups": [
+            "What are the controls for stale privileged accounts in CBS?",
+            "What does RBI say about digital payment security controls?",
+            "Give me a full bank audit overview",
+        ],
+    }
+
+
+async def _answer_policy(session: AsyncSession) -> dict[str, Any]:
+    pol = (await session.execute(text("SELECT * FROM bank_policy_config ORDER BY version DESC LIMIT 1"))).mappings().first()
+    if not pol:
+        return {
+            "answer": "### Bank Policy Config\n\nNo policy configuration record exists yet in `bank_policy_config`. Configure one under **Admin → Bank Policies** (`/admin/policies`).",
+            "provider": "pramaan-live-db-analyst",
+            "grounding": "HIGH",
+            "unverified_citations": [],
+            "sources": [],
+            "follow_ups": ["Give me a full bank audit overview"],
+        }
+    lines = [
+        "### Executive Summary",
+        f"Active policy is **v{pol['version']}** for **{pol['bank_name']}** (domain `{pol['primary_domain']}`).",
+        "",
+        "| Setting | Value |",
+        "| --- | --- |",
+        f"| Risk Cutoffs (`low_max` / `medium_max` / `high_max`) | `{pol['low_max']}` / `{pol['medium_max']}` / `{pol['high_max']}` |",
+        f"| Audit Cycle — High / EH / VH | **{pol['freq_eh_vh_h_months']} months** |",
+        f"| Audit Cycle — Medium | **{pol['freq_medium_months']} months** |",
+        f"| Audit Cycle — Low | **{pol['freq_low_months']} months** |",
+        f"| Regulatory Ceiling (RBI) | **{pol['regulatory_ceiling_months']} months** |",
+        f"| OTP TTL | **{pol['otp_ttl_minutes']} min** |",
+        f"| Session Timeout | **{pol['session_timeout_minutes']} min** |",
+        "",
+        "Update policy settings inside **Admin → Bank Policies** (`/admin/policies`).",
+    ]
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "POLICY", f"POLICY-v{pol['version']}", "Live PostgreSQL · bank_policy_config", f"{pol['bank_name']} Policy", f"v{pol['version']} live config")],
+        "follow_ups": [
+            "How many audit plans are executed?",
+            "How many auditable entities are there?",
+            "Give me a full bank audit overview",
+        ],
+    }
+
+
+async def _answer_overview(session: AsyncSession) -> dict[str, Any]:
+    entities = (await session.execute(select(func.count(AuditEntity.id)))).scalar_one()
+    methodologies = (await session.execute(select(func.count(RbiaMethodology.id)))).scalar_one()
+    eras = (await session.execute(select(func.count(EntityRiskAssessment.id)))).scalar_one()
+    plans = (await session.execute(select(func.count(AnnualAuditPlan.id)))).scalar_one()
+    audits = (await session.execute(select(Audit))).scalars().all()
+    done_audits = sum(1 for a in audits if (a.status or "").upper() in ("FINALIZED", "COMPLETED", "CLOSED"))
+    obs = (await session.execute(select(Observation))).scalars().all()
+    open_obs = sum(1 for o in obs if (o.status or "").upper() != "CLOSED")
+    high_obs = sum(1 for o in obs if (o.severity or "").upper() == "H")
+    acts = (await session.execute(select(ActionPlan))).scalars().all()
+    open_acts = sum(1 for a in acts if (a.status or "").upper() != "CLOSED")
+    users = (await session.execute(select(func.count(User.id)))).scalar_one()
+    domains = (await session.execute(select(func.count(DomainWhitelist.id)))).scalar_one()
+    ctr_cnt = (await session.execute(select(func.count(MasterControl.id)))).scalar_one()
+
+    lines = [
+        "### Full PRAMAAN Bank Audit Overview",
+        "Live snapshot queried directly from PostgreSQL (zero estimates, zero cached guesses):",
+        "",
+        "| Area | Live Metric | Navigate |",
+        "| --- | --- | --- |",
+        f"| Auditable Entities | **{entities}** | `/entities` |",
+        f"| RBIA Methodologies | **{methodologies}** | `/methodology` |",
+        f"| Risk Assessments (ERA) | **{eras}** | `/risk-assessment` |",
+        f"| Annual Audit Plans | **{plans}** | `/planning` |",
+        f"| Audits Launched / Finalized | **{len(audits)}** launched, **{done_audits}** finalized | `/audits` |",
+        f"| Observations | **{len(obs)}** total (**{open_obs}** open, **{high_obs}** High) | `/findings` |",
+        f"| Action Plans | **{len(acts)}** total (**{open_acts}** open) | `/findings` |",
+        f"| Library Controls | **{ctr_cnt:,}** | `/universes` |",
+        f"| Users & Whitelisted Domains | **{users}** users, **{domains}** domain(s) | `/admin/users` |",
+        "",
+        "### Recommended Next Step",
+        "- Ask **\"How many audit plans are executed?\"** or **\"Show open High-severity observations\"** to drill down.",
+    ]
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "OVERVIEW", "LIVE_DB_SNAPSHOT", "Live PostgreSQL · All Modules", "PRAMAAN Live Snapshot", f"entities={entities}, plans={plans}, audits={len(audits)}, obs={len(obs)}")],
+        "follow_ups": [
+            "How many audit plans are executed?",
+            "Show open High-severity observations",
+            "Which action plans are overdue?",
+            "Guide me through the full RBIA workflow",
+        ],
+    }
+
+
+def _answer_guide() -> dict[str, Any]:
+    lines = [
+        "### PRAMAAN End-to-End RBIA Workflow Guide",
+        "Follow these steps in order to run a complete RBI-aligned internal audit:",
+        "",
+        "1. **Admin Setup (`/admin/users`, `/admin/policies`)** — Whitelist bank domains, provision Tier 1 users, and verify risk cutoffs & audit cycles in Bank Policies.",
+        "2. **Step 1 · Entities (`/entities`)** — Register branches, IT systems, and business units (`ENT-*`).",
+        "3. **Step 2 · Methodology (`/methodology`)** — Configure the 9 RBI Para 22 parameter weights (`100.00%` total), upload ACB minutes PDF, and lock the methodology (`MTH-*`).",
+        "4. **Step 3 · Risk Assessment (`/risk-assessment`)** — Score each entity on all 9 parameters (`ERA-*`) against the locked methodology.",
+        "5. **Step 4 · Matrix & Plan (`/planning`)** — View the 3×3 Risk Exposure Matrix (Cells A–I) and auto-generate the Annual Audit Plan (`PLN-*`).",
+        "6. **Audits Execution (`/audits`)** — Launch audits (`AUD-*`), map scope risks, raise evidence indents (`IND-*`), complete checklists (`CHK-*`), and finalize ratings.",
+        "7. **Findings & Remediation (`/findings`)** — Raise H/M/L observations (`OBS-*`), track action plans (`ACT-*`) & RCAs, and export PDF/DOCX/PPTX reports.",
+        "8. **Libraries (`/universes`)** — Browse 6,500+ Causes, Risks, Controls, Indent & Checklist templates (Domains A–Z) and map regulatory clauses.",
+        "",
+        "### What You Can Ask Me Anytime",
+        "- **Live Metrics:** *\"How many audit plans are executed?\"*, *\"Which action plans are overdue?\"*, *\"Give me a full overview.\"*",
+        "- **Exact Records:** Paste any ID like `OBS-2026-000000001` or `AUD-2026-000000001`.",
+        "- **RBI Circulars & Controls:** *\"What does RBI say about digital payment security controls?\"*",
+        "- **Audit Conflicts:** Switch to the **Discrepancy Checker** to scan an audit for conflicting INR figures or dates.",
+    ]
+    return {
+        "answer": "\n".join(lines),
+        "provider": "pramaan-live-db-analyst",
+        "grounding": "HIGH",
+        "unverified_citations": [],
+        "sources": [_src(1, "GUIDE", "PRAMAAN_WORKFLOW", "PRAMAAN Built-In Guide", "End-to-End RBIA Workflow", "8-step guided lifecycle across Planning, Audits, Findings, Libraries, and Admin.")],
+        "follow_ups": [
+            "Give me a full bank audit overview",
+            "How many audit plans are executed?",
+            "Show open High-severity observations",
+            "How many records are in the Library?",
+        ],
+    }
+
+
+async def try_answer_live_question(session: AsyncSession, query: str) -> dict[str, Any] | None:
+    """Return a live DB analytics or guided response if the question matches; else None for RAG."""
+    q = _norm(query)
+    if not q:
+        return None
+
+    # Exact display ID queries should always go to hybrid RAG pinning for full record detail
+    if re.search(r"\b[a-z]{3}-\d{4}-\d{9}\b", q):
+        return None
+
+    if _has_any(q, "guide me", "how do i", "how to use", "what can you do", "help me", "workflow", "steps to", "getting started"):
+        return _answer_guide()
+
+    if _has_any(q, "overview", "full summary", "bank summary", "status summary", "everything", "dashboard summary"):
+        return await _answer_overview(session)
+
+    if _has_any(q, "audit plan", "plans are executed", "plan executed", "plans executed", "annual plan", "execution status", "how many plans", "how many audits"):
+        return await _answer_audit_plans(session)
+
+    if _has_any(q, "action plan", "overdue action", "pending action", "remediation"):
+        return await _answer_actions(session, q)
+
+    if _has_any(q, "observation", "finding", "high severity", "high-severity"):
+        if _has_any(q, "how many", "count", "list", "show", "open", "overdue", "summary", "total", "all"):
+            return await _answer_observations(session, q)
+
+    if _has_any(q, "entit", "branches", "unaudited"):
+        if _has_any(q, "how many", "count", "list", "show", "summary", "total", "all", "which"):
+            return await _answer_entities(session)
+
+    if _has_any(q, "policy", "cutoff", "frequency cycle", "otp ttl", "session timeout", "ceiling"):
+        return await _answer_policy(session)
+
+    if _has_any(q, "library", "universe", "how many controls", "how many risks", "how many causes", "templates"):
+        if _has_any(q, "how many", "count", "total", "summary", "records"):
+            return await _answer_library_counts(session)
+
+    return None
