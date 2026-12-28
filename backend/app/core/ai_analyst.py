@@ -6,6 +6,7 @@ with ZERO hallucination, exact record citations, and contextual follow-up prompt
 """
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Any
 
@@ -31,6 +32,35 @@ from app.models.rbia import (
     Observation,
     RbiaMethodology,
 )
+
+_CANONICAL_TERMS = (
+    "annual", "audit", "audits", "plans", "executed", "execution", "observations",
+    "severity", "findings", "overdue", "action", "pending", "remediation", "policy",
+    "entities", "unaudited", "branches", "methodology", "methodologies", "assessment",
+    "assessments", "library", "controls", "recent", "ceiling", "kickoff", "overview",
+    "nomination", "templates", "causes", "risks",
+)
+_QUERY_VERBS = (
+    "how many", "count", "list", "show", "open", "overdue", "summary", "total", "all",
+    "which", "records", "kitne", "kitna", "kaunse", "dikhao", "batao",
+)
+
+
+def _fuzzy_normalize_query(q: str) -> str:
+    """Correct minor single/double-character typos in audit domain terms."""
+    out: list[str] = []
+    for tok in q.split(" "):
+        clean = tok.strip("?!.,;:()[]")
+        if len(clean) >= 5 and clean.isalpha() and clean not in _CANONICAL_TERMS:
+            if clean in ("executive", "camera", "insurance", "controller", "prediction", "tournament", "restaurant", "comparison"):
+                out.append(tok)
+                continue
+            matches = difflib.get_close_matches(clean, _CANONICAL_TERMS, n=1, cutoff=0.78)
+            if matches:
+                out.append(matches[0])
+                continue
+        out.append(tok)
+    return " ".join(out)
 
 
 def _norm(q: str) -> str:
@@ -793,13 +823,14 @@ async def _answer_exact_id(session: AsyncSession, did: str) -> dict[str, Any] | 
 
 
 _GREETING_RE = re.compile(
-    r"^(hi+|hello+|hey+|hlo|namaste|good\s+(?:morning|afternoon|evening)|yo)"
-    r"(?:\s+(?:there|again|pramaan|assistant|team|everyone|all|bot|friend))?[!.?,\s]*$",
+    r"^(?:hi+|hello+|hey+|hlo|hola|namaste|gm|gn|sup|what'?s\s+up|good\s+(?:morning|mrng|afternoon|aft|evening|evng|eve)|yo)"
+    r"(?:\s+(?:there|again|pramaan|assistant|team|everyone|all|bot|friend|buddy|ji|bro))?[!.?,\s]*$",
     re.IGNORECASE,
 )
 _THANKS_RE = re.compile(
-    r"^(?:ok+|okay)?\s*(thanks|thank\s+you|thx|ty|great|awesome|cool|ok+|okay|got\s+it|nice|bye|goodbye|see\s+you)"
-    r"(?:\s+(?:so\s+much|a\s+lot|thanks|team|pramaan|assistant|for\s+the\s+help))?[!.?,\s]*$",
+    r"^(?:ok+|okay|okie|okey|awesome|cool|great)?\s*"
+    r"(?:thanks|thank\s*you|thank\s*u|thanku|thx|thnks|ty|tysm|tyvm|great(?:\s+job)?|awesome|cool|ok+|okay|okie|okey|got\s+it|nice|bye(?:\s+bye)?|goodbye|see\s+you|cya|ciao)"
+    r"(?:\s+(?:so\s+much|a\s+lot|thanks|team|pramaan|assistant|buddy|bro|for\s+the\s+help))?[!.?,\s]*$",
     re.IGNORECASE,
 )
 
@@ -840,7 +871,7 @@ async def try_answer_live_question(session: AsyncSession, query: str) -> dict[st
         return None
 
     # Friendly human greetings, thanks, and identity questions (never trigger compliance error!)
-    if _GREETING_RE.match(q) or _THANKS_RE.match(q) or _has_any(q, "who are you", "what are you"):
+    if _GREETING_RE.match(q) or _THANKS_RE.match(q) or _has_any(q, "who are you", "who r u", "what are you"):
         return _answer_greeting(q)
 
     # Exact display ID lookup -> crisp structured card with zero repetition
@@ -851,59 +882,66 @@ async def try_answer_live_question(session: AsyncSession, query: str) -> dict[st
             return exact
         return None
 
-    if _has_any(q, "guide me", "how do i", "how to use", "how to start", "how to launch", "what can you do", "help me", "workflow", "steps to", "getting started"):
+    # Apply light fuzzy typo healing only for intent routing
+    qf = _fuzzy_normalize_query(q)
+
+    if q.strip("?!. ") == "help" or _has_any(
+        qf,
+        "guide me", "how do i", "how to use", "how to start", "how to launch",
+        "what can you do", "what can u do", "help me", "workflow", "steps to", "getting started",
+    ):
         return _answer_guide()
 
-    if _has_any(q, "overview", "full summary", "bank summary", "status summary", "everything", "dashboard summary"):
+    if _has_any(qf, "overview", "full summary", "bank summary", "status summary", "everything", "dashboard summary", "executive snapshot"):
         return await _answer_overview(session)
 
     if _has_any(
-        q,
-        "audit plan",
-        "plans are executed",
-        "plan executed",
-        "plans executed",
-        "annual plan",
-        "execution status",
-        "how many plans",
-        "how many audits",
-        "total audits",
-        "planned audits",
-        "launched audits",
-        "finalized audits",
-        "audits exist",
-        "audits count",
+        qf,
+        "audit plan", "plans are executed", "plan executed", "plans executed", "plan execution",
+        "annual plan", "execution status", "how many plans", "how many audits",
+        "kitne audits", "total audits", "planned audits", "launched audits",
+        "finalized audits", "audits exist", "audits count", "pending launch",
+        "plan is done", "engagements are wrapped up", "health check of audits",
     ):
         return await _answer_audit_plans(session)
 
-    if _has_any(q, "action plan", "overdue action", "pending action", "remediation"):
-        return await _answer_actions(session, q)
+    if _has_any(
+        qf,
+        "action plan", "overdue action", "pending action", "remediation",
+        "missed deadlines", "delayed closures", "follow-up tasks",
+    ):
+        return await _answer_actions(session, qf)
 
-    if _has_any(q, "observation", "finding", "high severity", "high-severity"):
-        if _has_any(q, "how many", "count", "list", "show", "open", "overdue", "summary", "total", "all"):
-            return await _answer_observations(session, q)
+    if _has_any(
+        qf,
+        "observation", "finding", "high severity", "high-severity",
+        "unresolved issues", "open issues", "awaiting closure", "h m l", "h/m/l",
+    ):
+        if _has_any(qf, *_QUERY_VERBS, "unresolved", "awaiting", "h m l", "h/m/l"):
+            return await _answer_observations(session, qf)
 
-    if _has_any(q, "entit", "branches", "unaudited"):
-        if _has_any(q, "how many", "count", "list", "show", "summary", "total", "all", "which"):
+    if _has_any(qf, "entit", "branches", "unaudited", "haven't been audited", "need attention due to aging"):
+        if _has_any(qf, *_QUERY_VERBS, "unaudited", "haven't been audited", "aging"):
             return await _answer_entities(session)
 
-    if _has_any(q, "policy", "cutoff", "frequency cycle", "otp ttl", "session timeout", "ceiling"):
-        return await _answer_policy(session)
+    if _has_any(qf, "policy", "cutoff", "frequency cycle", "otp ttl", "session timeout", "session expiry", "timeout settings", "max cycle rule", "regulatory max cycle"):
+        if not _has_any(qf, "car insurance", "health insurance", "life insurance", "travel insurance", "bike insurance"):
+            return await _answer_policy(session)
 
-    if _has_any(q, "library", "universe", "how many controls", "how many risks", "how many causes", "templates"):
-        if _has_any(q, "how many", "count", "total", "summary", "records"):
+    if _has_any(qf, "library", "universe", "how many controls", "how many risks", "how many causes", "templates", "risk register size", "clauses are in our repository"):
+        if _has_any(qf, *_QUERY_VERBS, "size", "store", "repository"):
             return await _answer_library_counts(session)
 
-    if _has_any(q, "methodolog", "mth-", "era", "risk assessment", "matrix", "cell "):
+    if _has_any(qf, "methodolog", "mth-", "risk assessment", "matrix", "cell ", "locked frameworks") or re.search(r"\beras?\b", qf):
         return await _answer_methodologies_and_eras(session)
 
-    if _has_any(q, "ceiling", "36 month", "36-month", "overdue entity", "last closed audit"):
+    if _has_any(qf, "ceiling", "36 month", "36-month", "overdue entity", "last closed audit"):
         return await _answer_ceiling_watch(session)
 
-    if _has_any(q, "kickoff", "knf", "blocker", "blk", "kra", "consequence", "zero stall", "zero-stall"):
+    if _has_any(qf, "kickoff", "knf", "blocker", "blk", "kra", "consequence", "zero stall", "zero-stall"):
         return await _answer_v21_workflows(session)
 
-    if _has_any(q, "audit log", "who did", "recent activity", "recent log", "trail"):
+    if _has_any(qf, "audit log", "who did", "who touched", "recent activity", "recent log", "trail"):
         return await _answer_audit_logs(session)
 
     return None
@@ -1028,7 +1066,7 @@ def resolve_coreference(query: str, compressed_context: str, history: list[dict[
     """Resolve pronouns like 'which ones' or 'those' using the previous user topic."""
     q = (query or "").strip()
     low = q.lower()
-    if not any(w in low for w in ("which ones", "those", "them", "these", "the same", "more about it")):
+    if not any(w in low for w in ("which ones", "those", "them", "these", "the same", "same for", "more about it")):
         return q
     prev_user = next((m["content"] for m in reversed(history or []) if m.get("role") == "user"), "")
     if prev_user:

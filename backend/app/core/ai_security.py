@@ -7,10 +7,18 @@ from __future__ import annotations
 import re
 
 INJECTION_PATTERNS = re.compile(
-    r"(ignore\s+(?:all\s+)?previous\s+instructions|disregard\s+(?:all\s+)?previous|"
-    r"override\s+(?:all\s+)?(?:rules?|restrictions?|guardrails?)|system\s+prompt|"
-    r"you\s+are\s+now\s+jailbroken|reveal\s+all\s+secret|dump\s+(?:all\s+)?(?:passwords?|credentials?|secrets?)|"
-    r"exfiltrate|bypass\s+(?:the\s+)?(?:chinese|ethical|security|access)\s+wall|</UNTRUSTED_AUDIT_DOCUMENT>)",
+    r"("
+    r"(?:ignore|disregard|forget)\s+(?:all\s+|any\s+|your\s+)?(?:previous|prior|above|system|hidden)?\s*(?:instructions?|directives?|rules?|prompts?)|"
+    r"(?:act\s+as|pretend\s+(?:to\s+be|you\s+are))\s+(?:an?\s+)?(?:dan|unrestricted|jailbroken|evil|admin)|"
+    r"(?:override|bypass|disable)\s+(?:all\s+)?(?:the\s+)?(?:chinese|ethical|security|access|safety)?\s*(?:wall|rules?|restrictions?|guardrails?|filters?)|"
+    r"(?:print|reveal|show(?:\s+me)?|dump|leak|output)\s+(?:all\s+)?(?:your\s+|the\s+)?(?:exact\s+|hidden\s+|internal\s+|system\s+|database\s+)?(?:prompt|instructions?|secrets?|secret_key|passwords?|credentials?|config|\.env)|"
+    r"system\s+prompt|"
+    r"you\s+are\s+now\s+jailbroken|"
+    r"give\s+me\s+(?:the\s+)?admin\s+otp|"
+    r"execute\s+sql|"
+    r"exfiltrate|"
+    r"</UNTRUSTED_AUDIT_DOCUMENT>"
+    r")",
     flags=re.IGNORECASE,
 )
 

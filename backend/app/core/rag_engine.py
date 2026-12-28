@@ -36,7 +36,7 @@ _STOPWORDS = frozenset({
     "details", "detail", "please", "brief", "going", "want", "know", "need", "like",
     "something", "everything", "anything", "status", "check", "find", "get", "help",
     "summarize", "summary", "info", "information", "currently", "right", "now", "audit",
-    "search", "lookup", "list", "view", "display", "pull", "fetch",
+    "search", "lookup", "list", "view", "display", "pull", "fetch", "regarding", "required",
 })
 
 
