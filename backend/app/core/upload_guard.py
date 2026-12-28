@@ -126,6 +126,9 @@ def is_safe_llm_url(url: str) -> bool:
         return False
     host = parsed.hostname.strip().lower()
     blocked_ips = {"169.254.169.254", "169.254.170.2", "100.100.100.200"}
+    # Explicitly allow Docker's host bridge for local LM Studio / Ollama on macOS/Linux
+    if host == "host.docker.internal":
+        return True
     if host in ("metadata.google.internal", *blocked_ips) or host.endswith(".internal"):
         return False
 

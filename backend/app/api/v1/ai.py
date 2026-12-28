@@ -10,9 +10,10 @@ from app.api.deps import Principal, require_audit_function
 from app.core.ai_analyst import try_answer_live_question
 from app.core.ai_security import inspect_prompt_injection, redact_pii_for_prompt
 from app.core.audit_logger import write_audit_log
+from app.core.context_manager import compress_conversation
 from app.core.database import get_db
 from app.core.discrepancy import analyze_audit_discrepancies
-from app.core.llm_client import check_llm_status, generate_rag_answer, invoke_llm_json
+from app.core.llm_client import check_llm_status, connect_local_llm, generate_rag_answer, invoke_llm_json
 from app.core.rag_engine import hybrid_rag_search, index_entire_project
 from app.models.ai_rag import AiDocChunk
 from app.models.modules import AuditChecklist, AuditIndent
@@ -32,11 +33,18 @@ class RefineMapIn(BaseModel):
     raw_action_plan: str = Field(min_length=1, max_length=4000)
 
 
+class ChatMessageIn(BaseModel):
+    role: str = Field(pattern="^(user|assistant)$")
+    content: str = Field(max_length=8000)
+
+
 class AskAiIn(BaseModel):
     question: str = Field(min_length=2, max_length=1000)
     audit_id: int | None = None
     source_type: str | None = Field(default=None, max_length=32)
     top_k: int = Field(default=8, ge=1, le=20)
+    history: list[ChatMessageIn] = Field(default_factory=list, max_length=40)
+    compressed_context: str = Field(default="", max_length=4000)
 
 
 @router.get("/status")
@@ -48,6 +56,14 @@ async def ai_status(
     total_chunks = (await session.execute(select(func.count(AiDocChunk.id)))).scalar_one()
     by_type = dict((await session.execute(select(AiDocChunk.source_type, func.count()).group_by(AiDocChunk.source_type))).all())
     return {**llm, "indexed_chunks": total_chunks, "chunks_by_type": by_type}
+
+
+@router.post("/connect")
+async def ai_connect(
+    _principal: Principal = Depends(require_audit_function),
+):
+    """Best-effort auto-start (native mode) and re-probe of the local AI model."""
+    return await connect_local_llm()
 
 
 @router.post("/index-all")
@@ -86,9 +102,17 @@ async def ai_ask(
     if flagged:
         raise HTTPException(status_code=400, detail="Input blocked by prompt-injection safety guardrail.")
 
+    # Auto-compress rolling conversation history so the context window never overflows
+    ctx = compress_conversation(
+        [{"role": m.role, "content": m.content} for m in payload.history],
+        existing_summary=payload.compressed_context,
+    )
+
     # 1. Try live PostgreSQL analytics / guided workflow first (exact numbers, zero hallucination)
     live_res = await try_answer_live_question(session, clean_q)
     if live_res is not None:
+        live_res["compressed_context"] = ctx["compressed_context"]
+        live_res["context_usage"] = ctx["context_usage"]
         await write_audit_log(
             session,
             actor_email=principal.email,
@@ -116,7 +140,12 @@ async def ai_ask(
         source_type=payload.source_type,
         top_k=payload.top_k,
     )
-    answer, provider, grounding, unverified_citations = await generate_rag_answer(clean_q, sources)
+    answer, provider, grounding, unverified_citations = await generate_rag_answer(
+        clean_q,
+        sources,
+        compressed_context=ctx["compressed_context"],
+        recent_messages=ctx["recent_messages"],
+    )
 
     follow_ups = [
         "How many audit plans are executed?",
@@ -150,6 +179,8 @@ async def ai_ask(
         "unverified_citations": unverified_citations,
         "sources": sources,
         "follow_ups": follow_ups,
+        "compressed_context": ctx["compressed_context"],
+        "context_usage": ctx["context_usage"],
     }
 
 

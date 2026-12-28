@@ -8,8 +8,18 @@ interface AiStatus {
   llm_online: boolean;
   provider: string;
   model: string | null;
+  endpoint?: string | null;
+  status_message?: string;
   indexed_chunks: number;
   chunks_by_type: Record<string, number>;
+}
+
+interface ContextUsage {
+  used_tokens: number;
+  max_tokens: number;
+  pct: number;
+  compressed_turns: number;
+  kept_verbatim_messages: number;
 }
 
 interface RagSource {
@@ -30,6 +40,8 @@ interface AskResponse {
   unverified_citations?: string[];
   sources: RagSource[];
   follow_ups?: string[];
+  compressed_context?: string;
+  context_usage?: ContextUsage;
 }
 
 interface ChatTurn {
@@ -311,6 +323,9 @@ export default function AiAssistantPage() {
 
   // Chat state
   const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [compressedContext, setCompressedContext] = useState<string>("");
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [question, setQuestion] = useState("");
   const [scopeAuditId, setScopeAuditId] = useState<string>("");
   const [sourceType, setSourceType] = useState<string>("");
@@ -365,6 +380,29 @@ export default function AiAssistantPage() {
     }
   }
 
+  async function onConnectModel() {
+    setError(null);
+    setConnecting(true);
+    try {
+      const res = await apiFetch<AiStatus>("/api/v1/ai/connect", { method: "POST" });
+      setStatus((prev) => ({
+        ...(prev || { indexed_chunks: 0, chunks_by_type: {} }),
+        ...res,
+      }));
+      if (res.llm_online) {
+        setToast(`Connected to local model: ${res.model}`);
+        setTimeout(() => setToast(null), 4000);
+      } else if (res.status_message) {
+        setToast(res.status_message);
+        setTimeout(() => setToast(null), 8000);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to check local model.");
+    } finally {
+      setConnecting(false);
+    }
+  }
+
   async function onAsk(e?: React.FormEvent, preset?: string) {
     if (e) e.preventDefault();
     const q = (preset ?? question).trim();
@@ -373,6 +411,10 @@ export default function AiAssistantPage() {
     setAsking(true);
     setFiltersOpen(false);
     try {
+      const historyPayload = turns.flatMap((t) => [
+        { role: "user", content: t.question },
+        { role: "assistant", content: t.answer.slice(0, 1200) },
+      ]);
       const res = await apiFetch<AskResponse>("/api/v1/ai/ask", {
         method: "POST",
         body: JSON.stringify({
@@ -380,8 +422,12 @@ export default function AiAssistantPage() {
           audit_id: scopeAuditId ? Number(scopeAuditId) : null,
           source_type: sourceType || null,
           top_k: 8,
+          history: historyPayload,
+          compressed_context: compressedContext,
         }),
       });
+      if (res.compressed_context !== undefined) setCompressedContext(res.compressed_context);
+      if (res.context_usage) setContextUsage(res.context_usage);
       setTurns((prev) => [
         ...prev,
         {
@@ -464,15 +510,46 @@ export default function AiAssistantPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             {status && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E5E9F0] bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700">
-                <span className={`h-1.5 w-1.5 rounded-full ${status.llm_online ? "bg-emerald-500" : "bg-sky-500"}`} />
-                {status.llm_online ? status.model : "Live DB + RBI RAG"} · {status.indexed_chunks.toLocaleString()}
+              <button
+                type="button"
+                onClick={onConnectModel}
+                disabled={connecting}
+                title={status.status_message || (status.llm_online ? "Local AI model connected" : "Local AI model offline — click to retry")}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  status.llm_online
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                    : "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${status.llm_online ? "bg-emerald-500" : "bg-rose-500"}`} />
+                {connecting
+                  ? "Checking…"
+                  : status.llm_online
+                  ? `Model: ${status.model}`
+                  : "Local LLM Offline"}
+              </button>
+            )}
+            {contextUsage && (
+              <span
+                title={`Rolling context window: ${contextUsage.used_tokens} / ${contextUsage.max_tokens} est. tokens (${contextUsage.compressed_turns} older turn(s) compressed)`}
+                className="rounded-full border border-[#E5E9F0] bg-white px-2.5 py-1 font-mono text-[10px] font-medium text-slate-600"
+              >
+                Ctx {contextUsage.pct}%{contextUsage.compressed_turns > 0 ? ` · ${contextUsage.compressed_turns}c` : ""}
+              </span>
+            )}
+            {status && (
+              <span className="hidden rounded-full border border-[#E5E9F0] bg-white px-2.5 py-1 font-mono text-[10px] text-slate-600 sm:inline-flex">
+                {status.indexed_chunks.toLocaleString()} chunks
               </span>
             )}
             {turns.length > 0 && tab === "chat" && (
               <button
                 type="button"
-                onClick={() => setTurns([])}
+                onClick={() => {
+                  setTurns([]);
+                  setCompressedContext("");
+                  setContextUsage(null);
+                }}
                 className="rounded-lg border border-[#E5E9F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
               >
                 New Chat

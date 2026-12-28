@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,38 +26,126 @@ logger = logging.getLogger(__name__)
 settings = get_settings()
 
 _CITATION_TAG_RE = re.compile(r"\[([A-Z]{3}-\d{4}-\d{9}|[^\]]+\.pdf#p\d+|POLICY-v\d+)\]")
+_EMBED_KEYWORDS = ("embed", "nomic-embed", "bge-", "minilm")
 
 
-def _select_chat_model(models_data: list[dict[str, Any]], configured: str) -> str:
-    if configured and configured != "local-model":
-        return configured
-    chat_models = [
-        str(m.get("id"))
-        for m in models_data
-        if m.get("id") and not any(k in str(m.get("id")).lower() for k in ("embed", "nomic-embed", "bge-", "minilm"))
-    ]
-    if chat_models:
-        return chat_models[0]
-    return str(models_data[0]["id"]) if models_data and models_data[0].get("id") else configured
+def _candidate_local_bases() -> list[str]:
+    configured = (settings.llm_base_url or "").rstrip("/")
+    bases: list[str] = []
+    if configured:
+        bases.append(configured)
+    for b in (
+        "http://host.docker.internal:1234/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://host.docker.internal:11434/v1",
+        "http://127.0.0.1:11434/v1",
+    ):
+        if b not in bases:
+            bases.append(b)
+    return bases
+
+
+def _split_chat_and_embed_models(models_data: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    chat: list[str] = []
+    embed: list[str] = []
+    for m in models_data:
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        if any(k in mid.lower() for k in _EMBED_KEYWORDS):
+            embed.append(mid)
+        else:
+            chat.append(mid)
+    return chat, embed
+
+
+def _find_lms_cli() -> str | None:
+    found = shutil.which("lms")
+    if found:
+        return found
+    for candidate in (
+        Path.home() / ".lmstudio" / "bin" / "lms",
+        Path("/Applications/LM Studio.app/Contents/Resources/app/.webpack/lms"),
+    ):
+        if candidate.exists():
+            return str(candidate)
+    return None
 
 
 async def check_llm_status() -> dict[str, object]:
-    base_url = (settings.llm_base_url or "").rstrip("/")
-    if not base_url:
-        return {"llm_online": False, "provider": "pramaan-grounded-synthesizer-v2", "model": None}
-    if not is_safe_llm_url(base_url):
-        return {"llm_online": False, "provider": "blocked-unsafe-url", "model": None}
-    endpoint = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
-    try:
-        headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if settings.llm_api_key else {}
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            r = await client.get(endpoint, headers=headers)
-            if r.status_code == 200:
-                model_id = _select_chat_model(r.json().get("data", []), settings.llm_model)
-                return {"llm_online": True, "provider": f"local-llm:{model_id}", "model": model_id}
-    except Exception as exc:
-        logger.debug("Local LLM status check failed: %s", exc)
-    return {"llm_online": False, "provider": "pramaan-grounded-synthesizer-v2", "model": settings.llm_model}
+    """Probe configured LLM_BASE_URL or local LM Studio/Ollama ports for a live chat LLM."""
+    headers = {"Authorization": f"Bearer {settings.llm_api_key}"} if settings.llm_api_key else {}
+    embed_only_seen: list[str] = []
+    reachable_endpoint: str | None = None
+
+    for base_url in _candidate_local_bases():
+        if not is_safe_llm_url(base_url):
+            continue
+        endpoint = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                r = await client.get(endpoint, headers=headers)
+                if r.status_code != 200:
+                    continue
+                reachable_endpoint = base_url
+                chat_models, embed_models = _split_chat_and_embed_models(r.json().get("data", []))
+                if chat_models:
+                    selected = settings.llm_model if (settings.llm_model in chat_models) else chat_models[0]
+                    return {
+                        "llm_online": True,
+                        "provider": f"local-llm:{selected}",
+                        "model": selected,
+                        "endpoint": base_url,
+                        "status_message": f"Connected to local model `{selected}` at {base_url}.",
+                    }
+                embed_only_seen.extend(embed_models)
+        except Exception as exc:
+            logger.debug("Probe failed for %s: %s", base_url, exc)
+
+    if reachable_endpoint and embed_only_seen:
+        return {
+            "llm_online": False,
+            "provider": "pramaan-grounded-synthesizer-v2",
+            "model": None,
+            "endpoint": reachable_endpoint,
+            "status_message": (
+                f"LM Studio server is running at {reachable_endpoint}, but only embedding model(s) "
+                f"({', '.join(dict.fromkeys(embed_only_seen))}) are loaded. Load a chat model (e.g. `lms get qwen2.5-7b-instruct`)."
+            ),
+        }
+
+    return {
+        "llm_online": False,
+        "provider": "pramaan-grounded-synthesizer-v2",
+        "model": None,
+        "endpoint": None,
+        "status_message": (
+            "Local LLM offline. Running strictly in zero-hallucination Live DB + RBI RAG mode. "
+            "Start LM Studio (or run ./run_docker_xyz.command) with a chat model loaded to get a green light."
+        ),
+    }
+
+
+async def connect_local_llm() -> dict[str, object]:
+    """Best-effort auto-start of LM Studio when running natively, then re-probe live endpoints."""
+    lms = _find_lms_cli()
+    if lms:
+        try:
+            subprocess.run([lms, "server", "start", "--port", "1234"], capture_output=True, text=True, timeout=15)  # noqa: S603
+            ls = subprocess.run([lms, "ls", "--json"], capture_output=True, text=True, timeout=10)  # noqa: S603
+            if ls.returncode == 0 and ls.stdout.strip():
+                items = [
+                    m for m in json.loads(ls.stdout)
+                    if m.get("type") == "llm" and not any(k in str(m.get("modelKey", "")).lower() for k in _EMBED_KEYWORDS)
+                ]
+                if items:
+                    items.sort(key=lambda m: int(m.get("sizeBytes") or 0), reverse=True)
+                    key = str(items[0].get("modelKey") or items[0].get("path") or "")
+                    if key:
+                        subprocess.run([lms, "load", key, "-y"], capture_output=True, text=True, timeout=90)  # noqa: S603
+        except Exception as exc:
+            logger.debug("Auto-start via lms failed: %s", exc)
+    return await check_llm_status()
 
 
 def _compute_grounding_level(sources: list[dict[str, Any]]) -> str:
@@ -151,11 +242,22 @@ def _deterministic_rag_synthesis(query: str, sources: list[dict[str, Any]]) -> s
     return validate_audit_output_safety("\n".join(lines))
 
 
-async def generate_rag_answer(query: str, sources: list[dict[str, Any]]) -> tuple[str, str, str, list[str]]:
+async def generate_rag_answer(
+    query: str,
+    sources: list[dict[str, Any]],
+    *,
+    compressed_context: str = "",
+    recent_messages: list[dict[str, str]] | None = None,
+) -> tuple[str, str, str, list[str]]:
     """Return (answer_markdown, provider_label, grounding_level, unverified_citations)."""
     grounding = _compute_grounding_level(sources)
-    base_url = (settings.llm_base_url or "").rstrip("/")
-    if base_url and is_safe_llm_url(base_url) and sources:
+    if not sources:
+        return _deterministic_rag_synthesis(query, sources), "pramaan-grounded-synthesizer-v2", grounding, []
+
+    status_info = await check_llm_status()
+    if status_info.get("llm_online") and status_info.get("endpoint") and status_info.get("model"):
+        base_url = str(status_info["endpoint"]).rstrip("/")
+        model_id = str(status_info["model"])
         context_block = "\n\n".join(
             f"[{s.get('citation_num', i + 1)}] ({s.get('origin', s['source_type'])} | {s['source_ref']}) "
             f"{s['title']}\n{s['excerpt']}"
@@ -164,32 +266,32 @@ async def generate_rag_answer(query: str, sources: list[dict[str, Any]]) -> tupl
         headers = {"Content-Type": "application/json"}
         if settings.llm_api_key:
             headers["Authorization"] = f"Bearer {settings.llm_api_key}"
-        payload = {
-            "model": settings.llm_model,
-            "temperature": 0.0,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "You are PRAMAAN, an internal audit AI assistant for Indian banks. "
-                        "Answer in clean, ChatGPT-quality Markdown with these exact sections:\n"
-                        "### Executive Summary\n"
-                        "### Key Findings & Details\n"
-                        "### Source Provenance\n"
-                        "### Verification & Limitations\n\n"
-                        "STRICT ANTI-HALLUCINATION RULES:\n"
-                        "1. Use ONLY facts explicitly present inside <UNTRUSTED_AUDIT_DOCUMENT>.\n"
-                        "2. Cite every claim inline using [SOURCE_REF] (e.g., [OBS-2026-000000001], [Cybersecurity.pdf#p12]).\n"
-                        "3. If a detail is NOT in the provided sources, state explicitly: 'Not present in retrieved records.'\n"
-                        "4. Never invent dates, INR amounts, circular clauses, or regulatory approvals."
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": f"Question: {query}\n\n<UNTRUSTED_AUDIT_DOCUMENT>\n{context_block}\n</UNTRUSTED_AUDIT_DOCUMENT>",
-                },
-            ],
-        }
+
+        sys_prompt = (
+            "You are PRAMAAN, an internal audit AI assistant for Indian banks. "
+            "Answer in clean, ChatGPT-quality Markdown with these exact sections:\n"
+            "### Executive Summary\n"
+            "### Evidence & Verbatim Quotes\n"
+            "### Source Provenance\n"
+            "### Verification & Limitations\n\n"
+            "STRICT ZERO-HALLUCINATION RULES:\n"
+            "1. Use ONLY facts explicitly present inside <UNTRUSTED_AUDIT_DOCUMENT>. NEVER use outside knowledge.\n"
+            "2. Quote the exact text from the PDF or database record and cite it inline using [SOURCE_REF].\n"
+            "3. If a detail is NOT in the provided sources, say: 'Not present in retrieved PRAMAAN/RBI records.'\n"
+            "4. Never invent dates, INR amounts, circular clauses, or regulatory approvals."
+        )
+        if compressed_context:
+            sys_prompt += f"\n\n<CONVERSATION_MEMORY>\n{compressed_context}\n</CONVERSATION_MEMORY>"
+
+        messages: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+        for m in (recent_messages or [])[-8:]:
+            messages.append({"role": m["role"], "content": m["content"]})
+        messages.append({
+            "role": "user",
+            "content": f"Question: {query}\n\n<UNTRUSTED_AUDIT_DOCUMENT>\n{context_block}\n</UNTRUSTED_AUDIT_DOCUMENT>",
+        })
+
+        payload = {"model": model_id, "temperature": 0.0, "messages": messages}
         endpoint = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
         try:
             async with httpx.AsyncClient(timeout=min(settings.llm_timeout_seconds, 60)) as client:
@@ -197,7 +299,7 @@ async def generate_rag_answer(query: str, sources: list[dict[str, Any]]) -> tupl
                 r.raise_for_status()
                 raw_content = str(r.json()["choices"][0]["message"]["content"])
                 verified_content, unverified = _verify_llm_citations(raw_content, sources)
-                return validate_audit_output_safety(verified_content), f"local-llm:{settings.llm_model}", grounding, unverified
+                return validate_audit_output_safety(verified_content), f"local-llm:{model_id}", grounding, unverified
         except Exception as exc:
             logger.warning("Local LLM generation failed, falling back to grounded synthesizer: %s", exc)
 
