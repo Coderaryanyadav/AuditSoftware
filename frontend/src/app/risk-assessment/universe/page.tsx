@@ -117,22 +117,6 @@ export default function UniverseSheetPage() {
     }
   }
 
-  async function onResetBaseline() {
-    if (role !== "HIA_CAE") return;
-    if (!window.confirm("Reset all v10 workbook edits back to the exact 36-entity v10-FINAL baseline?")) return;
-    setError(null);
-    setMsg(null);
-    try {
-      const data = await apiFetch<V10Workbook>(`/api/v1/v10/reset?active_fy=${encodeURIComponent(activeFy)}`, {
-        method: "POST",
-      });
-      setWb(data);
-      setMsg("Reset v10 workbook to exact 36-entity baseline (26 FY 2627 + 10 FY 2728).");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Reset failed.");
-    }
-  }
-
   const counts = wb?.methodology.summary.rating_counts ?? {};
   const fyOptions = wb?.fy_options ?? ["FY 2627", "FY 2728"];
   const wtByParam = new Map<number, string>();
@@ -149,7 +133,7 @@ export default function UniverseSheetPage() {
               RBI RBIA Audit Universe &amp; Dynamic Risk Assessment Engine (SFB Directions 2026 - Final v10)
             </h1>
             <p className="text-[10px] text-sky-100">
-              Audit_Universe_RBIA · Exact v10-FINAL Decimal formulas linked live with Annual Audit Plan &amp; 12-Year Period Ledger
+              Live PostgreSQL (`audit_entities` &amp; `entity_risk_assessments`) · Pure Decimal v10-FINAL formulas linked with Annual Audit Plan &amp; 12-Year Period Ledger
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -172,15 +156,6 @@ export default function UniverseSheetPage() {
                 className="h-7 rounded border border-white/30 bg-emerald-700 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-600"
               >
                 {showAdd ? "Close" : "+ Add Entity"}
-              </button>
-            )}
-            {role === "HIA_CAE" && (
-              <button
-                type="button"
-                onClick={onResetBaseline}
-                className="h-7 rounded border border-white/30 bg-white/10 px-2.5 text-[11px] font-semibold text-white hover:bg-white/20"
-              >
-                Reset v10
               </button>
             )}
           </div>

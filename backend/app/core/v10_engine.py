@@ -153,46 +153,8 @@ MATRIX_ROWS: list[dict[str, Any]] = [
     },
 ]
 
-# Exact 36 baseline entities from Audit_Universe_RBIA rows 6-41
-DEFAULT_V10_ENTITIES: list[dict[str, Any]] = [
-    {"seq": 1, "entity_name": "Inventory Management", "discovery_fy": "FY 2627", "p8": 1, "p2": 1, "p6": 2, "p3": 1, "p9": 2, "prior_inh": "1.25", "p1": 1, "p4": 1, "p5": 1, "p7": 2, "prior_ctl": "1.15", "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 2, "entity_name": "Data Leak Prevention", "discovery_fy": "FY 2627", "p8": 3, "p2": 2, "p6": 3, "p3": 2, "p9": 2, "prior_inh": "2.50", "p1": 2, "p4": 2, "p5": 2, "p7": 1, "prior_ctl": "1.85", "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 3, "entity_name": "Data Migration Controls", "discovery_fy": "FY 2627", "p8": 3, "p2": 3, "p6": 2, "p3": 1, "p9": 2, "prior_inh": "2.45", "p1": 1, "p4": 1, "p5": 2, "p7": 2, "prior_ctl": "1.35", "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 4, "entity_name": "Preventing Execution of Unauthorised Software", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 2, "p3": 1, "p9": 2, "prior_inh": "1.85", "p1": 1, "p4": 1, "p5": 2, "p7": 1, "prior_ctl": "1.20", "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 5, "entity_name": "Physical and Environmental Controls", "discovery_fy": "FY 2627", "p8": 1, "p2": 1, "p6": 1, "p3": 2, "p9": 2, "prior_inh": "1.25", "p1": 1, "p4": 1, "p5": 2, "p7": 1, "prior_ctl": "1.20", "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 6, "entity_name": "Capacity Management", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 2, "p3": 2, "p9": 2, "prior_inh": "2.00", "p1": 1, "p4": 1, "p5": 2, "p7": 2, "prior_ctl": "1.35", "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 7, "entity_name": "Secure Configuration", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 2, "p3": 2, "p9": 2, "prior_inh": "2.00", "p1": 2, "p4": 2, "p5": 2, "p7": 2, "prior_ctl": "2.00", "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 8, "entity_name": "Network Management and Security", "discovery_fy": "FY 2627", "p8": 3, "p2": 2, "p6": 3, "p3": 3, "p9": 2, "prior_inh": "2.65", "p1": 2, "p4": 2, "p5": 2, "p7": 2, "prior_ctl": "2.00", "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 9, "entity_name": "Application Security Life Cycle", "discovery_fy": "FY 2627", "p8": 3, "p2": 3, "p6": 2, "p3": 2, "p9": 1, "prior_inh": "2.50", "p1": 2, "p4": 1, "p5": 1, "p7": 2, "prior_ctl": "1.50", "target_qtr": "Q4", "execution_status": "Planned"},
-    {"seq": 10, "entity_name": "Maintenance, Monitoring, and Analysis of Audit Logs", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 3, "p3": 2, "p9": 1, "prior_inh": "2.05", "p1": 2, "p4": 1, "p5": 2, "p7": 1, "prior_ctl": "1.55", "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 11, "entity_name": "IT Change Management(Patch, Vulnerability, etc)", "discovery_fy": "FY 2627", "p8": 3, "p2": 3, "p6": 3, "p3": 2, "p9": 1, "prior_inh": "2.65", "p1": 2, "p4": 1, "p5": 2, "p7": 2, "prior_ctl": "1.70", "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 12, "entity_name": "User Access Management", "discovery_fy": "FY 2627", "p8": 3, "p2": 3, "p6": 2, "p3": 3, "p9": 2, "prior_inh": "2.75", "p1": 3, "p4": 2, "p5": 3, "p7": 2, "prior_ctl": "2.55", "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 13, "entity_name": "Controls on Teleworking", "discovery_fy": "FY 2627", "p8": 1, "p2": 1, "p6": 2, "p3": 2, "p9": 1, "prior_inh": "1.30", "p1": 1, "p4": 1, "p5": 2, "p7": 1, "prior_ctl": "1.20", "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 14, "entity_name": "Authentication Framework for Customers", "discovery_fy": "FY 2627", "p8": 3, "p2": 3, "p6": 3, "p3": 3, "p9": 2, "prior_inh": "2.90", "p1": 3, "p4": 2, "p5": 2, "p7": 3, "prior_ctl": "2.50", "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 15, "entity_name": "Secure Mail and Messaging Systems", "discovery_fy": "FY 2627", "p8": 1, "p2": 1, "p6": 2, "p3": 2, "p9": 2, "prior_inh": "1.40", "p1": 1, "p4": 1, "p5": 2, "p7": 2, "prior_ctl": "1.35", "target_qtr": "Q4", "execution_status": "Planned"},
-    {"seq": 16, "entity_name": "Removable Media", "discovery_fy": "FY 2627", "p8": 1, "p2": 1, "p6": 1, "p3": 1, "p9": 2, "prior_inh": "1.10", "p1": 1, "p4": 1, "p5": 1, "p7": 2, "prior_ctl": "1.15", "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 17, "entity_name": "Third-Party Arrangements", "discovery_fy": "FY 2627", "p8": 3, "p2": 2, "p6": 3, "p3": 2, "p9": 2, "prior_inh": "2.50", "p1": 2, "p4": 2, "p5": 3, "p7": 2, "prior_ctl": "2.20", "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 18, "entity_name": "Cryptographic Controls", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 2, "p3": 1, "p9": 2, "prior_inh": "1.85", "p1": 1, "p4": 1, "p5": 2, "p7": 2, "prior_ctl": "1.35", "target_qtr": "Q4", "execution_status": "Planned"},
-    {"seq": 19, "entity_name": "Straight Through Processing", "discovery_fy": "FY 2627", "p8": 3, "p2": 3, "p6": 2, "p3": 2, "p9": 2, "prior_inh": "2.60", "p1": 1, "p4": 2, "p5": 1, "p7": 2, "prior_ctl": "1.45", "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 20, "entity_name": "Continuous Surveillance", "discovery_fy": "FY 2627", "p8": 2, "p2": 1, "p6": 2, "p3": 1, "p9": 1, "prior_inh": "1.50", "p1": 2, "p4": 2, "p5": 2, "p7": 1, "prior_ctl": "1.85", "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 21, "entity_name": "Advanced Real-time Threat Defence and Management", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 3, "p3": 2, "p9": 1, "prior_inh": "2.05", "p1": 2, "p4": 2, "p5": 2, "p7": 2, "prior_ctl": "2.00", "target_qtr": "Q4", "execution_status": "Planned"},
-    {"seq": 22, "entity_name": "Anti-Phishing", "discovery_fy": "FY 2627", "p8": 1, "p2": 1, "p6": 3, "p3": 1, "p9": 2, "prior_inh": "1.40", "p1": 2, "p4": 1, "p5": 1, "p7": 2, "prior_ctl": "1.50", "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 23, "entity_name": "Vulnerability Assessment and Penetration Test", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 3, "p3": 2, "p9": 1, "prior_inh": "2.05", "p1": 2, "p4": 2, "p5": 2, "p7": 1, "prior_ctl": "1.85", "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 24, "entity_name": "Red Teaming Exercises", "discovery_fy": "FY 2627", "p8": 2, "p2": 1, "p6": 3, "p3": 2, "p9": 1, "prior_inh": "1.80", "p1": 2, "p4": 1, "p5": 1, "p7": 2, "prior_ctl": "1.50", "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 25, "entity_name": "Business Continuity and Disaster Recovery", "discovery_fy": "FY 2627", "p8": 3, "p2": 3, "p6": 2, "p3": 3, "p9": 2, "prior_inh": "2.75", "p1": 2, "p4": 2, "p5": 2, "p7": 2, "prior_ctl": "2.00", "target_qtr": "Q4", "execution_status": "Planned"},
-    {"seq": 26, "entity_name": "Cyber Incident Response and Recovery Management", "discovery_fy": "FY 2627", "p8": 2, "p2": 2, "p6": 3, "p3": 2, "p9": 2, "prior_inh": "2.15", "p1": 2, "p4": 2, "p5": 3, "p7": 2, "prior_ctl": "2.20", "target_qtr": "Q4", "execution_status": "Planned"},
-    # FY 2728 newly discovered applications (rows 32-41)
-    {"seq": 27, "entity_name": "Core Banking Solution (CBS)", "discovery_fy": "FY 2728", "p8": 3, "p2": 3, "p6": 3, "p3": 3, "p9": 2, "prior_inh": None, "p1": 3, "p4": 2, "p5": 3, "p7": 2, "prior_ctl": None, "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 28, "entity_name": "UPI & Digital Payment Switch", "discovery_fy": "FY 2728", "p8": 3, "p2": 3, "p6": 3, "p3": 2, "p9": 2, "prior_inh": None, "p1": 2, "p4": 2, "p5": 2, "p7": 2, "prior_ctl": None, "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 29, "entity_name": "Loan Origination System (LOS)", "discovery_fy": "FY 2728", "p8": 3, "p2": 3, "p6": 2, "p3": 2, "p9": 1, "prior_inh": None, "p1": 2, "p4": 1, "p5": 1, "p7": 2, "prior_ctl": None, "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 30, "entity_name": "Loan Management System (LMS)", "discovery_fy": "FY 2728", "p8": 3, "p2": 3, "p6": 2, "p3": 2, "p9": 2, "prior_inh": None, "p1": 2, "p4": 2, "p5": 2, "p7": 1, "prior_ctl": None, "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 31, "entity_name": "Treasury & Forex Management System", "discovery_fy": "FY 2728", "p8": 2, "p2": 2, "p6": 3, "p3": 2, "p9": 1, "prior_inh": None, "p1": 2, "p4": 2, "p5": 2, "p7": 2, "prior_ctl": None, "target_qtr": "Q4", "execution_status": "Planned"},
-    {"seq": 32, "entity_name": "Customer Relationship Management (CRM)", "discovery_fy": "FY 2728", "p8": 2, "p2": 2, "p6": 2, "p3": 1, "p9": 2, "prior_inh": None, "p1": 1, "p4": 1, "p5": 2, "p7": 2, "prior_ctl": None, "target_qtr": "Q1", "execution_status": "Planned"},
-    {"seq": 33, "entity_name": "Anti-Money Laundering (AML) & Sanction Screening", "discovery_fy": "FY 2728", "p8": 2, "p2": 2, "p6": 2, "p3": 2, "p9": 2, "prior_inh": None, "p1": 2, "p4": 1, "p5": 2, "p7": 1, "prior_ctl": None, "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 34, "entity_name": "Human Resource Management System (HRMS)", "discovery_fy": "FY 2728", "p8": 1, "p2": 1, "p6": 2, "p3": 1, "p9": 2, "prior_inh": None, "p1": 1, "p4": 1, "p5": 1, "p7": 2, "prior_ctl": None, "target_qtr": "Q2", "execution_status": "Planned"},
-    {"seq": 35, "entity_name": "Fixed Asset & Expense Management System", "discovery_fy": "FY 2728", "p8": 1, "p2": 1, "p6": 1, "p3": 1, "p9": 2, "prior_inh": None, "p1": 1, "p4": 1, "p5": 2, "p7": 1, "prior_ctl": None, "target_qtr": "Q3", "execution_status": "Planned"},
-    {"seq": 36, "entity_name": "Intranet & Document Repository Portal", "discovery_fy": "FY 2728", "p8": 1, "p2": 1, "p6": 2, "p3": 2, "p9": 1, "prior_inh": None, "p1": 1, "p4": 1, "p5": 2, "p7": 1, "prior_ctl": None, "target_qtr": "Q4", "execution_status": "Planned"},
-]
+# Note: Zero hardcoded demo/test entities live in production app code.
+# Real auditable entities are fetched live from PostgreSQL (`audit_entities` + `entity_risk_assessments`).
 
 
 def fy_start_year(fy_label: str) -> int:
@@ -485,7 +447,7 @@ def compute_v10_workbook(
         seq = int(raw["seq"])
         disc_fy = str(raw.get("discovery_fy") or "FY 2627").strip().upper()
         disc_year = fy_start_year(disc_fy)
-        ent_id = entity_id_for(disc_fy, seq)
+        ent_id = str(raw.get("entity_id") or entity_id_for(disc_fy, seq)).strip().upper()
         entity_name = str(raw["entity_name"]).strip()
         target_qtr = str(raw.get("target_qtr") or "Q1").strip().upper()
         if target_qtr not in QUARTER_OPTIONS:
@@ -527,7 +489,7 @@ def compute_v10_workbook(
             guidance = f"{sampling_rule} [CELL C URGENCY]" if (composite == "EH" or escalated) else sampling_rule
             annual_plan_out.append({
                 "aap_seq": aap_seq,
-                "audit_id": audit_id_for(active_fy, seq),
+                "audit_id": str(raw.get("audit_id") or audit_id_for(active_fy, seq)).strip().upper(),
                 "entity_id": ent_id,
                 "entity_name": entity_name,
                 "scheduled_quarter": sched_qtr,

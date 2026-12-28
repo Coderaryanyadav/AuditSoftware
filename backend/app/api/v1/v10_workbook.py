@@ -1,7 +1,11 @@
-"""API routes serving the 4-sheet RBI RBIA v10-FINAL Workbook Engine."""
+"""Live PostgreSQL-backed API routes for the 4-sheet RBI RBIA v10-FINAL Workbook Engine.
+
+Zero hardcoded demo/test entities: every row is fetched live from PostgreSQL
+(`audit_entities`, `entity_risk_assessments`, `annual_audit_plans`, `audits`,
+and `rbia_methodologies` / `methodology_parameters`).
+"""
 from __future__ import annotations
 
-import copy
 import json
 import os
 from decimal import Decimal
@@ -10,62 +14,249 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
-from app.core.rbia_engine import q2
+from app.core.database import get_db
+from app.core.ids import generate_display_id
+from app.core.rbia_engine import next_scheduled_quarter_label, q2
 from app.core.v10_engine import (
     DEFAULT_ACTIVE_FY,
-    DEFAULT_V10_ENTITIES,
     FY_OPTIONS,
     LEDGER_STATUS_OPTIONS,
     QUARTER_OPTIONS,
     compute_v10_workbook,
     default_methodology_config,
-    entity_id_for,
+)
+from app.models.rbia import (
+    AnnualAuditPlan,
+    Audit,
+    AuditEntity,
+    EntityRiskAssessment,
+    MethodologyParameter,
+    RbiaMethodology,
 )
 
 router = APIRouter(prefix="/v10", tags=["v10-workbook"])
 
 _UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "/app/uploads"))
-_STATE_FILE = _UPLOAD_DIR / "v10_workbook_state.json"
+_CFG_FILE = _UPLOAD_DIR / "v10_methodology_config.json"
 
 _VALID_RATINGS = ("EH", "VH", "H", "M", "L")
 _VALID_CYCLES = (12, 24, 36)
 _HUNDRED = Decimal("100.00")
 
 
-def _load_bundle() -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    if _STATE_FILE.exists():
+def _load_saved_config() -> dict[str, Any] | None:
+    if _CFG_FILE.exists():
         try:
-            data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("entities"), list):
-                cfg = data.get("config") or default_methodology_config()
-                return data["entities"], cfg
-            if isinstance(data, list) and data:
-                return data, default_methodology_config()
+            data = json.loads(_CFG_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "table_1a" in data and "table_1b" in data:
+                return data
         except (OSError, json.JSONDecodeError):
             pass
-    return copy.deepcopy(DEFAULT_V10_ENTITIES), default_methodology_config()
+    return None
 
 
-def _save_bundle(rows: list[dict[str, Any]], cfg: dict[str, Any]) -> None:
-    _STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"entities": rows, "config": cfg}, indent=2), encoding="utf-8")
-    tmp.replace(_STATE_FILE)
+def _save_config(cfg: dict[str, Any]) -> None:
+    _CFG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = _CFG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    tmp.replace(_CFG_FILE)
 
 
-def _find_row(rows: list[dict[str, Any]], entity_id: str) -> dict[str, Any]:
-    target = entity_id.strip().upper()
-    for row in rows:
-        eid = entity_id_for(str(row["discovery_fy"]), int(row["seq"]))
-        if eid == target:
-            return row
-    raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in v10 workbook.")
+def _delete_saved_config() -> None:
+    if _CFG_FILE.exists():
+        _CFG_FILE.unlink()
+
+
+def _seq_from_display_id(display_id: str) -> int:
+    try:
+        return int(display_id.split("-")[-1])
+    except (ValueError, IndexError):
+        return 0
+
+
+def _discovery_fy_from_entity(entity: AuditEntity, latest_era: EntityRiskAssessment | None) -> str:
+    custom = entity.custom_data or {}
+    saved = str(custom.get("v10_discovery_fy") or "").strip().upper()
+    if saved in FY_OPTIONS:
+        return saved
+    fy_str = (latest_era.financial_year if latest_era else "") or ""
+    # Convert "FY 2026-27" -> "FY 2627"
+    if "2027-28" in fy_str:
+        return "FY 2728"
+    if "2028-29" in fy_str:
+        return "FY 2829"
+    return "FY 2627"
+
+
+def _status_from_db(entity: AuditEntity, latest_audit: Audit | None) -> str:
+    custom = entity.custom_data or {}
+    override = str(custom.get("v10_execution_status") or "").strip()
+    if override in LEDGER_STATUS_OPTIONS:
+        return override
+    if latest_audit is not None:
+        if latest_audit.status == "FINALIZED":
+            return "Completed"
+        if latest_audit.status in ("SCOPING", "FIELDWORK", "REPORTING"):
+            return "In Progress"
+    return "Planned"
+
+
+def _extract_scores(entity: AuditEntity, era: EntityRiskAssessment | None) -> dict[int, int]:
+    day1 = entity.last_closed_audit_date is None
+    defaults: dict[int, int] = {
+        8: 2, 2: 2, 6: 2, 3: 2, 9: 2,
+        1: 3 if day1 else 2,
+        4: 2, 5: 2,
+        7: 3 if day1 else 2,
+    }
+    if era and isinstance(era.parameter_inputs_json, list):
+        for item in era.parameter_inputs_json:
+            try:
+                pnum = int(item["param_number"])
+                score = int(item["score"])
+                if pnum in defaults and score in (1, 2, 3):
+                    defaults[pnum] = score
+            except (KeyError, TypeError, ValueError):
+                continue
+    return defaults
+
+
+async def _active_methodology_and_config(session: AsyncSession) -> tuple[RbiaMethodology | None, dict[str, Any]]:
+    mth = (
+        await session.execute(
+            select(RbiaMethodology)
+            .where(RbiaMethodology.status == "ACB_APPROVED_LOCKED")
+            .order_by(desc(RbiaMethodology.id))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if mth is None:
+        mth = (
+            await session.execute(select(RbiaMethodology).order_by(desc(RbiaMethodology.id)).limit(1))
+        ).scalar_one_or_none()
+
+    saved = _load_saved_config()
+    if saved is not None:
+        return mth, saved
+
+    cfg = default_methodology_config()
+    if mth is not None:
+        cfg["cutoff_low_max"] = f"{q2(mth.cutoff_low_max):.2f}"
+        cfg["cutoff_medium_max"] = f"{q2(mth.cutoff_medium_max):.2f}"
+        params = (
+            await session.execute(
+                select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id)
+            )
+        ).scalars().all()
+        weight_by_num = {p.param_number: str(q2(p.weightage_pct)) for p in params}
+        for row in cfg["table_1a"]:
+            if row["param_number"] in weight_by_num:
+                row["weight_num"] = weight_by_num[row["param_number"]]
+        for row in cfg["table_1b"]:
+            if row["param_number"] in weight_by_num:
+                row["weight_num"] = weight_by_num[row["param_number"]]
+    return mth, cfg
+
+
+async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[str, Any]:
+    fy = active_fy.strip().upper()
+    if fy not in FY_OPTIONS:
+        fy = DEFAULT_ACTIVE_FY
+
+    _mth, cfg = await _active_methodology_and_config(session)
+
+    entities = (
+        await session.execute(select(AuditEntity).order_by(AuditEntity.display_id))
+    ).scalars().all()
+
+    eras = (
+        await session.execute(
+            select(EntityRiskAssessment).order_by(EntityRiskAssessment.entity_id, desc(EntityRiskAssessment.id))
+        )
+    ).scalars().all()
+    eras_by_entity: dict[int, list[EntityRiskAssessment]] = {}
+    for era in eras:
+        eras_by_entity.setdefault(era.entity_id, []).append(era)
+
+    audits = (
+        await session.execute(select(Audit).order_by(Audit.entity_id, desc(Audit.id)))
+    ).scalars().all()
+    latest_audit_by_entity: dict[int, Audit] = {}
+    for aud in audits:
+        latest_audit_by_entity.setdefault(aud.entity_id, aud)
+
+    plans = (
+        await session.execute(
+            select(AnnualAuditPlan).order_by(AnnualAuditPlan.entity_id, desc(AnnualAuditPlan.id))
+        )
+    ).scalars().all()
+    latest_plan_by_entity: dict[int, AnnualAuditPlan] = {}
+    for pln in plans:
+        latest_plan_by_entity.setdefault(pln.entity_id, pln)
+
+    rows: list[dict[str, Any]] = []
+    for idx, ent in enumerate(entities, start=1):
+        ent_eras = eras_by_entity.get(ent.id, [])
+        latest_era = ent_eras[0] if ent_eras else None
+        prior_era = ent_eras[1] if len(ent_eras) > 1 else None
+        latest_audit = latest_audit_by_entity.get(ent.id)
+        latest_plan = latest_plan_by_entity.get(ent.id)
+
+        scores = _extract_scores(ent, latest_era)
+        disc_fy = _discovery_fy_from_entity(ent, latest_era)
+        exec_status = _status_from_db(ent, latest_audit)
+
+        custom = ent.custom_data or {}
+        qtr = str(
+            custom.get("v10_target_qtr")
+            or (latest_era.last_audited_quarter if latest_era else None)
+            or (latest_plan.planned_quarter if latest_plan else None)
+            or "Q1"
+        ).strip().upper()
+        if qtr not in QUARTER_OPTIONS:
+            qtr = "Q1"
+
+        rows.append({
+            "seq": _seq_from_display_id(ent.display_id) or idx,
+            "entity_id": ent.display_id.strip(),
+            "entity_name": ent.entity_name,
+            "discovery_fy": disc_fy,
+            "p8": scores[8],
+            "p2": scores[2],
+            "p6": scores[6],
+            "p3": scores[3],
+            "p9": scores[9],
+            "prior_inh": f"{q2(prior_era.inherent_numeric_score):.2f}" if prior_era else None,
+            "p1": scores[1],
+            "p4": scores[4],
+            "p5": scores[5],
+            "p7": scores[7],
+            "prior_ctl": f"{q2(prior_era.control_numeric_score):.2f}" if prior_era else None,
+            "target_qtr": qtr,
+            "execution_status": exec_status,
+            "audit_id": latest_audit.display_id.strip() if latest_audit else None,
+        })
+
+    return compute_v10_workbook(rows, active_fy=fy, config=cfg)
+
+
+def _era_payload_from_scores(scores: dict[int, int], cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    w_inh = {int(r["param_number"]): str(q2(Decimal(str(r["weight_num"])))) for r in cfg["table_1a"]}
+    w_ctl = {int(r["param_number"]): str(q2(Decimal(str(r["weight_num"])))) for r in cfg["table_1b"]}
+    out: list[dict[str, Any]] = []
+    for p in (8, 2, 6, 3, 9):
+        out.append({"axis": "INHERENT", "param_number": p, "score": scores[p], "weightage_pct": w_inh[p]})
+    for p in (1, 4, 5, 7):
+        out.append({"axis": "CONTROL", "param_number": p, "score": scores[p], "weightage_pct": w_ctl[p]})
+    return out
 
 
 class UniverseUpdatePayload(BaseModel):
-    entity_name: str | None = Field(default=None, min_length=2, max_length=200)
+    entity_name: str | None = Field(default=None, min_length=2, max_length=240)
     discovery_fy: str | None = None
     p8: int | None = Field(default=None, ge=1, le=3)
     p2: int | None = Field(default=None, ge=1, le=3)
@@ -76,14 +267,13 @@ class UniverseUpdatePayload(BaseModel):
     p4: int | None = Field(default=None, ge=1, le=3)
     p5: int | None = Field(default=None, ge=1, le=3)
     p7: int | None = Field(default=None, ge=1, le=3)
-    prior_inh: str | None = None
-    prior_ctl: str | None = None
     target_qtr: str | None = None
     execution_status: str | None = None
 
 
 class UniverseCreatePayload(BaseModel):
-    entity_name: str = Field(min_length=2, max_length=200)
+    entity_name: str = Field(min_length=2, max_length=240)
+    entity_type: str = Field(default="IT_SYSTEM")
     discovery_fy: str = Field(default=DEFAULT_ACTIVE_FY)
     p8: int = Field(default=2, ge=1, le=3)
     p2: int = Field(default=2, ge=1, le=3)
@@ -129,19 +319,17 @@ class MethodologyUpdatePayload(BaseModel):
 @router.get("/workbook")
 async def get_v10_workbook(
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
     _principal: Principal = Depends(require_audit_function),
 ):
-    rows, cfg = _load_bundle()
-    fy = active_fy.strip().upper()
-    if fy not in FY_OPTIONS:
-        fy = DEFAULT_ACTIVE_FY
-    return compute_v10_workbook(rows, active_fy=fy, config=cfg)
+    return await _build_live_workbook(session, active_fy)
 
 
 @router.put("/methodology")
 async def update_v10_methodology(
     payload: MethodologyUpdatePayload,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
     _principal: Principal = Depends(require_audit_function),
 ):
     inh_nums = {p.param_number for p in payload.table_1a}
@@ -209,23 +397,20 @@ async def update_v10_methodology(
         "cutoff_medium_max": f"{med:.2f}",
         "matrix_cells": new_matrix,
     }
-
-    rows, _ = _load_bundle()
-    _save_bundle(rows, new_cfg)
-    return compute_v10_workbook(rows, active_fy=active_fy.strip().upper(), config=new_cfg)
+    _save_config(new_cfg)
+    return await _build_live_workbook(session, active_fy)
 
 
 @router.post("/methodology/reset")
 async def reset_v10_methodology(
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
 ):
     if principal.role != "HIA_CAE":
-        raise HTTPException(status_code=403, detail="Only HIA_CAE can reset methodology defaults.")
-    rows, _ = _load_bundle()
-    cfg = default_methodology_config()
-    _save_bundle(rows, cfg)
-    return compute_v10_workbook(rows, active_fy=active_fy.strip().upper(), config=cfg)
+        raise HTTPException(status_code=403, detail="Only HIA_CAE can reset methodology overrides.")
+    _delete_saved_config()
+    return await _build_live_workbook(session, active_fy)
 
 
 @router.patch("/universe/{entity_id}")
@@ -233,43 +418,133 @@ async def update_v10_entity(
     entity_id: str,
     payload: UniverseUpdatePayload,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
     _principal: Principal = Depends(require_audit_function),
 ):
-    rows, cfg = _load_bundle()
-    row = _find_row(rows, entity_id)
+    target_id = entity_id.strip().upper()
+    entity = (
+        await session.execute(select(AuditEntity).where(AuditEntity.display_id == target_id))
+    ).scalar_one_or_none()
+    if entity is None:
+        raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
+
     data = payload.model_dump(exclude_unset=True)
-    if "discovery_fy" in data and data["discovery_fy"] is not None:
+    custom = dict(entity.custom_data or {})
+
+    if "entity_name" in data and data["entity_name"]:
+        entity.entity_name = str(data["entity_name"]).strip()
+    if "discovery_fy" in data and data["discovery_fy"]:
         dfy = str(data["discovery_fy"]).strip().upper()
         if dfy not in FY_OPTIONS:
             raise HTTPException(status_code=422, detail=f"Invalid discovery_fy '{dfy}'.")
-        row["discovery_fy"] = dfy
-        del data["discovery_fy"]
-    if "target_qtr" in data and data["target_qtr"] is not None:
+        custom["v10_discovery_fy"] = dfy
+    if "target_qtr" in data and data["target_qtr"]:
         q = str(data["target_qtr"]).strip().upper()
         if q not in QUARTER_OPTIONS:
             raise HTTPException(status_code=422, detail=f"Invalid target_qtr '{q}'.")
-        row["target_qtr"] = q
-        del data["target_qtr"]
-    if "execution_status" in data and data["execution_status"] is not None:
+        custom["v10_target_qtr"] = q
+    if "execution_status" in data and data["execution_status"]:
         st = str(data["execution_status"]).strip()
         if st not in LEDGER_STATUS_OPTIONS:
             raise HTTPException(status_code=422, detail=f"Invalid execution_status '{st}'.")
-        row["execution_status"] = st
-        del data["execution_status"]
-    for k, v in data.items():
-        if k in ("prior_inh", "prior_ctl"):
-            row[k] = None if v in (None, "") else str(v).strip()
+        custom["v10_execution_status"] = st
+    entity.custom_data = custom
+
+    # Persist updated P1..P9 scores directly into PostgreSQL entity_risk_assessments
+    score_updates = {int(k[1:]): v for k, v in data.items() if k in ("p8", "p2", "p6", "p3", "p9", "p1", "p4", "p5", "p7") and v is not None}
+    mth, cfg = await _active_methodology_and_config(session)
+    era = (
+        await session.execute(
+            select(EntityRiskAssessment)
+            .where(EntityRiskAssessment.entity_id == entity.id)
+            .order_by(desc(EntityRiskAssessment.id))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if score_updates or "target_qtr" in data:
+        scores = _extract_scores(entity, era)
+        scores.update(score_updates)
+        qtr = str(custom.get("v10_target_qtr") or (era.last_audited_quarter if era else "Q1") or "Q1").upper()
+        if qtr not in QUARTER_OPTIONS:
+            qtr = "Q1"
+
+        # Compute exact scores using current dynamic config
+        wb_single = compute_v10_workbook(
+            [{
+                "seq": _seq_from_display_id(entity.display_id) or 1,
+                "entity_id": entity.display_id.strip(),
+                "entity_name": entity.entity_name,
+                "discovery_fy": _discovery_fy_from_entity(entity, era),
+                "target_qtr": qtr,
+                "execution_status": "Planned",
+                "prior_inh": None,
+                "prior_ctl": None,
+                **{f"p{k}": v for k, v in scores.items()},
+            }],
+            active_fy=active_fy,
+            config=cfg,
+        )
+        u = wb_single["universe"][0]
+        if era is None:
+            if mth is None:
+                raise HTTPException(status_code=409, detail="No RBIA methodology exists in PostgreSQL yet.")
+            era = EntityRiskAssessment(
+                display_id=await generate_display_id(session, "ERA"),
+                entity_id=entity.id,
+                methodology_id=mth.id,
+                financial_year="FY 2026-27",
+                inherent_numeric_score=Decimal(u["inherent_score"]),
+                control_numeric_score=Decimal(u["control_score"]),
+                inherent_rating=u["inherent_rating"],
+                control_rating=u["control_rating"],
+                matrix_cell=u["matrix_letter"],
+                composite_rating=u["composite_rating"],
+                inherent_trend=u["inherent_trend"],
+                control_trend=u["control_trend"],
+                escalated_to_cell_c=bool(u["escalated"]),
+                mandatory_100_pct_testing=bool(u["composite_rating"] == "EH" or u["escalated"]),
+                last_audited_quarter=qtr,
+                next_scheduled_quarter=next_scheduled_quarter_label(qtr),
+                parameter_inputs_json=_era_payload_from_scores(scores, cfg),
+            )
+            session.add(era)
         else:
-            row[k] = v
-    _save_bundle(rows, cfg)
-    return compute_v10_workbook(rows, active_fy=active_fy.strip().upper(), config=cfg)
+            era.inherent_numeric_score = Decimal(u["inherent_score"])
+            era.control_numeric_score = Decimal(u["control_score"])
+            era.inherent_rating = u["inherent_rating"]
+            era.control_rating = u["control_rating"]
+            era.matrix_cell = u["matrix_letter"]
+            era.composite_rating = u["composite_rating"]
+            era.escalated_to_cell_c = bool(u["escalated"])
+            era.mandatory_100_pct_testing = bool(u["composite_rating"] == "EH" or u["escalated"])
+            era.last_audited_quarter = qtr
+            era.next_scheduled_quarter = next_scheduled_quarter_label(qtr)
+            era.parameter_inputs_json = _era_payload_from_scores(scores, cfg)
+
+        # Keep latest AnnualAuditPlan row in sync
+        plan = (
+            await session.execute(
+                select(AnnualAuditPlan)
+                .where(AnnualAuditPlan.entity_id == entity.id)
+                .order_by(desc(AnnualAuditPlan.id))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if plan is not None:
+            plan.cycle_months = int(u["cycle_months"])
+            plan.planned_quarter = qtr
+            plan.mandatory_100_pct_testing = bool(u["composite_rating"] == "EH" or u["escalated"])
+
+    await session.commit()
+    return await _build_live_workbook(session, active_fy)
 
 
 @router.post("/universe", status_code=201)
 async def create_v10_entity(
     payload: UniverseCreatePayload,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
-    _principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
 ):
     dfy = payload.discovery_fy.strip().upper()
     if dfy not in FY_OPTIONS:
@@ -277,28 +552,66 @@ async def create_v10_entity(
     q = payload.target_qtr.strip().upper()
     if q not in QUARTER_OPTIONS:
         raise HTTPException(status_code=422, detail=f"Invalid target_qtr '{q}'.")
-    rows, cfg = _load_bundle()
-    next_seq = max((int(r["seq"]) for r in rows), default=0) + 1
-    rows.append({
-        "seq": next_seq,
-        "entity_name": payload.entity_name.strip(),
-        "discovery_fy": dfy,
-        "p8": payload.p8,
-        "p2": payload.p2,
-        "p6": payload.p6,
-        "p3": payload.p3,
-        "p9": payload.p9,
-        "prior_inh": None,
-        "p1": payload.p1,
-        "p4": payload.p4,
-        "p5": payload.p5,
-        "p7": payload.p7,
-        "prior_ctl": None,
-        "target_qtr": q,
-        "execution_status": "Planned",
-    })
-    _save_bundle(rows, cfg)
-    return compute_v10_workbook(rows, active_fy=active_fy.strip().upper(), config=cfg)
+
+    ent_type = payload.entity_type.strip().upper()
+    if ent_type not in ("HO_DEPT", "BRANCH", "REGIONAL_OFFICE", "IT_SYSTEM", "PRODUCT", "OUTSOURCED_BC_VENDOR"):
+        ent_type = "IT_SYSTEM"
+
+    new_did = await generate_display_id(session, "ENT")
+    entity = AuditEntity(
+        display_id=new_did,
+        entity_name=payload.entity_name.strip(),
+        entity_type=ent_type,
+        business_activity=payload.entity_name.strip(),
+        department_head_email=principal.email,
+        custom_data={"v10_discovery_fy": dfy, "v10_target_qtr": q},
+    )
+    session.add(entity)
+    await session.flush()
+
+    mth, cfg = await _active_methodology_and_config(session)
+    if mth is not None:
+        scores = {p: int(getattr(payload, f"p{p}")) for p in (8, 2, 6, 3, 9, 1, 4, 5, 7)}
+        wb_single = compute_v10_workbook(
+            [{
+                "seq": _seq_from_display_id(new_did) or 1,
+                "entity_id": new_did,
+                "entity_name": entity.entity_name,
+                "discovery_fy": dfy,
+                "target_qtr": q,
+                "execution_status": "Planned",
+                "prior_inh": None,
+                "prior_ctl": None,
+                **{f"p{k}": v for k, v in scores.items()},
+            }],
+            active_fy=active_fy,
+            config=cfg,
+        )
+        u = wb_single["universe"][0]
+        session.add(
+            EntityRiskAssessment(
+                display_id=await generate_display_id(session, "ERA"),
+                entity_id=entity.id,
+                methodology_id=mth.id,
+                financial_year="FY 2026-27",
+                inherent_numeric_score=Decimal(u["inherent_score"]),
+                control_numeric_score=Decimal(u["control_score"]),
+                inherent_rating=u["inherent_rating"],
+                control_rating=u["control_rating"],
+                matrix_cell=u["matrix_letter"],
+                composite_rating=u["composite_rating"],
+                inherent_trend="New / Baseline",
+                control_trend="New / Baseline",
+                escalated_to_cell_c=bool(u["escalated"]),
+                mandatory_100_pct_testing=bool(u["composite_rating"] == "EH" or u["escalated"]),
+                last_audited_quarter=q,
+                next_scheduled_quarter=next_scheduled_quarter_label(q),
+                parameter_inputs_json=_era_payload_from_scores(scores, cfg),
+            )
+        )
+
+    await session.commit()
+    return await _build_live_workbook(session, active_fy)
 
 
 @router.patch("/ledger/{entity_id}")
@@ -306,26 +619,21 @@ async def update_v10_ledger_status(
     entity_id: str,
     payload: LedgerStatusPayload,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
     _principal: Principal = Depends(require_audit_function),
 ):
     st = payload.execution_status.strip()
     if st not in LEDGER_STATUS_OPTIONS:
         raise HTTPException(status_code=422, detail=f"Status must be one of {LEDGER_STATUS_OPTIONS}.")
-    rows, cfg = _load_bundle()
-    row = _find_row(rows, entity_id)
-    row["execution_status"] = st
-    _save_bundle(rows, cfg)
-    return compute_v10_workbook(rows, active_fy=active_fy.strip().upper(), config=cfg)
+    target_id = entity_id.strip().upper()
+    entity = (
+        await session.execute(select(AuditEntity).where(AuditEntity.display_id == target_id))
+    ).scalar_one_or_none()
+    if entity is None:
+        raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
 
-
-@router.post("/reset")
-async def reset_v10_workbook(
-    active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
-    principal: Principal = Depends(require_audit_function),
-):
-    if principal.role != "HIA_CAE":
-        raise HTTPException(status_code=403, detail="Only HIA_CAE can reset the v10 workbook baseline.")
-    rows = copy.deepcopy(DEFAULT_V10_ENTITIES)
-    cfg = default_methodology_config()
-    _save_bundle(rows, cfg)
-    return compute_v10_workbook(rows, active_fy=active_fy.strip().upper(), config=cfg)
+    custom = dict(entity.custom_data or {})
+    custom["v10_execution_status"] = st
+    entity.custom_data = custom
+    await session.commit()
+    return await _build_live_workbook(session, active_fy)
