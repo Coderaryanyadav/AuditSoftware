@@ -12,6 +12,13 @@ interface Props {
   onWorkbookUpdated: (nextWb: V10Workbook) => void;
 }
 
+function statusPillStyle(status: string): string {
+  if (status === "Completed") return "border-emerald-200 bg-emerald-50 text-emerald-800";
+  if (status === "In Progress") return "border-sky-200 bg-sky-50 text-sky-800";
+  if (status === "Deferred") return "border-amber-200 bg-amber-50 text-amber-800";
+  return "border-slate-200 bg-slate-100 text-slate-700";
+}
+
 function statusSelectStyle(status: string): string {
   if (status === "Completed") return "border-emerald-300 bg-emerald-50 text-emerald-900";
   if (status === "In Progress") return "border-sky-300 bg-sky-50 text-sky-900";
@@ -22,6 +29,7 @@ function statusSelectStyle(status: string): string {
 export function PeriodLedgerPanel({ wb, activeFy, onWorkbookUpdated }: Props) {
   const { role } = useAuthStore();
   const readOnly = isReadOnlyRole(role);
+  const [editMode, setEditMode] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,12 +60,29 @@ export function PeriodLedgerPanel({ wb, activeFy, onWorkbookUpdated }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-[11px] text-slate-600 shadow-sm">
         <span>
           <strong className="text-[#0F4C5C]">12-Year Ledger ({fyOptions[0]} – {fyOptions[fyOptions.length - 1]}):</strong>{" "}
-          Status column is pinned to the right — change <em>{activeFy}</em> status anytime without scrolling.
+          {editMode
+            ? `Edit Mode — update ${activeFy} statuses (live PostgreSQL).`
+            : "Read-only schedule with pinned status column on the right."}
         </span>
-        <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold">
-          <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Active FY</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Completed</span>
-          <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" /> Carried Forward</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold">
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Active FY</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Completed</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" /> Carried Forward</span>
+          </div>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setEditMode((v) => !v)}
+              className={`h-7 rounded-md px-3 text-[11px] font-semibold transition-colors ${
+                editMode
+                  ? "bg-[#0F2540] text-white hover:bg-[#1B365D]"
+                  : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+              }`}
+            >
+              {editMode ? "Done Editing" : "Edit Status"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -136,16 +161,21 @@ export function PeriodLedgerPanel({ wb, activeFy, onWorkbookUpdated }: Props) {
                       );
                     })}
                     <td className="sticky right-0 z-10 border-l border-slate-200 bg-white px-2 py-1.5 text-center shadow-[-2px_0_4px_-2px_rgba(15,23,42,0.08)]">
-                      <select
-                        disabled={readOnly}
-                        value={row.execution_status}
-                        onChange={(e) => onStatusChange(row, e.target.value)}
-                        className={`h-7 w-full rounded-md border px-1.5 text-[11px] font-semibold focus:outline-none disabled:opacity-70 ${statusSelectStyle(row.execution_status)}`}
-                      >
-                        {wb.status_options.map((st) => (
-                          <option key={st} value={st}>{st}</option>
-                        ))}
-                      </select>
+                      {editMode ? (
+                        <select
+                          value={row.execution_status}
+                          onChange={(e) => onStatusChange(row, e.target.value)}
+                          className={`h-7 w-full rounded-md border px-1.5 text-[11px] font-semibold focus:outline-none ${statusSelectStyle(row.execution_status)}`}
+                        >
+                          {wb.status_options.map((st) => (
+                            <option key={st} value={st}>{st}</option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${statusPillStyle(row.execution_status)}`}>
+                          {row.execution_status}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 );
