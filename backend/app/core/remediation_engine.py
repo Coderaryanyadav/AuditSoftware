@@ -78,7 +78,7 @@ def compute_100_point_audit_rating(
     score -= Decimal(medium_obs_count) * d["medium"]
     score -= Decimal(low_obs_count) * d["low"]
     score -= Decimal(repeat_obs_count) * d["repeat"]
-    score -= chk_fail * d["chk"]
+    score -= min(chk_fail * d["chk"], Decimal("25.00"))
 
     score = max(score, Decimal("0.00"))
     # Anti-dilution guardrail: apply cap BEFORE deriving H/M/L rating so score & tier always agree
