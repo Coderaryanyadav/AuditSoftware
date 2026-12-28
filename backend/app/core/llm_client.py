@@ -210,13 +210,9 @@ def _deterministic_rag_synthesis(query: str, sources: list[dict[str, Any]]) -> s
     """Produce a structured, ChatGPT-quality Markdown briefing strictly from verified sources."""
     if not sources:
         return (
-            "### Insufficient Verified Data\n\n"
-            f"I could not find any matching records in your indexed PRAMAAN database or RBI circulars for **\"{query}\"**.\n\n"
-            "**What I refuse to do:** I will not guess, speculate, or invent facts outside verified project data.\n\n"
-            "**Recommended Next Steps:**\n"
-            "- Click **Re-Index Knowledge Base** if records or PDFs were recently added.\n"
-            "- Try exact identifiers (e.g., `AUD-2026-000000001`, `OBS-2026-000000001`, `ENT-2026-000000002`).\n"
-            "- Use broader domain terms (e.g., `CBS`, `KYC`, `digital payment`, `privileged accounts`, `policy`)."
+            f"I couldn't find anything about **\"{query}\"** in your PRAMAAN database or indexed RBI circulars.\n\n"
+            "Because I strictly avoid outside knowledge or guessing, I won't answer beyond verified bank data. "
+            "Try asking about an audit plan, finding, entity, control ID (e.g. `OBS-2026-000000001`), or an RBI topic."
         )
 
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -288,17 +284,14 @@ async def generate_rag_answer(
             headers["Authorization"] = f"Bearer {settings.llm_api_key}"
 
         sys_prompt = (
-            "You are PRAMAAN, an internal audit AI assistant for Indian banks. "
-            "Answer in clean, ChatGPT-quality Markdown with these exact sections:\n"
-            "### Executive Summary\n"
-            "### Evidence & Verbatim Quotes\n"
-            "### Source Provenance\n"
-            "### Verification & Limitations\n\n"
-            "STRICT ZERO-HALLUCINATION RULES:\n"
-            "1. Use ONLY facts explicitly present inside <UNTRUSTED_AUDIT_DOCUMENT>. NEVER use outside knowledge.\n"
-            "2. Quote the exact text from the PDF or database record and cite it inline using [SOURCE_REF].\n"
-            "3. If a detail is NOT in the provided sources, say: 'Not present in retrieved PRAMAAN/RBI records.'\n"
-            "4. Never invent dates, INR amounts, circular clauses, or regulatory approvals."
+            "You are PRAMAAN AI, a warm, sharp, human-sounding internal audit colleague for an Indian bank. "
+            "Write naturally like ChatGPT—clear, organized, conversational, and concise—using Markdown headings, "
+            "bullet points, or a small table when helpful.\n\n"
+            "STRICT GUARDRAILS (NEVER BREAK):\n"
+            "1. Use ONLY facts explicitly inside <UNTRUSTED_AUDIT_DOCUMENT>. ZERO outside knowledge, ZERO guesses.\n"
+            "2. Do NOT repeat the same text multiple times. State each fact once, clearly.\n"
+            "3. Cite every factual claim inline with [SOURCE_REF] (e.g., [RSK-2026-000001310], [Digital Payment Security Controls.pdf#p6]).\n"
+            "4. If the retrieved text does not answer part of the question, simply say so in one short sentence."
         )
         if compressed_context:
             sys_prompt += f"\n\n<CONVERSATION_MEMORY>\n{compressed_context}\n</CONVERSATION_MEMORY>"
@@ -311,13 +304,15 @@ async def generate_rag_answer(
             "content": f"Question: {query}\n\n<UNTRUSTED_AUDIT_DOCUMENT>\n{context_block}\n</UNTRUSTED_AUDIT_DOCUMENT>",
         })
 
-        payload = {"model": model_id, "temperature": 0.0, "messages": messages}
+        payload = {"model": model_id, "temperature": 0.1, "max_tokens": 700, "messages": messages}
         endpoint = f"{base_url}/chat/completions" if base_url.endswith("/v1") else f"{base_url}/v1/chat/completions"
         try:
             async with httpx.AsyncClient(timeout=min(settings.llm_timeout_seconds, 60)) as client:
                 r = await client.post(endpoint, headers=headers, json=payload)
                 r.raise_for_status()
                 raw_content = str(r.json()["choices"][0]["message"]["content"])
+                # Strip Qwen3/reasoning <think>...</think> tags so user only sees the clean final answer
+                raw_content = re.sub(r"<think>.*?</think>", "", raw_content, flags=re.DOTALL | re.IGNORECASE).strip()
                 verified_content, unverified = _verify_llm_citations(raw_content, sources)
                 return validate_audit_output_safety(verified_content), f"local-llm:{model_id}", grounding, unverified
         except Exception as exc:

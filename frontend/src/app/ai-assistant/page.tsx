@@ -229,8 +229,9 @@ function groundingBadge(level: string) {
   switch ((level || "").toUpperCase()) {
     case "HIGH": return { cls: "border-emerald-200 bg-emerald-50 text-emerald-800", label: "Verified · Exact" };
     case "MODERATE": return { cls: "border-sky-200 bg-sky-50 text-sky-800", label: "Grounded" };
+    case "CONVERSATIONAL": return { cls: "border-indigo-200 bg-indigo-50 text-indigo-800", label: "Assistant" };
     case "LOW": return { cls: "border-amber-200 bg-amber-50 text-amber-800", label: "Low Match" };
-    default: return { cls: "border-rose-200 bg-rose-50 text-rose-800", label: "Insufficient Data" };
+    default: return { cls: "border-slate-200 bg-slate-100 text-slate-700", label: "Out of Scope" };
   }
 }
 

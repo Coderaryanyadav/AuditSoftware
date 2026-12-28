@@ -792,11 +792,48 @@ async def _answer_exact_id(session: AsyncSession, did: str) -> dict[str, Any] | 
     return None
 
 
+_GREETING_RE = re.compile(r"^(hi+|hello+|hey+|hlo|namaste|good\s+(?:morning|afternoon|evening)|yo)\b[!.?,\s]*$", re.IGNORECASE)
+_THANKS_RE = re.compile(r"^(thanks|thank\s+you|thx|ty|great|awesome|cool|ok+|okay|got\s+it|nice|bye|goodbye)\b[!.?,\s]*$", re.IGNORECASE)
+
+
+def _answer_greeting(query: str) -> dict[str, Any]:
+    low = (query or "").lower()
+    if _THANKS_RE.match(low.strip()):
+        msg = "You're welcome! Let me know anytime you want to check an audit, finding, plan, control, or RBI circular."
+    elif "who are you" in low or "what are you" in low:
+        msg = (
+            "I'm **PRAMAAN AI**, your bank's local internal audit assistant. "
+            "I only use **live data from your PRAMAAN database and indexed RBI circulars**—never outside knowledge or guesses—so every number and quote can be traced right back to its source."
+        )
+    else:
+        msg = (
+            "Hey! How can I help you today? I can pull **live numbers** from your database, look up any ID "
+            "(like `RSK-2026-000001310` or `OBS-2026-000000001`), search **RBI circulars**, or walk you through the audit workflow."
+        )
+    return {
+        "answer": msg,
+        "provider": "pramaan-assistant",
+        "grounding": "CONVERSATIONAL",
+        "unverified_citations": [],
+        "sources": [],
+        "follow_ups": [
+            "How many audit plans are executed?",
+            "Give me a full bank audit overview",
+            "Show open High-severity observations",
+            "Guide me through the full RBIA workflow",
+        ],
+    }
+
+
 async def try_answer_live_question(session: AsyncSession, query: str) -> dict[str, Any] | None:
     """Return a live DB analytics or guided response if the question matches; else None for RAG."""
     q = _norm(query)
     if not q:
         return None
+
+    # Friendly human greetings, thanks, and identity questions (never trigger compliance error!)
+    if _GREETING_RE.match(q) or _THANKS_RE.match(q) or _has_any(q, "who are you", "what are you"):
+        return _answer_greeting(q)
 
     # Exact display ID lookup -> crisp structured card with zero repetition
     id_match = re.search(r"\b([A-Z]{3}-\d{4}-\d{9})\b", (query or "").upper())
