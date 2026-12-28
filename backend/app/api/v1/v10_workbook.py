@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
@@ -635,5 +635,37 @@ async def update_v10_ledger_status(
     custom = dict(entity.custom_data or {})
     custom["v10_execution_status"] = st
     entity.custom_data = custom
+    await session.commit()
+    return await _build_live_workbook(session, active_fy)
+
+
+@router.delete("/universe/{entity_id}")
+async def delete_v10_entity(
+    entity_id: str,
+    active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager can remove auditable entities.")
+    target_id = entity_id.strip().upper()
+    entity = (
+        await session.execute(select(AuditEntity).where(AuditEntity.display_id == target_id))
+    ).scalar_one_or_none()
+    if entity is None:
+        raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
+
+    audit_count = (
+        await session.execute(select(func.count(Audit.id)).where(Audit.entity_id == entity.id))
+    ).scalar_one()
+    if audit_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot delete {target_id}: {audit_count} linked audit engagement(s) exist. Archive or close them first.",
+        )
+
+    await session.execute(delete(AnnualAuditPlan).where(AnnualAuditPlan.entity_id == entity.id))
+    await session.execute(delete(EntityRiskAssessment).where(EntityRiskAssessment.entity_id == entity.id))
+    await session.delete(entity)
     await session.commit()
     return await _build_live_workbook(session, active_fy)

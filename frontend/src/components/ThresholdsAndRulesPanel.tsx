@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { isReadOnlyRole } from "@/lib/rbac";
@@ -11,28 +10,15 @@ import {
 } from "@/lib/v10";
 import { useAuthStore } from "@/store/authStore";
 
-const MATRIX_GRID_KEYS = [
-  { rowLabel: "High Inherent Risk (H)", keys: ["Cell A", "Cell B", "Cell C"] },
-  { rowLabel: "Medium Inherent Risk (M)", keys: ["Cell D", "Cell E", "Cell F"] },
-  { rowLabel: "Low Inherent Risk (L)", keys: ["Cell G", "Cell H", "Cell I"] },
-];
-
-const RATING_LABELS: Record<string, string> = {
-  EH: "Extremely High Risk (EH)",
-  VH: "Very High Risk (VH)",
-  H: "High Risk (H)",
-  M: "Medium Risk (M)",
-  L: "Low Risk (L)",
-};
-
 interface Props {
   wb: V10Workbook;
   activeFy: string;
   onFyChange: (nextFy: string) => void;
   onWorkbookUpdated: (nextWb: V10Workbook) => void;
+  onSelectView?: (view: "universe" | "rules" | "plan" | "ledger") => void;
 }
 
-export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUpdated }: Props) {
+export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUpdated, onSelectView }: Props) {
   const { role } = useAuthStore();
   const readOnly = isReadOnlyRole(role);
 
@@ -72,6 +58,11 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
     setter((prev) => prev.map((row, i) => (i === idx ? { ...row, [field]: value } : row)));
   }
 
+  const ratingLabels = wb.rating_labels;
+  const ratingCodes = Object.keys(ratingLabels);
+  const cycleOptions = wb.cycle_options;
+  const matrixGrid = wb.matrix_grid;
+
   function updateMatrixCell(cellKey: string, field: "code" | "cycle_months" | "label", value: string | number) {
     setDirty(true);
     setMsg(null);
@@ -79,8 +70,8 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
       const cur = prev[cellKey];
       if (!cur) return prev;
       const next: V10MatrixCellConfig = { ...cur, [field]: value };
-      if (field === "code" && typeof value === "string" && RATING_LABELS[value]) {
-        next.label = RATING_LABELS[value];
+      if (field === "code" && typeof value === "string" && ratingLabels[value]) {
+        next.label = ratingLabels[value];
       }
       return { ...prev, [cellKey]: next };
     });
@@ -427,9 +418,9 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
               </tr>
             </thead>
             <tbody className="font-mono text-[11px]">
-              {MATRIX_GRID_KEYS.map((row) => (
-                <tr key={row.rowLabel}>
-                  <td className="border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold">{row.rowLabel}</td>
+              {matrixGrid.map((row) => (
+                <tr key={row.row_label}>
+                  <td className="border border-slate-300 bg-slate-50 px-2.5 py-2 font-bold">{row.row_label}</td>
                   {row.keys.map((ck) => {
                     const mc = matrixCells[ck];
                     if (!mc) return <td key={ck} className="border border-slate-300 p-2">—</td>;
@@ -443,11 +434,9 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
                             onChange={(e) => updateMatrixCell(ck, "code", e.target.value)}
                             className="h-6 border border-slate-300 bg-white px-1 font-mono text-[10px] font-bold"
                           >
-                            <option value="EH">EH</option>
-                            <option value="VH">VH</option>
-                            <option value="H">H</option>
-                            <option value="M">M</option>
-                            <option value="L">L</option>
+                            {ratingCodes.map((code) => (
+                              <option key={code} value={code}>{code}</option>
+                            ))}
                           </select>
                           <select
                             disabled={readOnly}
@@ -455,9 +444,9 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
                             onChange={(e) => updateMatrixCell(ck, "cycle_months", Number(e.target.value))}
                             className="h-6 border border-slate-300 bg-white px-1 font-mono text-[10px]"
                           >
-                            <option value={12}>12M</option>
-                            <option value={24}>24M</option>
-                            <option value={36}>36M</option>
+                            {cycleOptions.map((months) => (
+                              <option key={months} value={months}>{months}M</option>
+                            ))}
                           </select>
                         </div>
                       </td>
@@ -494,9 +483,13 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, onFyChange, onWorkbookUp
               </td>
               <td className="border border-slate-300 px-2.5 py-2 text-slate-700">
                 Powers{" "}
-                <Link href="/universe-plan" className="font-semibold text-[#1B365D] underline">Annual Audit Plan</Link>{" "}
+                <button type="button" onClick={() => onSelectView?.("plan")} className="font-semibold text-[#1B365D] underline">
+                  Annual Audit Plan
+                </button>{" "}
                 and skips Completed items from{" "}
-                <Link href="/period-ledger" className="font-semibold text-[#0F4C5C] underline">12-Yr Period Ledger</Link>.
+                <button type="button" onClick={() => onSelectView?.("ledger")} className="font-semibold text-[#0F4C5C] underline">
+                  12-Year Ledger
+                </button>.
               </td>
             </tr>
             <tr className="bg-[#E6F4EA]">

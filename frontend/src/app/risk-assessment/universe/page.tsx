@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { AnnualAuditPlanPanel } from "@/components/AnnualAuditPlanPanel";
 import { AppShell } from "@/components/AppShell";
+import { PeriodLedgerPanel } from "@/components/PeriodLedgerPanel";
 import { ThresholdsAndRulesPanel } from "@/components/ThresholdsAndRulesPanel";
 import { apiFetch } from "@/lib/api";
 import { isReadOnlyRole } from "@/lib/rbac";
@@ -15,18 +17,23 @@ import {
 import { useAuthStore } from "@/store/authStore";
 
 type ScoreKey = "p8" | "p2" | "p6" | "p3" | "p9" | "p1" | "p4" | "p5" | "p7";
+type UniverseView = "universe" | "rules" | "plan" | "ledger";
 
 export default function AuditUniversePage() {
   const { role } = useAuthStore();
   const readOnly = isReadOnlyRole(role);
+  const canDelete = role === "HIA_CAE" || role === "Audit_Manager";
 
-  const [view, setView] = useState<"universe" | "rules">("universe");
+  const [view, setView] = useState<UniverseView>("universe");
   const [activeFy, setActiveFy] = useState<string>("");
   const [wb, setWb] = useState<V10Workbook | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
 
   const [newName, setNewName] = useState("");
   const [newDiscFy, setNewDiscFy] = useState("");
@@ -42,7 +49,7 @@ export default function AuditUniversePage() {
       setWb(data);
       setActiveFy(data.active_fy);
       setNewDiscFy((cur) => cur || data.active_fy);
-      setNewQtr((cur) => cur || (data.quarter_options[0] ?? "Q1"));
+      setNewQtr((cur) => cur || (data.quarter_options[0] ?? ""));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load live Audit Universe from PostgreSQL.");
     } finally {
@@ -53,7 +60,7 @@ export default function AuditUniversePage() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const v = new URLSearchParams(window.location.search).get("view");
-      if (v === "rules") setView("rules");
+      if (v === "rules" || v === "plan" || v === "ledger") setView(v);
     }
     load(getSavedV10Fy());
   }, [load]);
@@ -86,6 +93,35 @@ export default function AuditUniversePage() {
     }
   }
 
+  async function saveRename(row: V10UniverseRow) {
+    const trimmed = editingName.trim();
+    setEditingId(null);
+    if (!trimmed || trimmed === row.entity_name) return;
+    await patchRow(row, { entity_name: trimmed });
+  }
+
+  async function onDeleteEntity(row: V10UniverseRow) {
+    if (!canDelete) return;
+    if (!window.confirm(`Delete "${row.entity_name}" (${row.entity_id}) from PostgreSQL?\n\nLinked ERAs and plans will be removed if no audit engagement exists.`)) {
+      return;
+    }
+    setBusyId(row.entity_id);
+    setError(null);
+    setMsg(null);
+    try {
+      const data = await apiFetch<V10Workbook>(
+        `/api/v1/v10/universe/${encodeURIComponent(row.entity_id)}?active_fy=${encodeURIComponent(activeFy)}`,
+        { method: "DELETE" }
+      );
+      setWb(data);
+      setMsg(`Removed ${row.entity_id} (${row.entity_name}) from PostgreSQL.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete entity.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function onAddEntity(e: React.FormEvent) {
     e.preventDefault();
     if (readOnly || !newName.trim() || !wb) return;
@@ -106,7 +142,7 @@ export default function AuditUniversePage() {
       setWb(data);
       setNewName("");
       setShowAdd(false);
-      setMsg("Created new auditable entity in PostgreSQL and recomputed Audit Universe & Ledger.");
+      setMsg("Created new auditable entity in PostgreSQL and recomputed Audit Universe, Plan & 12-Year Ledger.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create entity.");
     }
@@ -119,9 +155,16 @@ export default function AuditUniversePage() {
   const quarterOptions = wb?.quarter_options ?? [];
   const counts = wb?.methodology.summary.rating_counts ?? {};
 
+  const viewTabs: { key: UniverseView; label: string }[] = [
+    { key: "universe", label: "Audit Universe" },
+    { key: "rules", label: "Thresholds & Rules" },
+    { key: "plan", label: "Annual Audit Plan" },
+    { key: "ledger", label: "12-Year Ledger" },
+  ];
+
   return (
     <AppShell>
-      {/* Unified Banner with Built-In Audit Universe | Thresholds & Rules Switch */}
+      {/* Unified Banner with All 4 Live Tabs Inside Audit Universe */}
       <div className="mb-2 border border-[#1B365D] bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[#1B365D] px-3 py-2 text-white">
           <div>
@@ -129,25 +172,21 @@ export default function AuditUniversePage() {
               Audit Universe &amp; Dynamic Risk Scoring Engine
             </h1>
             <p className="text-[10px] text-sky-100">
-              Live PostgreSQL (`audit_entities` &amp; `entity_risk_assessments`) · Pure Decimal calculation driven by Thresholds &amp; Rules
+              Live PostgreSQL · Unified Universe, Thresholds &amp; Rules, Annual Audit Plan &amp; 12-Year Ledger
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <div className="flex overflow-hidden rounded border border-white/30">
-              <button
-                type="button"
-                onClick={() => setView("universe")}
-                className={`h-7 px-3 text-[11px] font-bold transition-colors ${view === "universe" ? "bg-white text-[#1B365D]" : "bg-transparent text-white hover:bg-white/10"}`}
-              >
-                Audit Universe
-              </button>
-              <button
-                type="button"
-                onClick={() => setView("rules")}
-                className={`h-7 px-3 text-[11px] font-bold transition-colors ${view === "rules" ? "bg-white text-[#1B365D]" : "bg-transparent text-white hover:bg-white/10"}`}
-              >
-                Thresholds &amp; Rules
-              </button>
+            <div className="flex flex-wrap overflow-hidden rounded border border-white/30">
+              {viewTabs.map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setView(t.key)}
+                  className={`h-7 px-3 text-[11px] font-bold transition-colors ${view === t.key ? "bg-white text-[#1B365D]" : "bg-transparent text-white hover:bg-white/10"}`}
+                >
+                  {t.label}
+                </button>
+              ))}
             </div>
             {wb && (
               <label className="flex items-center gap-1.5 rounded bg-white/10 px-2 py-1">
@@ -199,6 +238,20 @@ export default function AuditUniversePage() {
           wb={wb}
           activeFy={activeFy}
           onFyChange={onFyChange}
+          onWorkbookUpdated={(nextWb) => setWb(nextWb)}
+          onSelectView={(v) => setView(v)}
+        />
+      ) : view === "plan" ? (
+        <AnnualAuditPlanPanel
+          wb={wb}
+          activeFy={activeFy}
+          onFyChange={onFyChange}
+          onOpenLedger={() => setView("ledger")}
+        />
+      ) : view === "ledger" ? (
+        <PeriodLedgerPanel
+          wb={wb}
+          activeFy={activeFy}
           onWorkbookUpdated={(nextWb) => setWb(nextWb)}
         />
       ) : (
@@ -261,12 +314,12 @@ export default function AuditUniversePage() {
                   <th colSpan={ctlParams.length + 4} className="border border-slate-500 bg-[#1A365D] px-2 py-1.5">
                     3. Control Risk Assessment
                   </th>
-                  <th colSpan={6} className="border border-slate-500 bg-[#4A2545] px-2 py-1.5">
+                  <th colSpan={canDelete ? 7 : 6} className="border border-slate-500 bg-[#4A2545] px-2 py-1.5">
                     4. Matrix Cell, Escalation &amp; Execution Triggers
                   </th>
                 </tr>
                 <tr className="text-center text-[10px] font-semibold text-white">
-                  <th className="sticky left-0 z-30 min-w-[230px] border border-slate-400 bg-[#1B365D] px-2 py-1.5 text-left">Auditable Entity</th>
+                  <th className="sticky left-0 z-30 min-w-[235px] border border-slate-400 bg-[#1B365D] px-2 py-1.5 text-left">Auditable Entity</th>
                   <th className="min-w-[92px] border border-slate-400 bg-[#1B365D] px-1.5 py-1.5">Discovery<br />FY</th>
                   <th className="min-w-[148px] border border-slate-400 bg-[#1B365D] px-2 py-1.5">Entity ID</th>
                   <th className="min-w-[74px] border border-slate-400 bg-[#1B365D] px-1.5 py-1.5">Composite<br />Rating</th>
@@ -295,22 +348,52 @@ export default function AuditUniversePage() {
                   <th className="w-20 border border-slate-400 bg-[#4A2545] px-1 py-1.5">Next Qtr</th>
                   <th className="min-w-[235px] border border-slate-400 bg-[#4A2545] px-2 py-1.5">Sampling &amp; Man-Day Rule</th>
                   <th className="w-16 border border-slate-400 bg-[#4A2545] px-1 py-1.5">AAP<br />Seq</th>
+                  {canDelete && (
+                    <th className="w-20 border border-slate-400 bg-[#4A2545] px-1 py-1.5">Actions</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
                 {wb.universe.length === 0 ? (
                   <tr>
-                    <td colSpan={inhParams.length + ctlParams.length + 19} className="px-4 py-8 text-center text-xs text-slate-500">
+                    <td colSpan={inhParams.length + ctlParams.length + (canDelete ? 20 : 19)} className="px-4 py-8 text-center text-xs text-slate-500">
                       No auditable entities found in PostgreSQL. Click &quot;+ Add Entity&quot; to create one.
                     </td>
                   </tr>
                 ) : (
                   wb.universe.map((row) => {
                     const isBusy = busyId === row.entity_id;
+                    const isEditing = editingId === row.entity_id;
                     return (
                       <tr key={row.entity_id} className={`hover:bg-slate-50/80 ${isBusy ? "opacity-60" : ""}`}>
                         <td className="sticky left-0 z-10 border border-slate-300 bg-[#FFFBEB] px-2 py-1 font-medium text-slate-900">
-                          {row.entity_name}
+                          {isEditing ? (
+                            <input
+                              autoFocus
+                              value={editingName}
+                              onChange={(e) => setEditingName(e.target.value)}
+                              onBlur={() => saveRename(row)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") saveRename(row);
+                                if (e.key === "Escape") setEditingId(null);
+                              }}
+                              className="h-6 w-full border border-[#1B365D] bg-white px-1.5 text-[11px]"
+                            />
+                          ) : (
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span
+                                className="cursor-pointer truncate hover:underline"
+                                title={readOnly ? row.entity_name : "Click to rename"}
+                                onClick={() => {
+                                  if (readOnly) return;
+                                  setEditingId(row.entity_id);
+                                  setEditingName(row.entity_name);
+                                }}
+                              >
+                                {row.entity_name}
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="border border-slate-300 bg-[#FFFBEB] px-1 py-0.5 text-center">
                           <select
@@ -423,6 +506,18 @@ export default function AuditUniversePage() {
                         <td className="border border-slate-300 bg-slate-50 px-1 py-1 text-center font-mono font-bold text-slate-800">
                           {row.aap_seq ?? ""}
                         </td>
+                        {canDelete && (
+                          <td className="border border-slate-300 px-1 py-0.5 text-center">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => onDeleteEntity(row)}
+                              className="h-6 rounded border border-rose-300 bg-rose-50 px-2 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })

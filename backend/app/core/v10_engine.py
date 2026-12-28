@@ -26,6 +26,19 @@ DEFAULT_ACTIVE_FY = "FY 2728"
 SCORE_OPTIONS = (1, 2, 3)
 QUARTER_OPTIONS = ("Q1", "Q2", "Q3", "Q4")
 LEDGER_STATUS_OPTIONS = ("Planned", "In Progress", "Completed", "Deferred")
+CYCLE_OPTIONS = (12, 24, 36)
+RATING_LABELS: dict[str, str] = {
+    "EH": "Extremely High Risk (EH)",
+    "VH": "Very High Risk (VH)",
+    "H": "High Risk (H)",
+    "M": "Medium Risk (M)",
+    "L": "Low Risk (L)",
+}
+MATRIX_GRID_ROWS: list[dict[str, Any]] = [
+    {"row_label": "High Inherent Risk (H)", "keys": ["Cell A", "Cell B", "Cell C"]},
+    {"row_label": "Medium Inherent Risk (M)", "keys": ["Cell D", "Cell E", "Cell F"]},
+    {"row_label": "Low Inherent Risk (L)", "keys": ["Cell G", "Cell H", "Cell I"]},
+]
 
 INHERENT_WEIGHTS: dict[int, Decimal] = {
     8: Decimal("35.00"),
@@ -560,6 +573,9 @@ def compute_v10_workbook(
         "score_options": list(SCORE_OPTIONS),
         "quarter_options": list(QUARTER_OPTIONS),
         "status_options": list(LEDGER_STATUS_OPTIONS),
+        "cycle_options": list(CYCLE_OPTIONS),
+        "rating_labels": RATING_LABELS,
+        "matrix_grid": MATRIX_GRID_ROWS,
         "universe": universe_out,
         "methodology": {
             "table_1a": [

@@ -91,6 +91,9 @@ export interface V10Workbook {
   score_options: number[];
   quarter_options: string[];
   status_options: string[];
+  cycle_options: number[];
+  rating_labels: Record<string, string>;
+  matrix_grid: { row_label: string; keys: string[] }[];
   universe: V10UniverseRow[];
   methodology: {
     table_1a: V10TableParam[];
