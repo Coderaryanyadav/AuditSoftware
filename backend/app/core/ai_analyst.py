@@ -477,14 +477,189 @@ def _answer_guide() -> dict[str, Any]:
     }
 
 
+async def _answer_exact_id(session: AsyncSession, did: str) -> dict[str, Any] | None:
+    """Build a crisp, zero-repetition structured briefing for any exact PRAMAAN ID."""
+    prefix = did[:3].upper()
+    if prefix == "RSK":
+        r = (await session.execute(select(MasterRisk).where(MasterRisk.display_id == did))).scalar_one_or_none()
+        if not r:
+            return None
+        cau = (await session.execute(select(MasterCause).where(MasterCause.id == r.cause_id))).scalar_one_or_none() if r.cause_id else None
+        ctrs = (await session.execute(select(MasterControl).where(MasterControl.risk_id == r.id).limit(5))).scalars().all()
+        if not ctrs and r.cause_id:
+            ctrs = (await session.execute(select(MasterControl).where(MasterControl.cause_id == r.cause_id).limit(5))).scalars().all()
+        lines = [
+            f"### Risk Profile · `{r.display_id}`",
+            f"**{r.risk_event}** — a reusable risk entry in the PRAMAAN Library.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Risk ID | `{r.display_id}` |",
+            f"| Risk Event | {r.risk_event} |",
+            f"| Potential Consequence | {r.potential_consequence} |",
+            f"| Risk Statement | {r.risk_statement} |",
+            f"| Linked Cause | {f'`{cau.display_id}` — {cau.title} ({cau.category})' if cau else 'None linked'} |",
+        ]
+        if ctrs:
+            lines.extend(["", "### Linked Controls"])
+            for c in ctrs:
+                lines.append(f"- `{c.display_id}` — **{c.control_title}** (`{c.control_type}` / `{c.automation_level}`)")
+        return {
+            "answer": "\n".join(lines),
+            "provider": "pramaan-live-db-analyst",
+            "grounding": "HIGH",
+            "unverified_citations": [],
+            "sources": [_src(1, "RSK", r.display_id, f"Library · Risk Register · {r.display_id}", r.risk_event, r.risk_statement)],
+            "follow_ups": [
+                f"Show details for {cau.display_id}" if cau else "How many records are in the Library?",
+                f"Show details for {ctrs[0].display_id}" if ctrs else "Show open High-severity observations",
+                "Give me a full bank audit overview",
+            ],
+        }
+
+    if prefix == "CAU":
+        c = (await session.execute(select(MasterCause).where(MasterCause.display_id == did))).scalar_one_or_none()
+        if not c:
+            return None
+        rsks = (await session.execute(select(MasterRisk).where(MasterRisk.cause_id == c.id).limit(5))).scalars().all()
+        ctrs = (await session.execute(select(MasterControl).where(MasterControl.cause_id == c.id).limit(5))).scalars().all()
+        lines = [
+            f"### Cause Profile · `{c.display_id}`",
+            f"**{c.title}** — categorized under `{c.category}`.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Cause ID | `{c.display_id}` |",
+            f"| Title | {c.title} |",
+            f"| Category | `{c.category}` |",
+            f"| Description | {c.description or '—'} |",
+            f"| Status | `{c.status}` |",
+        ]
+        if rsks:
+            lines.extend(["", "### Linked Risks"])
+            for r in rsks:
+                lines.append(f"- `{r.display_id}` — {r.risk_event}")
+        if ctrs:
+            lines.extend(["", "### Linked Controls"])
+            for ct in ctrs:
+                lines.append(f"- `{ct.display_id}` — {ct.control_title} (`{ct.control_type}`)")
+        return {
+            "answer": "\n".join(lines),
+            "provider": "pramaan-live-db-analyst",
+            "grounding": "HIGH",
+            "unverified_citations": [],
+            "sources": [_src(1, "CAU", c.display_id, f"Library · Cause Register · {c.display_id}", c.title, c.description or c.title)],
+            "follow_ups": ["How many records are in the Library?", "Give me a full bank audit overview"],
+        }
+
+    if prefix == "CTR":
+        ct = (await session.execute(select(MasterControl).where(MasterControl.display_id == did))).scalar_one_or_none()
+        if not ct:
+            return None
+        cau = (await session.execute(select(MasterCause).where(MasterCause.id == ct.cause_id))).scalar_one_or_none() if ct.cause_id else None
+        rsk = (await session.execute(select(MasterRisk).where(MasterRisk.id == ct.risk_id))).scalar_one_or_none() if ct.risk_id else None
+        lines = [
+            f"### Control Profile · `{ct.display_id}`",
+            f"**{ct.control_title}** — `{ct.control_type}` / `{ct.automation_level}` control.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Control ID | `{ct.display_id}` |",
+            f"| Title | {ct.control_title} |",
+            f"| Type / Automation | `{ct.control_type}` / `{ct.automation_level}` |",
+            f"| Description | {ct.control_description} |",
+            f"| Linked Cause | {f'`{cau.display_id}` — {cau.title}' if cau else '—'} |",
+            f"| Linked Risk | {f'`{rsk.display_id}` — {rsk.risk_event}' if rsk else '—'} |",
+        ]
+        return {
+            "answer": "\n".join(lines),
+            "provider": "pramaan-live-db-analyst",
+            "grounding": "HIGH",
+            "unverified_citations": [],
+            "sources": [_src(1, "CTR", ct.display_id, f"Library · Control Register · {ct.display_id}", ct.control_title, ct.control_description)],
+            "follow_ups": ["How many records are in the Library?", "Show open High-severity observations"],
+        }
+
+    if prefix == "OBS":
+        o = (await session.execute(select(Observation).where(Observation.display_id == did))).scalar_one_or_none()
+        if not o:
+            return None
+        aud = (await session.execute(select(Audit).where(Audit.id == o.audit_id))).scalar_one_or_none()
+        acts = (await session.execute(select(ActionPlan).where(ActionPlan.observation_id == o.id))).scalars().all()
+        lines = [
+            f"### Observation · `{o.display_id}`",
+            f"**{o.title}** — Severity `{o.severity}`, Status `{o.status}`.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Observation ID | `{o.display_id}` |",
+            f"| Audit | {f'`{aud.display_id}` — {aud.audit_title}' if aud else f'#{o.audit_id}'} |",
+            f"| Severity / Status | `{o.severity}` / `{o.status}` |",
+            f"| Owner | {o.observation_owner_email} |",
+            f"| Due Date | {o.due_date or '—'} |",
+            f"| Condition | {o.criteria_condition} |",
+            f"| Recommendation | {o.recommendation} |",
+        ]
+        if acts:
+            lines.extend(["", "### Linked Action Plans"])
+            for a in acts:
+                lines.append(f"- `{a.display_id}` — {a.action_description} (`{a.status}`, target `{a.target_date}`)")
+        return {
+            "answer": "\n".join(lines),
+            "provider": "pramaan-live-db-analyst",
+            "grounding": "HIGH",
+            "unverified_citations": [],
+            "sources": [_src(1, "OBSERVATION", o.display_id, f"Findings · Observation · {o.display_id}", o.title, o.criteria_condition)],
+            "follow_ups": ["Which action plans are overdue?", "Show open High-severity observations", "How many audit plans are executed?"],
+        }
+
+    if prefix == "AUD":
+        a = (await session.execute(select(Audit).where(Audit.display_id == did))).scalar_one_or_none()
+        if not a:
+            return None
+        ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == a.entity_id))).scalar_one_or_none()
+        obs = (await session.execute(select(Observation).where(Observation.audit_id == a.id))).scalars().all()
+        lines = [
+            f"### Audit Engagement · `{a.display_id}`",
+            f"**{a.audit_title}** — Status `{a.status}`, Rating `{a.report_rating or 'DRAFT'}`.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Audit ID | `{a.display_id}` |",
+            f"| Entity | {f'`{ent.display_id}` — {ent.entity_name}' if ent else f'#{a.entity_id}'} |",
+            f"| Status | `{a.status}` |",
+            f"| Health Score / Rating | {a.control_health_score or 'PENDING'} / `{a.report_rating or 'DRAFT'}` |",
+            f"| SPOC | {a.audit_spoc_email} |",
+            f"| Observations Logged | **{len(obs)}** |",
+        ]
+        if obs:
+            lines.extend(["", "### Observations in This Audit"])
+            for o in obs:
+                lines.append(f"- `{o.display_id}` (`{o.severity}` / `{o.status}`) — {o.title}")
+        return {
+            "answer": "\n".join(lines),
+            "provider": "pramaan-live-db-analyst",
+            "grounding": "HIGH",
+            "unverified_citations": [],
+            "sources": [_src(1, "AUDIT", a.display_id, f"Execution · Audit Engagement · {a.display_id}", a.audit_title, f"Status={a.status}, obs={len(obs)}")],
+            "follow_ups": ["How many audit plans are executed?", "Show open High-severity observations"],
+        }
+
+    return None
+
+
 async def try_answer_live_question(session: AsyncSession, query: str) -> dict[str, Any] | None:
     """Return a live DB analytics or guided response if the question matches; else None for RAG."""
     q = _norm(query)
     if not q:
         return None
 
-    # Exact display ID queries should always go to hybrid RAG pinning for full record detail
-    if re.search(r"\b[a-z]{3}-\d{4}-\d{9}\b", q):
+    # Exact display ID lookup -> crisp structured card with zero repetition
+    id_match = re.search(r"\b([A-Z]{3}-\d{4}-\d{9})\b", (query or "").upper())
+    if id_match:
+        exact = await _answer_exact_id(session, id_match.group(1))
+        if exact is not None:
+            return exact
         return None
 
     if _has_any(q, "guide me", "how do i", "how to use", "what can you do", "help me", "workflow", "steps to", "getting started"):

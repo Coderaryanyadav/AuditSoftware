@@ -229,15 +229,13 @@ def _deterministic_rag_synthesis(query: str, sources: list[dict[str, Any]]) -> s
     )
 
     lines: list[str] = [
-        "### Executive Summary",
+        "### Verified Answer",
         (
-            f"For **\"{query}\"**, PRAMAAN verified **{len(sources)}** matching record(s) "
-            f"({source_summary}) directly from your indexed database and RBI circulars. "
-            f"Top match: **[{primary.get('citation_num', 1)}]** `{primary['source_ref']}` — "
-            f"**{primary['title']}** ({primary.get('origin', primary['source_type'])})."
+            f"Found **{len(sources)}** matching record(s) ({source_summary}) directly from PRAMAAN / RBI circulars. "
+            f"Top match: **[{primary.get('citation_num', 1)}]** `{primary['source_ref']}` — **{primary['title']}**."
         ),
         "",
-        "### Evidence Breakdown (Strictly Verified Excerpts)",
+        "### Key Excerpts",
     ]
 
     for stype, items in grouped.items():
@@ -246,30 +244,20 @@ def _deterministic_rag_synthesis(query: str, sources: list[dict[str, Any]]) -> s
         for it in items:
             cnum = it.get("citation_num", "?")
             rel = it.get("relevance_pct", 0)
-            origin = it.get("origin", stype)
             excerpt = str(it["excerpt"]).replace("\n", " ").strip()
-            lines.append(f"- **[{cnum}]** `{it['source_ref']}` — **{it['title']}** ({origin}, {rel}% match): {excerpt}")
+            lines.append(f"- **[{cnum}]** `{it['source_ref']}` ({rel}% match) — {excerpt}")
 
     lines.extend([
         "",
-        "### Source Provenance Table",
-        "| # | Reference | Where It Comes From | Match | Matched Terms |",
-        "| --- | --- | --- | --- | --- |",
+        "### Sources",
+        "| # | Reference | Origin | Match |",
+        "| --- | --- | --- | --- |",
     ])
     for it in sources:
-        terms = ", ".join(it.get("matched_terms") or []) or "exact/stem"
         lines.append(
             f"| [{it.get('citation_num', '?')}] | `{it['source_ref']}` | "
-            f"{it.get('origin', it['source_type'])} | {it.get('relevance_pct', 0)}% | {terms} |"
+            f"{it.get('origin', it['source_type'])} | {it.get('relevance_pct', 0)}% |"
         )
-
-    lines.extend([
-        "",
-        "### Accuracy & Verification Checklist",
-        "- Every quote above is copied verbatim from PostgreSQL / RBI PDFs — **zero invented facts**.",
-        "- Cross-check regulatory PDF page numbers directly against the original circular before citing in an ACB/Board report.",
-        "- _Engine: `pramaan-grounded-synthesizer-v2` (100% local, zero cloud egress). Connect LM Studio or Ollama via `LLM_BASE_URL` for conversational synthesis with automatic citation checking._",
-    ])
 
     return validate_audit_output_safety("\n".join(lines))
 

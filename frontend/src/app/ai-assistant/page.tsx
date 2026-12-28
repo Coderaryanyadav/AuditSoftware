@@ -124,10 +124,10 @@ const SOURCE_TYPE_OPTIONS = [
   { value: "POLICY", label: "Bank Policy" },
 ];
 
-/** Inline Markdown with clickable PRAMAAN display ID links (OBS-..., AUD-..., etc.). */
+/** Inline Markdown with clickable PRAMAAN display ID links & clean italics. */
 function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\b_[^_]+_\b|\b[A-Z]{3}-\d{4}-\d{9}\b)/g;
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*|(?<![A-Za-z0-9])_[^_\n]+_(?![A-Za-z0-9])|\b[A-Z]{3}-\d{4}-\d{9}\b)/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let key = 0;
@@ -154,7 +154,7 @@ function renderInline(text: string): React.ReactNode[] {
           {tok}
         </Link>
       );
-    } else if (tok.startsWith("_") && tok.endsWith("_")) {
+    } else if ((tok.startsWith("_") && tok.endsWith("_")) || (tok.startsWith("*") && tok.endsWith("*"))) {
       nodes.push(<em key={`i${key++}`} className="italic text-slate-600">{tok.slice(1, -1)}</em>);
     }
     last = m.index + tok.length;
@@ -190,7 +190,17 @@ function StructuredMarkdown({ content }: { content: string }) {
           <div key={`tb${bKey++}`} className="my-2 overflow-x-auto rounded-lg border border-[#E5E9F0]">
             <table className="min-w-full divide-y divide-[#E5E9F0] text-left text-xs">
               <thead className="bg-slate-50"><tr>{headers.map((h, hi) => <th key={hi} className="whitespace-nowrap px-3 py-2 font-semibold text-slate-700">{h}</th>)}</tr></thead>
-              <tbody className="divide-y divide-slate-100 bg-white">{body.map((row, ri) => <tr key={ri}>{row.map((cell, ci) => <td key={ci} className="px-3 py-1.5 align-top text-slate-700">{renderInline(cell)}</td>)}</tr>)}</tbody>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {body.map((row, ri) => (
+                  <tr key={ri} className={ri % 2 === 1 ? "bg-slate-50/40" : "bg-white"}>
+                    {row.map((cell, ci) => (
+                      <td key={ci} className={`px-3 py-2 align-top ${ci === 0 && headers[0] === "Field" ? "w-44 whitespace-nowrap font-semibold text-slate-600" : "text-slate-800"}`}>
+                        {renderInline(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
             </table>
           </div>
         );
