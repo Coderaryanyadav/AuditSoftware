@@ -5,12 +5,20 @@ import { AnnualAuditPlanPanel } from "@/components/AnnualAuditPlanPanel";
 import { AppShell } from "@/components/AppShell";
 import { PeriodLedgerPanel } from "@/components/PeriodLedgerPanel";
 import { ThresholdsAndRulesPanel } from "@/components/ThresholdsAndRulesPanel";
+import {
+  EntityDetailDrawer,
+  RiskRatingBadge,
+  ScoreChip,
+  TrendBadge,
+} from "@/components/universe/UniversePrimitives";
 import { apiFetch } from "@/lib/api";
 import { isReadOnlyRole } from "@/lib/rbac";
 import {
-  getSavedV10Fy,
-  ratingBadgeClass,
+  formatFyLong,
+  globalFyToV10,
+  ratingDotColor,
   saveV10Fy,
+  v10FyToGlobal,
   type V10UniverseRow,
   type V10Workbook,
 } from "@/lib/v10";
@@ -18,31 +26,17 @@ import { useAuthStore } from "@/store/authStore";
 
 type ScoreKey = "p8" | "p2" | "p6" | "p3" | "p9" | "p1" | "p4" | "p5" | "p7";
 type UniverseView = "universe" | "rules" | "plan" | "ledger";
-
-function kpiPillTone(code: string, active: boolean): string {
-  if (active) return "ring-2 ring-[#1B365D] ring-offset-1";
-  if (code === "EH") return "border-rose-200 bg-rose-50 text-rose-800 hover:bg-rose-100";
-  if (code === "VH") return "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100";
-  if (code === "H") return "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100";
-  if (code === "M") return "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100";
-  if (code === "L") return "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100";
-  return "border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100";
-}
-
-function scoreChipTone(val: number): string {
-  if (val >= 3) return "bg-rose-50 text-rose-800 border-rose-200";
-  if (val === 2) return "bg-amber-50 text-amber-800 border-amber-200";
-  return "bg-emerald-50 text-emerald-800 border-emerald-200";
-}
+type ColGroup = "all" | "inherent" | "control" | "summary";
 
 export default function AuditUniversePage() {
-  const { role } = useAuthStore();
+  const { role, financialYear, setFinancialYear } = useAuthStore();
   const readOnly = isReadOnlyRole(role);
   const canDelete = role === "HIA_CAE" || role === "Audit_Manager";
 
   const [view, setView] = useState<UniverseView>("universe");
+  const [colGroup, setColGroup] = useState<ColGroup>("all");
   const [editMode, setEditMode] = useState(false);
-  const [activeFy, setActiveFy] = useState<string>("");
+  const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
   const [wb, setWb] = useState<V10Workbook | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -53,15 +47,21 @@ export default function AuditUniversePage() {
   const [searchQ, setSearchQ] = useState("");
   const [ratingFilter, setRatingFilter] = useState<string>("ALL");
   const [cycleFilter, setCycleFilter] = useState<string>("ALL");
-  const [qtrFilter, setQtrFilter] = useState<string>("ALL");
 
+  // Slide-over inspection drawer
+  const [inspectId, setInspectId] = useState<string | null>(null);
+
+  // Inline rename / add form
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
-
   const [newName, setNewName] = useState("");
   const [newDiscFy, setNewDiscFy] = useState("");
   const [newQtr, setNewQtr] = useState("");
   const [showAdd, setShowAdd] = useState(false);
+
+  // Child panel edit-mode hooks (header contextual CTAs)
+  const [rulesEditTrigger, setRulesEditTrigger] = useState(0);
+  const [ledgerEditMode, setLedgerEditMode] = useState(false);
 
   const load = useCallback(async (fy: string) => {
     setLoading(true);
@@ -74,7 +74,7 @@ export default function AuditUniversePage() {
       setNewDiscFy((cur) => cur || data.active_fy);
       setNewQtr((cur) => cur || (data.quarter_options[0] ?? ""));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load live Audit Universe from PostgreSQL.");
+      setError(err instanceof Error ? err.message : "Failed to load Audit Universe.");
     } finally {
       setLoading(false);
     }
@@ -85,12 +85,17 @@ export default function AuditUniversePage() {
       const v = new URLSearchParams(window.location.search).get("view");
       if (v === "rules" || v === "plan" || v === "ledger") setView(v);
     }
-    load(getSavedV10Fy());
-  }, [load]);
+    const target = globalFyToV10(financialYear);
+    setActiveFy(target);
+    load(target);
+  }, [load, financialYear]);
 
   function onFyChange(nextFy: string) {
     setActiveFy(nextFy);
     saveV10Fy(nextFy);
+    if (["FY 2627", "FY 2526", "FY 2728"].includes(nextFy)) {
+      setFinancialYear(v10FyToGlobal(nextFy));
+    }
     load(nextFy);
   }
 
@@ -107,10 +112,10 @@ export default function AuditUniversePage() {
       setWb(data);
       const updated = data.universe.find((r) => r.entity_id === row.entity_id);
       if (updated) {
-        setMsg(`Saved ${updated.entity_id} → ${updated.matrix_cell} (${updated.composite_rating}) · ${updated.cycle_label}`);
+        setMsg(`Saved ${updated.entity_id} → ${updated.matrix_cell} (${updated.composite_rating}) · ${updated.cycle_months}m`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update entity in PostgreSQL.");
+      setError(err instanceof Error ? err.message : "Failed to update entity.");
     } finally {
       setBusyId(null);
     }
@@ -137,7 +142,8 @@ export default function AuditUniversePage() {
         { method: "DELETE" }
       );
       setWb(data);
-      setMsg(`Removed ${row.entity_id} (${row.entity_name}) from PostgreSQL.`);
+      if (inspectId === row.entity_id) setInspectId(null);
+      setMsg(`Removed ${row.entity_id} (${row.entity_name}).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete entity.");
     } finally {
@@ -165,7 +171,7 @@ export default function AuditUniversePage() {
       setWb(data);
       setNewName("");
       setShowAdd(false);
-      setMsg("Created new auditable entity in PostgreSQL and recomputed Universe, Plan & 12-Year Ledger.");
+      setMsg("Created new auditable entity and recomputed Universe, Plan & Ledger.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create entity.");
     }
@@ -185,114 +191,179 @@ export default function AuditUniversePage() {
       if (q && !r.entity_name.toLowerCase().includes(q) && !r.entity_id.toLowerCase().includes(q)) return false;
       if (ratingFilter !== "ALL" && r.composite_rating !== ratingFilter) return false;
       if (cycleFilter !== "ALL" && String(r.cycle_months) !== cycleFilter) return false;
-      if (qtrFilter !== "ALL" && r.target_qtr !== qtrFilter) return false;
       return true;
     });
-  }, [wb, searchQ, ratingFilter, cycleFilter, qtrFilter]);
+  }, [wb, searchQ, ratingFilter, cycleFilter]);
 
-  const hasFilters = searchQ.trim() !== "" || ratingFilter !== "ALL" || cycleFilter !== "ALL" || qtrFilter !== "ALL";
+  const inspectRow = useMemo(
+    () => (inspectId && wb ? wb.universe.find((r) => r.entity_id === inspectId) ?? null : null),
+    [inspectId, wb]
+  );
 
-  const viewTabs: { key: UniverseView; label: string }[] = [
-    { key: "universe", label: "Audit Universe" },
+  const showInh = colGroup === "all" || colGroup === "inherent";
+  const showCtl = colGroup === "all" || colGroup === "control";
+  const showDetail = colGroup === "all" || colGroup === "summary";
+  const hasFilters = searchQ.trim() !== "" || ratingFilter !== "ALL" || cycleFilter !== "ALL";
+
+  const tabs: { key: UniverseView; label: string; count?: number }[] = [
+    { key: "universe", label: "Audit Universe", count: wb?.methodology.summary.total_entities },
     { key: "rules", label: "Thresholds & Rules" },
-    { key: "plan", label: "Annual Audit Plan" },
+    { key: "plan", label: "Annual Audit Plan", count: wb?.annual_plan.total_due },
     { key: "ledger", label: "12-Year Ledger" },
   ];
 
   return (
     <AppShell>
-      {/* Unified Executive Header */}
-      <div className="mb-3 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0F2540] px-4 py-2.5 text-white">
-          <div>
-            <h1 className="text-[13px] font-bold tracking-wide">
-              Audit Universe &amp; Dynamic Risk Scoring Engine
+      {/* Unified 2-Row Crisp White Workspace Header (Zero Chrome Stacking) */}
+      <div className="mb-3 rounded-xl border border-slate-200 bg-white">
+        {/* Row 1: Title + Single FY Selector + Contextual CTA */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-[16px] font-semibold tracking-tight text-slate-900">
+              Audit Universe &amp; Risk Scoring
             </h1>
-            <p className="text-[10px] text-sky-200/90">
-              Live PostgreSQL · Single source of truth for Universe, Thresholds &amp; Rules, Annual Audit Plan &amp; 12-Year Ledger
-            </p>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              PostgreSQL Live
+            </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <div className="flex flex-wrap overflow-hidden rounded-md border border-white/20 bg-white/5 p-0.5">
-              {viewTabs.map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => setView(t.key)}
-                  className={`rounded px-3 py-1 text-[11px] font-semibold transition-colors ${view === t.key ? "bg-white text-[#0F2540] shadow-sm" : "text-slate-200 hover:bg-white/10 hover:text-white"}`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             {wb && (
-              <label className="flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2.5 py-1">
-                <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-200">FY</span>
-                <select
-                  value={activeFy}
-                  onChange={(e) => onFyChange(e.target.value)}
-                  className="h-5 rounded bg-amber-100 px-1.5 font-mono text-[11px] font-bold text-slate-900 focus:outline-none"
-                >
-                  {fyOptions.map((fy) => (
-                    <option key={fy} value={fy}>{fy}</option>
-                  ))}
-                </select>
-              </label>
+              <select
+                aria-label="Active Financial Year"
+                value={activeFy}
+                onChange={(e) => onFyChange(e.target.value)}
+                className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs font-semibold text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
+              >
+                {fyOptions.map((fy) => (
+                  <option key={fy} value={fy}>{formatFyLong(fy)}</option>
+                ))}
+              </select>
+            )}
+            {view === "universe" && !readOnly && wb && (
+              <button
+                type="button"
+                onClick={() => setShowAdd((v) => !v)}
+                className="h-8 rounded-lg bg-[#0F1E33] px-3 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                {showAdd ? "Close" : "+ Add Entity"}
+              </button>
+            )}
+            {view === "rules" && !readOnly && wb && (
+              <button
+                type="button"
+                onClick={() => setRulesEditTrigger((n) => n + 1)}
+                className="h-8 rounded-lg bg-[#0F1E33] px-3 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                Edit Thresholds
+              </button>
+            )}
+            {view === "ledger" && !readOnly && wb && (
+              <button
+                type="button"
+                onClick={() => setLedgerEditMode((v) => !v)}
+                className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
+                  ledgerEditMode
+                    ? "bg-amber-600 text-white hover:bg-amber-700"
+                    : "bg-[#0F1E33] text-white hover:bg-slate-800"
+                }`}
+              >
+                {ledgerEditMode ? "Done Editing" : "Edit Status"}
+              </button>
             )}
           </div>
         </div>
 
-        {/* Compact Color-Coded KPI Pills (clickable rating filters) */}
-        {wb && (
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/70 px-4 py-2">
-            <div className="flex flex-wrap items-center gap-1.5">
+        {/* Row 2: Underlined Tabs + Inline Clickable Risk Distribution Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4">
+          <nav className="flex items-center gap-5 overflow-x-auto">
+            {tabs.map((t) => {
+              const active = view === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setView(t.key)}
+                  className={`relative flex items-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 text-[13px] font-medium transition-colors ${
+                    active
+                      ? "border-[#0F1E33] text-slate-900"
+                      : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  {typeof t.count === "number" && (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                        active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {t.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {wb && (
+            <div className="flex flex-wrap items-center gap-1.5 py-1.5">
               <button
                 type="button"
-                onClick={() => setRatingFilter("ALL")}
-                className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold transition-all ${ratingFilter === "ALL" ? "border-[#0F2540] bg-[#0F2540] text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"}`}
+                onClick={() => { setRatingFilter("ALL"); if (view === "rules" || view === "ledger") setView("universe"); }}
+                className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-all ${
+                  ratingFilter === "ALL" ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
               >
-                Total: {wb.methodology.summary.total_entities}
+                Total {wb.methodology.summary.total_entities}
               </button>
-              {Object.entries(counts).map(([code, cnt]) => {
-                const isActive = ratingFilter === code;
+              {["EH", "VH", "H", "M", "L"].map((code) => {
+                const cnt = counts[code] ?? 0;
+                const active = ratingFilter === code;
                 return (
                   <button
                     key={code}
                     type="button"
                     onClick={() => {
-                      setView("universe");
-                      setRatingFilter(isActive ? "ALL" : code);
+                      if (view === "rules" || view === "ledger") setView("universe");
+                      setRatingFilter(active ? "ALL" : code);
                     }}
-                    className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-bold transition-all ${kpiPillTone(code, isActive)} ${isActive ? "border-[#0F2540] bg-[#0F2540] text-white" : ""}`}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-all ${
+                      active
+                        ? "border-slate-900 bg-white text-slate-900 ring-2 ring-slate-900/15"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
                   >
-                    {code}: {cnt}
+                    <span className={`h-1.5 w-1.5 rounded-full ${ratingDotColor(code)}`} />
+                    <span>{code} {cnt}</span>
                   </button>
                 );
               })}
             </div>
-            <button
-              type="button"
-              onClick={() => setView("plan")}
-              className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-0.5 font-mono text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
-            >
-              Due ({activeFy}): {wb.annual_plan.total_due} audits
-            </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
-      {error && <div className="mb-2.5 rounded-md border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-900">{error}</div>}
-      {msg && <div className="mb-2.5 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-900">{msg}</div>}
+      {error && (
+        <div className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800">
+          {error}
+        </div>
+      )}
+      {msg && (
+        <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+          {msg}
+        </div>
+      )}
 
       {loading && !wb ? (
-        <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
-          Loading live Audit Universe from PostgreSQL…
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+          Loading Audit Universe…
         </div>
       ) : !wb ? null : view === "rules" ? (
         <ThresholdsAndRulesPanel
           wb={wb}
           activeFy={activeFy}
-          onFyChange={onFyChange}
+          editTrigger={rulesEditTrigger}
           onWorkbookUpdated={(nextWb) => setWb(nextWb)}
           onSelectView={(v) => setView(v)}
         />
@@ -300,113 +371,129 @@ export default function AuditUniversePage() {
         <AnnualAuditPlanPanel
           wb={wb}
           activeFy={activeFy}
+          ratingFilter={ratingFilter}
+          onRatingFilterChange={setRatingFilter}
           onOpenLedger={() => setView("ledger")}
         />
       ) : view === "ledger" ? (
         <PeriodLedgerPanel
           wb={wb}
           activeFy={activeFy}
+          editMode={ledgerEditMode}
+          onEditModeChange={setLedgerEditMode}
           onWorkbookUpdated={(nextWb) => setWb(nextWb)}
         />
       ) : (
         <div className="space-y-2.5">
-          {/* Clean Filter & Mode Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 shadow-sm">
+          {/* Compact 1-Row Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2">
             <div className="flex flex-wrap items-center gap-2">
-              <input
-                value={searchQ}
-                onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Search entity name or ID…"
-                className="h-8 w-56 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#0F2540] focus:bg-white focus:outline-none"
-              />
+              <div className="relative">
+                <svg className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                  placeholder="Search entity or ENT ID…"
+                  className="h-8 w-56 rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-2.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-slate-400 focus:bg-white focus:outline-none"
+                />
+              </div>
               <select
                 value={cycleFilter}
                 onChange={(e) => setCycleFilter(e.target.value)}
-                className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:outline-none"
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:outline-none"
               >
                 <option value="ALL">All Cycles</option>
                 {cycleOptions.map((c) => (
-                  <option key={c} value={String(c)}>{c} Months</option>
+                  <option key={c} value={String(c)}>{c}m</option>
                 ))}
               </select>
-              <select
-                value={qtrFilter}
-                onChange={(e) => setQtrFilter(e.target.value)}
-                className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 focus:outline-none"
-              >
-                <option value="ALL">All Quarters</option>
-                {quarterOptions.map((q) => (
-                  <option key={q} value={q}>{q}</option>
+              <div className="flex overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium">
+                {([
+                  { key: "all", label: "All Columns" },
+                  { key: "inherent", label: "Inherent" },
+                  { key: "control", label: "Control" },
+                  { key: "summary", label: "Summary" },
+                ] as { key: ColGroup; label: string }[]).map((g) => (
+                  <button
+                    key={g.key}
+                    type="button"
+                    onClick={() => setColGroup(g.key)}
+                    className={`rounded-md px-2.5 py-1 transition-colors ${
+                      colGroup === g.key ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {g.label}
+                  </button>
                 ))}
-              </select>
+              </div>
               {hasFilters && (
                 <button
                   type="button"
-                  onClick={() => { setSearchQ(""); setRatingFilter("ALL"); setCycleFilter("ALL"); setQtrFilter("ALL"); }}
-                  className="text-xs font-semibold text-slate-500 underline hover:text-slate-800"
+                  onClick={() => { setSearchQ(""); setRatingFilter("ALL"); setCycleFilter("ALL"); }}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-900 hover:underline"
                 >
                   Clear
                 </button>
               )}
-              <span className="font-mono text-[10px] text-slate-400">
-                Showing {filteredUniverse.length} of {wb.universe.length}
-              </span>
             </div>
 
             {!readOnly && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => { setEditMode((v) => !v); setEditingId(null); }}
-                  className={`h-8 rounded-md px-3 text-[11px] font-semibold transition-colors ${
-                    editMode
-                      ? "bg-[#0F2540] text-white hover:bg-[#1B365D]"
-                      : "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
-                  }`}
-                >
-                  {editMode ? "Done Editing" : "Edit Universe"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowAdd((v) => !v)}
-                  className="h-8 rounded-md bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-500"
-                >
-                  {showAdd ? "Close" : "+ Add Entity"}
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => { setEditMode((v) => !v); setEditingId(null); }}
+                className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
+                  editMode
+                    ? "bg-amber-600 text-white hover:bg-amber-700"
+                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {editMode ? "Done Editing" : "Edit Universe"}
+              </button>
             )}
           </div>
 
+          {editMode && !readOnly && (
+            <div className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+              <span><strong>Editing Mode Active</strong> — Every change to entity name, Discovery FY, P1–P9 scores, or Prior Yr score saves immediately to PostgreSQL.</span>
+              <button type="button" onClick={() => setEditMode(false)} className="font-semibold underline">
+                Exit
+              </button>
+            </div>
+          )}
+
           {showAdd && !readOnly && (
-            <form onSubmit={onAddEntity} className="flex flex-wrap items-end gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 text-xs">
+            <form onSubmit={onAddEntity} className="flex flex-wrap items-end gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-sm">
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">Auditable Entity Name</span>
+                <span className="text-[11px] font-medium text-slate-600">Auditable Entity Name</span>
                 <input
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="Enter entity name"
-                  className="h-8 w-72 rounded-md border border-slate-300 bg-white px-2.5 text-xs focus:border-[#0F2540] focus:outline-none"
+                  className="h-8 w-72 rounded-lg border border-slate-200 bg-white px-2.5 text-xs focus:border-slate-500 focus:outline-none"
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">Discovery FY</span>
+                <span className="text-[11px] font-medium text-slate-600">Discovery FY</span>
                 <select
                   value={newDiscFy}
                   onChange={(e) => setNewDiscFy(e.target.value)}
-                  className="h-8 rounded-md border border-slate-300 bg-white px-2 font-mono text-xs"
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs"
                 >
                   {fyOptions.map((fy) => (
-                    <option key={fy} value={fy}>{fy}</option>
+                    <option key={fy} value={fy}>{formatFyLong(fy)}</option>
                   ))}
                 </select>
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-600">Target Quarter</span>
+                <span className="text-[11px] font-medium text-slate-600">Target Quarter</span>
                 <select
                   value={newQtr}
                   onChange={(e) => setNewQtr(e.target.value)}
-                  className="h-8 rounded-md border border-slate-300 bg-white px-2 font-mono text-xs"
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs"
                 >
                   {quarterOptions.map((q) => (
                     <option key={q} value={q}>{q}</option>
@@ -415,71 +502,99 @@ export default function AuditUniversePage() {
               </label>
               <button
                 type="submit"
-                className="h-8 rounded-md bg-[#0F2540] px-4 text-xs font-semibold text-white hover:bg-[#1B365D]"
+                className="h-8 rounded-lg bg-[#0F1E33] px-4 text-xs font-medium text-white hover:bg-slate-800"
               >
                 Create Entity
               </button>
             </form>
           )}
 
-          {/* Crisp Table — Clean Read-Only Default, Full Inline Controls in Edit Mode */}
-          <div className="max-h-[calc(100vh-265px)] w-full max-w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-sm">
-            <table className="min-w-max border-collapse text-[11px]">
-              <thead className="sticky top-0 z-20">
-                <tr className="text-center text-[10px] font-bold uppercase tracking-wider text-white">
-                  <th colSpan={5} className="border-r border-white/15 bg-[#0F2540] px-2 py-1.5">
-                    1. Entity &amp; Summary
+          {/* Institutional Neutral Data Grid (Zero Rainbow Headers) */}
+          <div className="max-h-[calc(100vh-240px)] w-full max-w-full overflow-auto rounded-xl border border-slate-200 bg-white">
+            <table className="min-w-max border-collapse text-xs">
+              <thead className="sticky top-0 z-20 bg-[#F8FAFC]">
+                <tr className="border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="sticky left-0 z-30 border-r border-slate-200 bg-[#F8FAFC] px-4 py-2 text-left">
+                    Entity
                   </th>
-                  <th colSpan={inhParams.length + 4} className="border-r border-white/15 bg-[#1E4E3D] px-2 py-1.5">
-                    2. Inherent Risk Assessment
-                  </th>
-                  <th colSpan={ctlParams.length + 4} className="border-r border-white/15 bg-[#1A365D] px-2 py-1.5">
-                    3. Control Risk Assessment
-                  </th>
-                  <th colSpan={editMode && canDelete ? 7 : 6} className="bg-[#4A2545] px-2 py-1.5">
-                    4. Matrix, Escalation &amp; Triggers
+                  {showInh && (
+                    <th colSpan={inhParams.length + 3} className="border-r border-t-2 border-slate-200 border-t-emerald-600 px-2 py-2 text-center text-emerald-800">
+                      Inherent Risk (Para 22)
+                    </th>
+                  )}
+                  {showCtl && (
+                    <th colSpan={ctlParams.length + 3} className="border-r border-t-2 border-slate-200 border-t-blue-600 px-2 py-2 text-center text-blue-800">
+                      Control Risk (Para 22)
+                    </th>
+                  )}
+                  {showDetail && (
+                    <th colSpan={editMode && canDelete ? 5 : 4} className="border-r border-t-2 border-slate-200 border-t-slate-700 px-2 py-2 text-center text-slate-700">
+                      Assessment &amp; Treatment
+                    </th>
+                  )}
+                  <th className="sticky right-0 z-30 border-l border-t-2 border-slate-200 border-t-slate-900 bg-[#F8FAFC] px-3 py-2 text-center text-slate-800">
+                    Composite
                   </th>
                 </tr>
-                <tr className="text-center text-[10px] font-semibold text-white/95">
-                  <th className="sticky left-0 z-30 min-w-[235px] border-r border-slate-300 bg-[#0F2540] px-3 py-2 text-left shadow-[2px_0_4px_-2px_rgba(0,0,0,0.2)]">Auditable Entity</th>
-                  <th className="min-w-[84px] border-r border-white/10 bg-[#0F2540] px-2 py-2">Disc. FY</th>
-                  <th className="min-w-[146px] border-r border-white/10 bg-[#0F2540] px-2 py-2">Entity ID</th>
-                  <th className="min-w-[70px] border-r border-white/10 bg-[#0F2540] px-1.5 py-2">Rating</th>
-                  <th className="min-w-[78px] border-r border-white/20 bg-[#0F2540] px-1.5 py-2">Cycle</th>
-                  {inhParams.map((p) => (
-                    <th key={p.param_number} title={p.parameter} className="w-14 border-r border-white/10 bg-[#1E4E3D] px-1 py-2">
-                      P{p.param_number}<br /><span className="font-normal opacity-80">{p.weight_pct}</span>
-                    </th>
-                  ))}
-                  <th className="w-16 border-r border-white/10 bg-[#1E4E3D] px-1 py-2">Score</th>
-                  <th className="w-12 border-r border-white/10 bg-[#1E4E3D] px-1 py-2">Tier</th>
-                  <th className="w-16 border-r border-white/10 bg-[#1E4E3D] px-1 py-2">Prior</th>
-                  <th className="w-24 border-r border-white/20 bg-[#1E4E3D] px-1 py-2">Trend</th>
-                  {ctlParams.map((p) => (
-                    <th key={p.param_number} title={p.parameter} className="w-14 border-r border-white/10 bg-[#1A365D] px-1 py-2">
-                      P{p.param_number}<br /><span className="font-normal opacity-80">{p.weight_pct}</span>
-                    </th>
-                  ))}
-                  <th className="w-16 border-r border-white/10 bg-[#1A365D] px-1 py-2">Score</th>
-                  <th className="w-12 border-r border-white/10 bg-[#1A365D] px-1 py-2">Tier</th>
-                  <th className="w-16 border-r border-white/10 bg-[#1A365D] px-1 py-2">Prior</th>
-                  <th className="w-24 border-r border-white/20 bg-[#1A365D] px-1 py-2">Trend</th>
-                  <th className="w-18 border-r border-white/10 bg-[#4A2545] px-1.5 py-2">Cell</th>
-                  <th className="min-w-[210px] border-r border-white/10 bg-[#4A2545] px-2.5 py-2">Escalation</th>
-                  <th className="w-16 border-r border-white/10 bg-[#4A2545] px-1 py-2">Qtr</th>
-                  <th className="w-16 border-r border-white/10 bg-[#4A2545] px-1 py-2">Next</th>
-                  <th className="min-w-[230px] border-r border-white/10 bg-[#4A2545] px-2.5 py-2">Sampling &amp; Man-Day Rule</th>
-                  <th className="w-14 bg-[#4A2545] px-1 py-2">Seq</th>
-                  {editMode && canDelete && (
-                    <th className="w-20 border-l border-white/15 bg-[#4A2545] px-1.5 py-2">Action</th>
+                <tr className="border-b border-slate-200 text-[11px] font-medium text-slate-600">
+                  <th className="sticky left-0 z-30 min-w-[260px] border-r border-slate-200 bg-[#F8FAFC] px-4 py-2 text-left shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
+                    Auditable Entity &amp; ID
+                  </th>
+                  {showInh && (
+                    <>
+                      {inhParams.map((p) => (
+                        <th
+                          key={p.param_number}
+                          title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
+                          className="w-12 cursor-help px-1 py-2 text-center"
+                        >
+                          <div className="font-mono font-semibold text-slate-800">P{p.param_number}</div>
+                          <div className="font-mono text-[10px] text-slate-500">{p.weight_pct}</div>
+                        </th>
+                      ))}
+                      <th className="w-16 bg-slate-50/80 px-1.5 py-2 text-center">Score</th>
+                      <th className="w-14 px-1 py-2 text-center">Prior</th>
+                      <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Trend</th>
+                    </>
                   )}
+                  {showCtl && (
+                    <>
+                      {ctlParams.map((p) => (
+                        <th
+                          key={p.param_number}
+                          title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
+                          className="w-12 cursor-help px-1 py-2 text-center"
+                        >
+                          <div className="font-mono font-semibold text-slate-800">P{p.param_number}</div>
+                          <div className="font-mono text-[10px] text-slate-500">{p.weight_pct}</div>
+                        </th>
+                      ))}
+                      <th className="w-16 bg-slate-50/80 px-1.5 py-2 text-center">Score</th>
+                      <th className="w-14 px-1 py-2 text-center">Prior</th>
+                      <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Trend</th>
+                    </>
+                  )}
+                  {showDetail && (
+                    <>
+                      <th className="w-20 px-1.5 py-2 text-center">Cell</th>
+                      <th className="w-20 px-1.5 py-2 text-center">Qtr</th>
+                      <th className="min-w-[205px] px-3 py-2 text-left">Sampling Rule</th>
+                      <th className="w-20 border-r border-slate-200 px-1.5 py-2 text-center">Disc. FY</th>
+                      {editMode && canDelete && (
+                        <th className="w-20 border-r border-slate-200 px-1.5 py-2 text-center">Delete</th>
+                      )}
+                    </>
+                  )}
+                  <th className="sticky right-0 z-30 min-w-[146px] border-l border-slate-200 bg-[#F8FAFC] px-3 py-2 text-center shadow-[-4px_0_8px_-2px_rgba(15,23,42,0.06)]">
+                    Rating &amp; Cycle
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredUniverse.length === 0 ? (
                   <tr>
-                    <td colSpan={inhParams.length + ctlParams.length + (editMode && canDelete ? 20 : 19)} className="px-4 py-10 text-center text-xs text-slate-500">
-                      No matching auditable entities found.
+                    <td colSpan={24} className="px-4 py-12 text-center text-xs text-slate-500">
+                      No matching auditable entities.
                     </td>
                   </tr>
                 ) : (
@@ -487,218 +602,237 @@ export default function AuditUniversePage() {
                     const isBusy = busyId === row.entity_id;
                     const isEditingName = editMode && editingId === row.entity_id;
                     return (
-                      <tr key={row.entity_id} className={`transition-colors odd:bg-white even:bg-slate-50/40 hover:bg-sky-50/40 ${isBusy ? "opacity-60" : ""}`}>
-                        <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-3 py-2 font-medium text-slate-900 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)]">
+                      <tr
+                        key={row.entity_id}
+                        onClick={() => { if (!editMode) setInspectId(row.entity_id); }}
+                        className={`group transition-colors hover:bg-slate-50 ${!editMode ? "cursor-pointer" : ""} ${isBusy ? "opacity-60" : ""}`}
+                      >
+                        {/* Sticky Left Stacked Identity */}
+                        <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-4 py-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.04)] group-hover:bg-slate-50">
                           {isEditingName ? (
                             <input
                               autoFocus
                               value={editingName}
+                              onClick={(e) => e.stopPropagation()}
                               onChange={(e) => setEditingName(e.target.value)}
                               onBlur={() => saveRename(row)}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") saveRename(row);
                                 if (e.key === "Escape") setEditingId(null);
                               }}
-                              className="h-6 w-full rounded border border-[#0F2540] bg-white px-1.5 text-[11px]"
+                              className="h-7 w-full rounded-md border border-slate-500 bg-white px-2 text-[13px] font-medium"
                             />
                           ) : (
-                            <span
-                              className={editMode ? "cursor-pointer hover:underline" : ""}
-                              title={editMode ? "Click to rename" : row.entity_name}
-                              onClick={() => {
-                                if (!editMode) return;
-                                setEditingId(row.entity_id);
-                                setEditingName(row.entity_name);
-                              }}
-                            >
-                              {row.entity_name}
-                            </span>
+                            <div className="min-w-0">
+                              <div
+                                title={editMode ? "Click to rename" : row.entity_name}
+                                onClick={(e) => {
+                                  if (!editMode) return;
+                                  e.stopPropagation();
+                                  setEditingId(row.entity_id);
+                                  setEditingName(row.entity_name);
+                                }}
+                                className={`truncate text-[13px] font-medium text-slate-900 ${editMode ? "hover:underline" : ""}`}
+                              >
+                                {row.entity_name}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                                {row.entity_id}
+                              </div>
+                            </div>
                           )}
-                        </td>
-                        <td className="border-r border-slate-100 px-1.5 py-1.5 text-center">
-                          {editMode ? (
-                            <select
-                              value={row.discovery_fy}
-                              onChange={(e) => patchRow(row, { discovery_fy: e.target.value })}
-                              className="h-6 rounded border border-amber-300 bg-[#FFFBEB] px-1 font-mono text-[10px]"
-                            >
-                              {fyOptions.map((fy) => (
-                                <option key={fy} value={fy}>{fy}</option>
-                              ))}
-                            </select>
-                          ) : (
-                            <span className="font-mono text-[10px] text-slate-600">{row.discovery_fy}</span>
-                          )}
-                        </td>
-                        <td className="border-r border-slate-100 px-2 py-2 font-mono text-[10px] text-slate-600">
-                          {row.entity_id}
-                        </td>
-                        <td className="border-r border-slate-100 px-1.5 py-1.5 text-center">
-                          <span className={`inline-block rounded px-2 py-0.5 font-mono text-[10px] font-bold ${ratingBadgeClass(row.composite_rating)}`}>
-                            {row.composite_rating}
-                          </span>
-                        </td>
-                        <td className="border-r border-slate-200 px-1.5 py-1.5 text-center font-mono text-[10px] text-slate-700 tabular-nums">
-                          {row.cycle_label}
                         </td>
 
-                        {/* Inherent Params */}
-                        {inhParams.map((p) => {
-                          const key = `p${p.param_number}` as ScoreKey;
-                          return (
-                            <td key={key} className="border-r border-slate-100 px-1 py-1.5 text-center">
+                        {showInh && (
+                          <>
+                            {inhParams.map((p) => {
+                              const key = `p${p.param_number}` as ScoreKey;
+                              return (
+                                <td key={key} className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
+                                  {editMode ? (
+                                    <select
+                                      value={row[key]}
+                                      onChange={(e) => patchRow(row, { [key]: Number(e.target.value) })}
+                                      className="h-7 w-11 rounded-md border border-slate-300 bg-white text-center font-mono text-xs font-semibold"
+                                    >
+                                      {scoreOptions.map((opt) => (
+                                        <option key={opt} value={opt}>{opt}</option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <ScoreChip value={row[key]} />
+                                  )}
+                                </td>
+                              );
+                            })}
+                            <td className="bg-slate-50/70 px-1.5 py-2 text-center font-mono text-xs font-semibold tabular-nums text-slate-900">
+                              {row.inherent_score}
+                            </td>
+                            <td className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
                               {editMode ? (
-                                <select
-                                  value={row[key]}
-                                  onChange={(e) => patchRow(row, { [key]: Number(e.target.value) })}
-                                  className="h-6 w-11 rounded border border-amber-300 bg-[#FFFBEB] text-center font-mono text-[11px]"
-                                >
-                                  {scoreOptions.map((opt) => (
-                                    <option key={opt} value={opt}>{opt}</option>
-                                  ))}
-                                </select>
+                                <input
+                                  key={`pi-${row.entity_id}-${row.prior_inh}`}
+                                  type="number"
+                                  step="0.01"
+                                  min="1.00"
+                                  max="3.00"
+                                  defaultValue={row.prior_inh}
+                                  placeholder="—"
+                                  onBlur={(e) => {
+                                    const v = e.target.value.trim();
+                                    if (v !== (row.prior_inh || "")) patchRow(row, { prior_inh: v });
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                                  }}
+                                  className="h-7 w-14 rounded-md border border-slate-300 bg-white text-center font-mono text-[11px] tabular-nums"
+                                />
                               ) : (
-                                <span className={`inline-flex h-5 w-6 items-center justify-center rounded border font-mono text-[10px] font-bold ${scoreChipTone(row[key])}`}>
-                                  {row[key]}
+                                <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                                  {row.prior_inh || "—"}
                                 </span>
                               )}
                             </td>
-                          );
-                        })}
-                        <td className="border-r border-slate-100 bg-emerald-50/50 px-1.5 py-2 text-center font-mono font-bold text-[#1E4E3D] tabular-nums">
-                          {row.inherent_score}
-                        </td>
-                        <td className="border-r border-slate-100 bg-emerald-50/50 px-1 py-2 text-center font-mono font-bold text-[#1E4E3D]">
-                          {row.inherent_rating}
-                        </td>
-                        <td className="border-r border-slate-100 px-1 py-1 text-center">
-                          {editMode ? (
-                            <input
-                              key={`pi-${row.entity_id}-${row.prior_inh}`}
-                              type="number"
-                              step="0.01"
-                              min="1.00"
-                              max="3.00"
-                              defaultValue={row.prior_inh}
-                              placeholder="—"
-                              onBlur={(e) => {
-                                const v = e.target.value.trim();
-                                if (v !== (row.prior_inh || "")) patchRow(row, { prior_inh: v });
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                              }}
-                              className="h-6 w-14 rounded border border-amber-300 bg-[#FFFBEB] text-center font-mono text-[10px] tabular-nums"
-                            />
-                          ) : (
-                            <span className="font-mono text-[10px] text-slate-500 tabular-nums">{row.prior_inh || "—"}</span>
-                          )}
-                        </td>
-                        <td className={`border-r border-slate-200 px-1.5 py-2 text-center text-[10px] ${row.inherent_trend === "Increasing" ? "font-bold text-rose-700" : row.inherent_trend === "Decreasing" ? "font-semibold text-emerald-700" : "text-slate-500"}`}>
-                          {row.inherent_trend}
-                        </td>
+                            <td className="border-r border-slate-200 px-1.5 py-2 text-center">
+                              <TrendBadge trend={row.inherent_trend} />
+                            </td>
+                          </>
+                        )}
 
-                        {/* Control Params */}
-                        {ctlParams.map((p) => {
-                          const key = `p${p.param_number}` as ScoreKey;
-                          return (
-                            <td key={key} className="border-r border-slate-100 px-1 py-1.5 text-center">
+                        {showCtl && (
+                          <>
+                            {ctlParams.map((p) => {
+                              const key = `p${p.param_number}` as ScoreKey;
+                              return (
+                                <td key={key} className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
+                                  {editMode ? (
+                                    <select
+                                      value={row[key]}
+                                      onChange={(e) => patchRow(row, { [key]: Number(e.target.value) })}
+                                      className="h-7 w-11 rounded-md border border-slate-300 bg-white text-center font-mono text-xs font-semibold"
+                                    >
+                                      {scoreOptions.map((opt) => (
+                                        <option key={opt} value={opt}>{opt}</option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <ScoreChip value={row[key]} />
+                                  )}
+                                </td>
+                              );
+                            })}
+                            <td className="bg-slate-50/70 px-1.5 py-2 text-center font-mono text-xs font-semibold tabular-nums text-slate-900">
+                              {row.control_score}
+                            </td>
+                            <td className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
                               {editMode ? (
-                                <select
-                                  value={row[key]}
-                                  onChange={(e) => patchRow(row, { [key]: Number(e.target.value) })}
-                                  className="h-6 w-11 rounded border border-amber-300 bg-[#FFFBEB] text-center font-mono text-[11px]"
-                                >
-                                  {scoreOptions.map((opt) => (
-                                    <option key={opt} value={opt}>{opt}</option>
-                                  ))}
-                                </select>
+                                <input
+                                  key={`pc-${row.entity_id}-${row.prior_ctl}`}
+                                  type="number"
+                                  step="0.01"
+                                  min="1.00"
+                                  max="3.00"
+                                  defaultValue={row.prior_ctl}
+                                  placeholder="—"
+                                  onBlur={(e) => {
+                                    const v = e.target.value.trim();
+                                    if (v !== (row.prior_ctl || "")) patchRow(row, { prior_ctl: v });
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                                  }}
+                                  className="h-7 w-14 rounded-md border border-slate-300 bg-white text-center font-mono text-[11px] tabular-nums"
+                                />
                               ) : (
-                                <span className={`inline-flex h-5 w-6 items-center justify-center rounded border font-mono text-[10px] font-bold ${scoreChipTone(row[key])}`}>
-                                  {row[key]}
+                                <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                                  {row.prior_ctl || "—"}
                                 </span>
                               )}
                             </td>
-                          );
-                        })}
-                        <td className="border-r border-slate-100 bg-sky-50/50 px-1.5 py-2 text-center font-mono font-bold text-[#1A365D] tabular-nums">
-                          {row.control_score}
-                        </td>
-                        <td className="border-r border-slate-100 bg-sky-50/50 px-1 py-2 text-center font-mono font-bold text-[#1A365D]">
-                          {row.control_rating}
-                        </td>
-                        <td className="border-r border-slate-100 px-1 py-1 text-center">
-                          {editMode ? (
-                            <input
-                              key={`pc-${row.entity_id}-${row.prior_ctl}`}
-                              type="number"
-                              step="0.01"
-                              min="1.00"
-                              max="3.00"
-                              defaultValue={row.prior_ctl}
-                              placeholder="—"
-                              onBlur={(e) => {
-                                const v = e.target.value.trim();
-                                if (v !== (row.prior_ctl || "")) patchRow(row, { prior_ctl: v });
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                              }}
-                              className="h-6 w-14 rounded border border-amber-300 bg-[#FFFBEB] text-center font-mono text-[10px] tabular-nums"
-                            />
-                          ) : (
-                            <span className="font-mono text-[10px] text-slate-500 tabular-nums">{row.prior_ctl || "—"}</span>
-                          )}
-                        </td>
-                        <td className={`border-r border-slate-200 px-1.5 py-2 text-center text-[10px] ${row.control_trend === "Increasing" ? "font-bold text-rose-700" : row.control_trend === "Decreasing" ? "font-semibold text-emerald-700" : "text-slate-500"}`}>
-                          {row.control_trend}
-                        </td>
+                            <td className="border-r border-slate-200 px-1.5 py-2 text-center">
+                              <TrendBadge trend={row.control_trend} />
+                            </td>
+                          </>
+                        )}
 
-                        {/* Matrix & Triggers */}
-                        <td className="border-r border-slate-100 px-1.5 py-2 text-center font-mono text-[10px] font-bold text-[#4A2545]">
-                          {row.matrix_cell}
-                        </td>
-                        <td className={`border-r border-slate-100 px-2.5 py-2 text-[10px] ${row.composite_rating === "EH" || row.escalated ? "font-semibold text-rose-700" : "text-slate-600"}`}>
-                          {row.escalation_label}
-                        </td>
-                        <td className="border-r border-slate-100 px-1 py-1.5 text-center">
-                          {editMode ? (
-                            <select
-                              value={row.target_qtr}
-                              onChange={(e) => patchRow(row, { target_qtr: e.target.value })}
-                              className="h-6 w-13 rounded border border-amber-300 bg-[#FFFBEB] text-center font-mono text-[10px]"
-                            >
-                              {quarterOptions.map((q) => (
-                                <option key={q} value={q}>{q}</option>
-                              ))}
-                            </select>
-                          ) : (
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700">
-                              {row.target_qtr}
-                            </span>
-                          )}
-                        </td>
-                        <td className="border-r border-slate-100 px-1 py-2 text-center font-mono text-[10px] font-bold text-[#4A2545]">
-                          {row.next_qtr}
-                        </td>
-                        <td className="border-r border-slate-100 px-2.5 py-2 font-mono text-[10px] text-slate-600">
-                          {row.sampling_rule}
-                        </td>
-                        <td className="px-1 py-2 text-center font-mono text-[10px] font-bold text-slate-700 tabular-nums">
-                          {row.aap_seq ?? ""}
-                        </td>
-                        {editMode && canDelete && (
-                          <td className="border-l border-slate-200 px-1.5 py-1.5 text-center">
+                        {showDetail && (
+                          <>
+                            <td className="px-1.5 py-2 text-center font-mono text-xs font-semibold text-slate-700">
+                              {row.matrix_cell}
+                            </td>
+                            <td className="px-1.5 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
+                              {editMode ? (
+                                <select
+                                  value={row.target_qtr}
+                                  onChange={(e) => patchRow(row, { target_qtr: e.target.value })}
+                                  className="h-7 rounded-md border border-slate-300 bg-white px-1.5 font-mono text-[11px]"
+                                >
+                                  {quarterOptions.map((q) => (
+                                    <option key={q} value={q}>{q}</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
+                                  {row.target_qtr}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
+                              {row.sampling_rule}
+                            </td>
+                            <td className="border-r border-slate-200 px-1.5 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
+                              {editMode ? (
+                                <select
+                                  value={row.discovery_fy}
+                                  onChange={(e) => patchRow(row, { discovery_fy: e.target.value })}
+                                  className="h-7 rounded-md border border-slate-300 bg-white px-1 font-mono text-[10px]"
+                                >
+                                  {fyOptions.map((fy) => (
+                                    <option key={fy} value={fy}>{formatFyLong(fy)}</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                  {formatFyLong(row.discovery_fy)}
+                                </span>
+                              )}
+                            </td>
+                            {editMode && canDelete && (
+                              <td className="border-r border-slate-200 px-1.5 py-2 text-center" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => onDeleteEntity(row)}
+                                  className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 disabled:opacity-40"
+                                >
+                                  Delete
+                                </button>
+                              </td>
+                            )}
+                          </>
+                        )}
+
+                        {/* Sticky Right Composite Outcome */}
+                        <td className="sticky right-0 z-10 border-l border-slate-200 bg-white px-3 py-2 shadow-[-4px_0_8px_-2px_rgba(15,23,42,0.04)] group-hover:bg-slate-50">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <RiskRatingBadge code={row.composite_rating} />
+                              <span className="font-mono text-[11px] font-medium text-slate-500">
+                                {row.cycle_months}m
+                              </span>
+                            </div>
                             <button
                               type="button"
-                              disabled={isBusy}
-                              onClick={() => onDeleteEntity(row)}
-                              className="h-6 rounded border border-rose-300 bg-rose-50 px-2 text-[10px] font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-40"
+                              aria-label={`Inspect ${row.entity_name}`}
+                              onClick={(e) => { e.stopPropagation(); setInspectId(row.entity_id); }}
+                              className="rounded p-1 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
                             >
-                              Delete
+                              <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                              </svg>
                             </button>
-                          </td>
-                        )}
+                          </div>
+                        </td>
                       </tr>
                     );
                   })
@@ -708,6 +842,19 @@ export default function AuditUniversePage() {
           </div>
         </div>
       )}
+
+      <EntityDetailDrawer
+        row={inspectRow}
+        inhParams={inhParams}
+        ctlParams={ctlParams}
+        scoreOptions={scoreOptions}
+        editMode={editMode}
+        readOnly={readOnly}
+        onClose={() => setInspectId(null)}
+        onScoreChange={(r, key, val) => patchRow(r, { [key]: val })}
+        onOpenLedger={() => setView("ledger")}
+        onOpenPlan={() => setView("plan")}
+      />
     </AppShell>
   );
 }

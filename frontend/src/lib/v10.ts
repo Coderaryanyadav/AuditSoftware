@@ -127,6 +127,56 @@ export interface V10Workbook {
   };
 }
 
+/** Convert "FY 2627" -> "FY 2026–27" (en-dash, unambiguous 4-digit start year). */
+export function formatFyLong(fy: string): string {
+  const s = (fy || "").trim().toUpperCase();
+  const m = /^FY\s*(\d{2})(\d{2})$/.exec(s);
+  if (m) return `FY 20${m[1]}–${m[2]}`;
+  const m2 = /^FY\s*(\d{4})[-–](\d{2})$/.exec(s);
+  if (m2) return `FY ${m2[1]}–${m2[2]}`;
+  return s || "FY 2026–27";
+}
+
+/** Convert global store "FY 2026-27" -> backend API "FY 2627". */
+export function globalFyToV10(globalFy: string): string {
+  const m = /^FY\s*(\d{4})[-–](\d{2})$/.exec((globalFy || "").trim().toUpperCase());
+  if (m) return `FY ${m[1].slice(2)}${m[2]}`;
+  const m2 = /^FY\s*\d{4}$/.exec((globalFy || "").trim().toUpperCase());
+  if (m2) return globalFy.trim().toUpperCase();
+  return "FY 2627";
+}
+
+/** Convert backend API "FY 2627" -> global store "FY 2026-27". */
+export function v10FyToGlobal(v10Fy: string): string {
+  const m = /^FY\s*(\d{2})(\d{2})$/.exec((v10Fy || "").trim().toUpperCase());
+  if (m) return `FY 20${m[1]}-${m[2]}`;
+  return "FY 2026-27";
+}
+
+/** Convert "01-Apr-2025 to 31-Mar-2026" -> "Apr 25 – Mar 26" for compact Ledger cells. */
+export function formatCompactDateRange(raw: string): string {
+  const clean = raw
+    .replace(/^Completed\s*\(/i, "")
+    .replace(/\)$/, "")
+    .replace(/^CARRIED FORWARD:\s*/i, "")
+    .trim();
+  const m = /^\d{2}-([A-Za-z]{3})-(\d{4})\s+to\s+\d{2}-([A-Za-z]{3})-(\d{4})$/.exec(clean);
+  if (!m) return clean;
+  return `${m[1]} ${m[2].slice(2)} – ${m[3]} ${m[4].slice(2)}`;
+}
+
+/** Convert "01-Apr-2026 to 31-Mar-2027" -> "01 Apr 2026 – 31 Mar 2027". */
+export function formatCleanDateRange(raw: string): string {
+  const clean = raw
+    .replace(/^Completed\s*\(/i, "")
+    .replace(/\)$/, "")
+    .replace(/^CARRIED FORWARD:\s*/i, "")
+    .trim();
+  const m = /^(\d{2})-([A-Za-z]{3})-(\d{4})\s+to\s+(\d{2})-([A-Za-z]{3})-(\d{4})$/.exec(clean);
+  if (!m) return clean;
+  return `${m[1]} ${m[2]} ${m[3]} – ${m[4]} ${m[5]} ${m[6]}`;
+}
+
 export function getSavedV10Fy(): string {
   if (typeof window === "undefined") return "FY 2627";
   return window.localStorage.getItem("pramaan_v10_active_fy") || "FY 2627";
@@ -139,9 +189,17 @@ export function saveV10Fy(fy: string): void {
 }
 
 export function ratingBadgeClass(code: string): string {
-  if (code === "EH") return "bg-rose-700 text-white";
-  if (code === "VH") return "bg-rose-100 text-rose-900 border border-rose-300";
-  if (code === "H") return "bg-amber-100 text-amber-900 border border-amber-300";
-  if (code === "M") return "bg-sky-100 text-sky-900 border border-sky-300";
-  return "bg-emerald-100 text-emerald-900 border border-emerald-300";
+  if (code === "EH") return "bg-red-50 text-red-700 border border-red-200";
+  if (code === "VH") return "bg-rose-50 text-rose-700 border border-rose-200";
+  if (code === "H") return "bg-amber-50 text-amber-800 border border-amber-200";
+  if (code === "M") return "bg-sky-50 text-sky-800 border border-sky-200";
+  return "bg-emerald-50 text-emerald-700 border border-emerald-200";
+}
+
+export function ratingDotColor(code: string): string {
+  if (code === "EH") return "bg-red-600";
+  if (code === "VH") return "bg-rose-600";
+  if (code === "H") return "bg-amber-600";
+  if (code === "M") return "bg-sky-600";
+  return "bg-emerald-600";
 }
