@@ -71,14 +71,24 @@ async def index_entire_project(session: AsyncSession) -> dict[str, int]:
     # Clear & rebuild cleanly in one transaction so stale deleted records never linger
     await session.execute(delete(AiDocChunk))
 
-    # 1. Index RBI/*.pdf if present
+    # 1. Index RBI PDFs if present (supports both RBI/ and AuditSoftwareManual/0 - RBI/)
     rbi_dir_env = os.getenv("RBI_DOCS_DIR")
-    candidates = [Path(rbi_dir_env)] if rbi_dir_env else [Path("/app/RBI"), Path(__file__).resolve().parents[3] / "RBI"]
-    rbi_dir = next((p for p in candidates if p.exists() and p.is_dir()), None)
+    root = Path(__file__).resolve().parents[3]
+    candidates = (
+        [Path(rbi_dir_env)]
+        if rbi_dir_env
+        else [
+            Path("/app/RBI"),
+            Path("/app/AuditSoftwareManual/0 - RBI"),
+            root / "RBI",
+            root / "AuditSoftwareManual" / "0 - RBI",
+        ]
+    )
+    rbi_dir = next((p for p in candidates if p.exists() and p.is_dir() and any(p.rglob("*.pdf"))), None)
     if rbi_dir:
         from pypdf import PdfReader
 
-        for pdf_path in sorted(rbi_dir.glob("*.pdf")):
+        for pdf_path in sorted(rbi_dir.rglob("*.pdf")):
             try:
                 reader = PdfReader(str(pdf_path))
                 for p_idx, page in enumerate(reader.pages, start=1):

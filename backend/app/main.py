@@ -14,7 +14,6 @@ from app.api.v1 import (
     audit_logs,
     auth,
     automation,
-    cyber,
     enterprise,
     execution,
     governance,
@@ -32,7 +31,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0021_dashboard_evidence_tables"
+EXPECTED_ALEMBIC_HEAD = "0022_drop_cyber_tables"
 
 
 @asynccontextmanager
@@ -142,4 +141,3 @@ app.include_router(ai.router, prefix="/api/v1")
 app.include_router(enterprise.router, prefix="/api/v1")
 app.include_router(upgrades.router, prefix="/api/v1")
 app.include_router(v21_workflows.router, prefix="/api/v1")
-app.include_router(cyber.router, prefix="/api/v1")

@@ -1,14 +1,4 @@
 from app.models.ai_rag import AiChatMessage, AiChatThread, AiDocChunk
-from app.models.cyber import (
-    CyberAuditFinding,
-    CyberCause,
-    CyberChecklist,
-    CyberChecklistResponse,
-    CyberControl,
-    CyberDomain,
-    CyberRisk,
-    CyberSeedRun,
-)
 from app.models.foundation import (
     AuditLog,
     AuthSession,
@@ -54,14 +44,6 @@ __all__ = [
     "AiChatThread",
     "AiDocChunk",
     "AnnualAuditPlan",
-    "CyberAuditFinding",
-    "CyberCause",
-    "CyberChecklist",
-    "CyberChecklistResponse",
-    "CyberControl",
-    "CyberDomain",
-    "CyberRisk",
-    "CyberSeedRun",
     "BlockerShift",
     "KickoffNomination",
     "KraScorecard",

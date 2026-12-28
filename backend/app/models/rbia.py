@@ -179,7 +179,7 @@ class Audit(Base):
     __tablename__ = "audits"
     __table_args__ = (
         CheckConstraint("display_id ~ '^AUD-[0-9]{4}-[0-9]{9}$'", name="ck_aud_did"),
-        CheckConstraint("status IN ('SCOPING','FIELDWORK','DRAFT_REPORT','FINALIZED')", name="ck_aud_status"),
+        CheckConstraint("status IN ('SCOPING','FIELDWORK','REPORTING','FINALIZED')", name="ck_aud_status"),
         CheckConstraint("report_rating IS NULL OR report_rating IN ('H','M','L')", name="ck_aud_rating_hml"),
     )
 

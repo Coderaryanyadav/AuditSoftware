@@ -324,7 +324,7 @@ export default function UniversesPage() {
           className="h-9 flex-1 rounded-lg border border-slate-300 px-3 text-xs focus:border-[#0F1E33] focus:outline-none"
         />
         <select
-          aria-label="Filter by Cybersecurity Domain A–Z"
+          aria-label="Filter by Domain A–Z"
           value={domainFilter}
           onChange={(e) => { setDomainFilter(e.target.value); setPage(1); }}
           className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
