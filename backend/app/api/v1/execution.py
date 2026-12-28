@@ -413,9 +413,6 @@ async def create_indent(audit_id: int, payload: IndentCreateIn, principal: Princ
 
 @router.post("/{audit_id}/indents/{ind_id}/evidence")
 async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = File(...), principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
-    import os
-    from pathlib import Path
-
     aud = (await session.execute(select(Audit).where(Audit.id == audit_id))).scalar_one_or_none()
     if not aud:
         raise HTTPException(status_code=404, detail="Audit not found.")
@@ -434,23 +431,12 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    target_path = (upload_dir / Path(meta["safe_filename"]).name).resolve()
-    if target_path.parent != upload_dir:
-        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
-    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
-    tmp_path.write_bytes(raw)
-    os.replace(tmp_path, target_path)
-    # Seal an AES-256-GCM + AAD encrypted copy inside the Evidence Vault
-    import logging
-
-    from app.core.evidence_vault import seal_artifact
+    from app.core.upload_guard import save_upload_atomic
 
     try:
-        seal_artifact(raw, scope_type="IND", record_id=ind.display_id)
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Evidence vault seal skipped for %s: %s", ind.display_id, exc)
+        save_upload_atomic(raw, meta, scope_type="IND", record_id=ind.display_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email

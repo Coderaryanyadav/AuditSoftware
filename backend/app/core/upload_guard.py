@@ -116,9 +116,7 @@ def validate_upload(filename: str, data: bytes) -> dict[str, str]:
 
 
 def is_safe_llm_url(url: str) -> bool:
-    """SSRF guardrail: require http(s) scheme and block cloud metadata / link-local / reserved IPs (including DNS)."""
-    import socket
-
+    """SSRF guardrail: require http(s), optional LLM_ALLOWED_HOSTS allowlist, block metadata/reserved/private IPs on remote hosts, and fail closed on DNS errors."""
     if not url:
         return False
     parsed = urlparse(url.strip())
@@ -126,11 +124,23 @@ def is_safe_llm_url(url: str) -> bool:
         return False
     host = parsed.hostname.strip().lower()
     blocked_ips = {"169.254.169.254", "169.254.170.2", "100.100.100.200"}
-    # Explicitly allow Docker's host bridge for local LM Studio / Ollama on macOS/Linux
+
+    # Optional strict host allowlist from environment (comma-separated)
+    allowed_env = os.getenv("LLM_ALLOWED_HOSTS", "").strip()
+    if allowed_env:
+        allowset = {h.strip().lower() for h in allowed_env.split(",") if h.strip()}
+        if host not in allowset:
+            return False
+
+    # Explicitly allow Docker's host bridge and loopback only for local LM Studio / Ollama dev servers
+    is_local_dev_host = host in ("host.docker.internal", "127.0.0.1", "localhost")
     if host == "host.docker.internal":
         return True
     if host in ("metadata.google.internal", *blocked_ips) or host.endswith(".internal"):
         return False
+
+    app_env = os.getenv("APP_ENV", "production").strip().lower()
+    is_local_env = app_env in ("development", "dev", "local", "test")
 
     def _is_ip_allowed(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
@@ -138,6 +148,8 @@ def is_safe_llm_url(url: str) -> bool:
         if str(ip_obj) in blocked_ips:
             return False
         if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified or ip_obj.is_reserved:
+            return False
+        if not is_local_env and (ip_obj.is_private or ip_obj.is_loopback):
             return False
         return True
 
@@ -151,7 +163,10 @@ def is_safe_llm_url(url: str) -> bool:
         except ValueError:
             pass
 
-    # Resolve DNS to guard against metadata / link-local DNS aliases (best-effort if offline/air-gapped)
+    if is_local_dev_host and is_local_env:
+        return True
+
+    # Resolve DNS to guard against metadata / link-local / private DNS aliases (fail closed in non-local envs)
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
         for info in infos:
@@ -162,6 +177,32 @@ def is_safe_llm_url(url: str) -> bool:
             except ValueError:
                 return False
     except OSError:
-        # Air-gapped environments may resolve later or fail at request time
-        pass
+        return is_local_env
     return True
+
+
+def save_upload_atomic(raw: bytes, meta: dict[str, str], *, scope_type: str, record_id: str) -> str | None:
+    """Atomically write validated upload bytes inside UPLOAD_DIR (mkstemp + fsync + replace) and seal in Evidence Vault."""
+    import logging
+    import tempfile
+
+    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
+    if dest.parent != upload_dir:
+        raise ValueError("Invalid upload destination path.")
+    fd, tmp_name = tempfile.mkstemp(dir=str(upload_dir), suffix=".tmp")
+    try:
+        os.write(fd, raw)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp_name, dest)
+
+    try:
+        from app.core.evidence_vault import seal_artifact
+
+        return seal_artifact(raw, scope_type=scope_type, record_id=record_id).get("vault_algo")
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Evidence vault seal skipped for %s/%s: %s", scope_type, record_id, exc)
+        return None

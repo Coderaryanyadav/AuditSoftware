@@ -243,17 +243,12 @@ async def upload_raising_workpaper(
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    import os
-    from pathlib import Path
+    from app.core.upload_guard import save_upload_atomic
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
-    if dest.parent != upload_dir:
-        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, dest)
+    try:
+        save_upload_atomic(raw, meta, scope_type="OBS", record_id=obs.display_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     obs.raising_workpaper_url = f"upload://{meta['safe_filename']}"
     await write_audit_log(
         session,
@@ -401,17 +396,12 @@ async def upload_closure_workpaper(
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    import os
-    from pathlib import Path
+    from app.core.upload_guard import save_upload_atomic
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
-    if dest.parent != upload_dir:
-        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, dest)
+    try:
+        save_upload_atomic(raw, meta, scope_type="ACT", record_id=act.display_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     act.closure_workpaper_url = f"upload://{meta['safe_filename']}"
     await write_audit_log(
         session,

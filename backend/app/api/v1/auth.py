@@ -12,7 +12,6 @@ from app.core.database import get_db
 from app.core.email_service import send_smtp_email
 from app.core.policy import policy_int
 from app.core.security import (
-    check_otp_rate_limit,
     check_otp_rate_limit_db,
     clear_session_cookie,
     constant_time_equal,
@@ -47,7 +46,7 @@ class MagicVerifyOtpIn(BaseModel):
 async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSession = Depends(get_db)):
     email = payload.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
-    if not check_otp_rate_limit(f"{email}:{ip}") or not await check_otp_rate_limit_db(session, email, ip):
+    if not await check_otp_rate_limit_db(session, email, ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
 
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
@@ -257,7 +256,7 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     if not (await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == domain))).scalar_one_or_none():
         raise HTTPException(status_code=403, detail="Auditee email domain is no longer whitelisted.")
     ip = request.client.host if request.client else "unknown"
-    if not check_otp_rate_limit(f"magic:{link.auditee_email}:{ip}") or not await check_otp_rate_limit_db(session, link.auditee_email, ip):
+    if not await check_otp_rate_limit_db(session, link.auditee_email, ip):
         raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
     otp = generate_otp_code()
     now = utc_now()
@@ -418,17 +417,12 @@ async def magic_upload_evidence(
         meta = validate_upload(file.filename or "", raw)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    import os
-    from pathlib import Path
+    from app.core.upload_guard import save_upload_atomic
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
-    if dest.parent != upload_dir:
-        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, dest)
+    try:
+        save_upload_atomic(raw, meta, scope_type="IND", record_id=ind.display_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email

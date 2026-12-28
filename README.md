@@ -21,7 +21,7 @@ cp .env.example .env
 # Replace SECRET_KEY, POSTGRES_PASSWORD, DATABASE_URL, SMTP_*, and FRONTEND_ORIGIN
 docker compose up --build -d
 ```
-*(Migrations run automatically via the dedicated one-shot `migrator` Compose service up to Alembic head `0014_trgm_and_kra_policy`.)*
+*(Migrations run automatically via the dedicated one-shot `migrator` Compose service up to Alembic head `0021_dashboard_evidence_tables`.)*
 
 ### Quick Start — Mode 2: Native Local (No Docker Required)
 One-time setup (macOS Homebrew):

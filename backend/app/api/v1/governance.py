@@ -496,3 +496,32 @@ async def export_acb_pack_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="ACB_Governance_Pack_{quarter}_{fy.replace(" ", "_")}.pdf"'},
     )
+
+
+@router.get("/studio/catalog")
+async def get_dashboard_studio_catalog(
+    tab: str | None = None,
+    _principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Return Blueprint v2.1 dashboard_tabs and dashboard_widgets catalog for drag-and-drop studio."""
+    from sqlalchemy import text
+
+    tabs = (
+        await session.execute(text("SELECT tab_key, tab_title, display_order FROM dashboard_tabs WHERE is_active = TRUE ORDER BY display_order"))
+    ).mappings().all()
+    if tab:
+        key = _valid_tab(tab)
+        widgets = (
+            await session.execute(
+                text("SELECT widget_key, tab_key, title, widget_type, default_x, default_y, default_w, default_h FROM dashboard_widgets WHERE tab_key = :tk ORDER BY default_y, default_x"),
+                {"tk": key},
+            )
+        ).mappings().all()
+    else:
+        widgets = (
+            await session.execute(
+                text("SELECT widget_key, tab_key, title, widget_type, default_x, default_y, default_w, default_h FROM dashboard_widgets ORDER BY tab_key, default_y, default_x")
+            )
+        ).mappings().all()
+    return {"tabs": [dict(t) for t in tabs], "widgets": [dict(w) for w in widgets]}

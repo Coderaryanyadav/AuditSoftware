@@ -1,7 +1,6 @@
 import hashlib
 import hmac
 import secrets
-from collections import defaultdict, deque
 from datetime import UTC, datetime, timedelta
 
 from fastapi import Response
@@ -9,7 +8,6 @@ from fastapi import Response
 from app.core.config import get_settings
 
 settings = get_settings()
-_rate_buckets: dict[str, deque[datetime]] = defaultdict(deque)
 
 
 def generate_otp_code() -> str:
@@ -34,23 +32,6 @@ def hash_otp(email: str, otp_code: str, purpose: str, scope_hash: str = "") -> s
 
 def constant_time_equal(hex_a: str, hex_b: str) -> bool:
     return hmac.compare_digest(hex_a.encode("utf-8"), hex_b.encode("utf-8"))
-
-
-def check_otp_rate_limit(key: str) -> bool:
-    now = datetime.now(UTC)
-    cutoff = now - timedelta(minutes=settings.otp_rate_limit_window_minutes)
-    # Periodically evict stale keys to prevent unbounded memory growth
-    if len(_rate_buckets) > 1024:
-        stale = [k for k, dq in _rate_buckets.items() if not dq or dq[-1] < cutoff]
-        for k in stale:
-            _rate_buckets.pop(k, None)
-    bucket = _rate_buckets[key]
-    while bucket and bucket[0] < cutoff:
-        bucket.popleft()
-    if len(bucket) >= settings.otp_rate_limit_max:
-        return False
-    bucket.append(now)
-    return True
 
 
 async def check_otp_rate_limit_db(session, email: str, ip: str | None = None) -> bool:

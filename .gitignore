@@ -11,6 +11,10 @@ frontend/.next/
 frontend/out/
 frontend/tsconfig.tsbuildinfo
 desktop/dist/
+# Temporary office lock files
+~$*.xlsx
+~$*.docx
+~$*.pptx
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -50,6 +54,10 @@ Context/
 xyzbank_data/
 .freebuff/
 graphify-out/
+# Temporary office lock files
+~$*.xlsx
+~$*.docx
+~$*.pptx
 __pycache__/
 .DS_Store
 backend/.venv/

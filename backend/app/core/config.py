@@ -38,6 +38,7 @@ class Settings(BaseSettings):
 
     # Private / On-Prem Zero-Data-Retention LLM endpoint (never public training endpoints)
     llm_base_url: str = ""
+    llm_allowed_hosts: str = ""
     llm_api_key: str = ""
     llm_model: str = "llama3.1:8b"
     llm_timeout_seconds: int = 30

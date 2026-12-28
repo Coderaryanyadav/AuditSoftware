@@ -60,8 +60,22 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                     if parsed.scheme and parsed.netloc:
                         origin = f"{parsed.scheme}://{parsed.netloc}"
             allowed_origins = {settings.frontend_origin.rstrip("/")}
-            if settings.app_env.strip().lower() in ("development", "dev", "local"):
+            is_local_env = settings.app_env.strip().lower() in ("development", "dev", "local", "test")
+            if is_local_env:
                 allowed_origins.update({"http://localhost:3000", "http://127.0.0.1:3000"})
+            if not is_local_env and request.url.path.startswith("/api/") and not origin:
+                log_security_event(
+                    "CSRF_ORIGIN_MISSING",
+                    request_id=request_id,
+                    method=request.method,
+                    path=_safe_log_path(request.url.path),
+                )
+                resp = JSONResponse(
+                    status_code=403,
+                    content={"detail": "CSRF Origin header required.", "request_id": request_id},
+                )
+                resp.headers["X-Request-ID"] = request_id
+                return resp
             if origin and origin.rstrip("/") not in allowed_origins:
                 log_security_event(
                     "CSRF_ORIGIN_BLOCKED",

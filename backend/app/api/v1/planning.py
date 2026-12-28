@@ -1127,3 +1127,49 @@ async def defer_annual_plan(
     )
     await session.commit()
     return {"ok": True, "display_id": plan.display_id, "planned_quarter": q}
+
+
+@router.post("/eras/{era_id}/send-fact-check")
+async def send_era_fact_check(
+    era_id: int,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Blueprint v2.1 Ch 13: Email Department Head with ERA scores & matrix cell for factual confirmation."""
+    from app.core.email_service import send_smtp_email
+
+    era = (await session.execute(select(EntityRiskAssessment).where(EntityRiskAssessment.id == era_id))).scalar_one_or_none()
+    if not era:
+        raise HTTPException(status_code=404, detail="ERA not found.")
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == era.entity_id))).scalar_one_or_none()
+    if not ent:
+        raise HTTPException(status_code=404, detail="Entity not found.")
+    body = (
+        f"Dear {ent.department_head_email},\n\n"
+        f"Please review and confirm factual accuracy of the Entity Risk Assessment ({era.display_id}) "
+        f"for {ent.entity_name} ({ent.display_id}) — {era.financial_year}:\n\n"
+        f"  Inherent Risk : {era.inherent_numeric_score} ({era.inherent_rating}) — {era.inherent_trend}\n"
+        f"  Control Risk  : {era.control_numeric_score} ({era.control_rating}) — {era.control_trend}\n"
+        f"  Matrix Cell   : Cell {era.matrix_cell} ({era.composite_rating})\n"
+        f"  Last Qtr / Next Qtr: {era.last_audited_quarter or 'New'} / {era.next_scheduled_quarter or 'Q1 (New Entity - Assign Slot)'}\n\n"
+        f"Reply to Internal Audit within 5 business days if any underlying MIS metric needs correction.\n"
+    )
+    await send_smtp_email(
+        recipient=ent.department_head_email,
+        subject=f"PRAMAAN — ERA Fact-Check Confirmation ({era.display_id})",
+        body_text=body,
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ERA",
+        action_type="DISPATCH",
+        record_id=era.display_id,
+        new_value_json={"fact_check_sent_to": ent.department_head_email},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return {"ok": True, "era_display_id": era.display_id, "sent_to": ent.department_head_email}

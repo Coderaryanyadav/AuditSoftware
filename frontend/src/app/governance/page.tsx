@@ -40,6 +40,9 @@ export default function GovernancePortalPage() {
   const [error, setError] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"pptx" | "pdf" | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioWidgets, setStudioWidgets] = useState<{ i: string; title: string; x: number; y: number; w: number; h: number }[]>([]);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -53,6 +56,54 @@ export default function GovernancePortalPage() {
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [tab, financialYear]);
+
+  useEffect(() => {
+    if (!studioOpen) return;
+    apiFetch<{ widgets: { widget_key: string; title: string; default_x: number; default_y: number; default_w: number; default_h: number }[] }>(
+      `/api/v1/governance/studio/catalog?tab=${tab}`
+    )
+      .then((res) => {
+        setStudioWidgets(
+          res.widgets.map((w) => ({
+            i: w.widget_key,
+            title: w.title,
+            x: w.default_x,
+            y: w.default_y,
+            w: w.default_w,
+            h: w.default_h,
+          }))
+        );
+      })
+      .catch(() => setStudioWidgets([]));
+  }, [studioOpen, tab]);
+
+  function onWidgetDrop(targetIdx: number) {
+    if (dragIdx === null || dragIdx === targetIdx) return;
+    setStudioWidgets((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(dragIdx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next.map((item, idx) => ({ ...item, y: idx * 2 }));
+    });
+    setDragIdx(null);
+  }
+
+  async function saveStudioLayout(lockOfficial: boolean) {
+    setError(null);
+    setExportMsg(null);
+    try {
+      const path = lockOfficial ? `/api/v1/governance/layout/${tab}/lock-official` : `/api/v1/governance/layout/${tab}`;
+      await apiFetch(path, {
+        method: lockOfficial ? "POST" : "PUT",
+        body: JSON.stringify({
+          layout_json: studioWidgets.map(({ i, x, y, w, h }) => ({ i, x, y, w, h })),
+        }),
+      });
+      setExportMsg(lockOfficial ? `Locked official ${tab} layout.` : `Saved personal ${tab} widget layout.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save layout.");
+    }
+  }
 
   async function handleExport(fmt: "pptx" | "pdf") {
     setError(null);
@@ -88,6 +139,53 @@ export default function GovernancePortalPage() {
 
   return (
     <AppShell>
+      <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={() => setStudioOpen((v) => !v)}
+          className="h-8 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          {studioOpen ? "Close Layout Studio" : "Customize Layout (Drag & Drop)"}
+        </button>
+      </div>
+      {studioOpen && (
+        <div className="mb-4 rounded-xl border border-[#DCE3EC] bg-white p-4 shadow-sm">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[#0F2540]">Dashboard Studio ({tab}) — Drag cards to reorder</div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => saveStudioLayout(false)}
+                className="h-7 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                Save My Layout
+              </button>
+              <button
+                type="button"
+                onClick={() => saveStudioLayout(true)}
+                className="h-7 rounded bg-[#0F2540] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1E324B]"
+              >
+                Lock Official (HIA)
+              </button>
+            </div>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {studioWidgets.map((w, idx) => (
+              <div
+                key={w.i}
+                draggable
+                onDragStart={() => setDragIdx(idx)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => onWidgetDrop(idx)}
+                className="flex cursor-grab items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 active:cursor-grabbing"
+              >
+                <span>{idx + 1}. {w.title}</span>
+                <span className="font-mono text-[10px] text-slate-500">{w.w}×{w.h}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Executive Navy Board-Pack Banner */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#0F2540] px-5 py-3.5 text-white shadow-sm">
         <div className="flex items-center gap-3">
