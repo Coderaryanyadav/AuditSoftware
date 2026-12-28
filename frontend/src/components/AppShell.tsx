@@ -20,6 +20,7 @@ import {
 interface NavItem {
   href: string;
   label: string;
+  group: "WORKSPACE" | "AUDIT LIFECYCLE" | "SYSTEM";
   matchPrefixes: string[];
   icon: string;
   allowedRoles: readonly AppRole[];
@@ -49,16 +50,16 @@ const MODULE_ROUTES: Record<string, string> = {
 
 // Role-scoped core navigation enforcing Chinese Wall & least-privilege UX
 const NAV_ITEMS: NavItem[] = [
-  { href: "/risk-assessment/universe", label: "Audit Universe", matchPrefixes: ["/risk-assessment/universe", "/universe-methodology", "/universe-plan", "/period-ledger"], icon: "M3 5h18M3 10h18M3 15h18M3 20h18M9 5v15M15 5v15", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-  { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-  { href: "/governance", label: "Board Report", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6", allowedRoles: ["HIA_CAE", "Audit_Manager", "ACB_Board_ReadOnly"] },
-  { href: "/entities", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-  { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
-  { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-  { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
-  { href: "/ai-assistant", label: "AI Assistant", matchPrefixes: ["/ai-assistant"], icon: "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-  { href: "/intelligence", label: "Intelligence", matchPrefixes: ["/intelligence"], icon: "M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 0 6h-1v2a4 4 0 0 1-8 0v-2H7a3 3 0 0 1 0-6h1V6a4 4 0 0 1 4-4z", allowedRoles: ["HIA_CAE", "Audit_Manager"] },
-  { href: "/admin/users", label: "Admin", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", allowedRoles: ["HIA_CAE", "Sys_Admin"] },
+  { href: "/risk-assessment/universe", label: "Audit Universe", group: "WORKSPACE", matchPrefixes: ["/risk-assessment/universe", "/universe-methodology", "/universe-plan", "/period-ledger"], icon: "M3 5h18M3 10h18M3 15h18M3 20h18M9 5v15M15 5v15", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/", label: "Dashboard", group: "WORKSPACE", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/governance", label: "Board Report", group: "WORKSPACE", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6", allowedRoles: ["HIA_CAE", "Audit_Manager", "ACB_Board_ReadOnly"] },
+  { href: "/entities", label: "Planning", group: "AUDIT LIFECYCLE", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/audits", label: "Audits", group: "AUDIT LIFECYCLE", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
+  { href: "/findings", label: "Findings", group: "AUDIT LIFECYCLE", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/universes", label: "Libraries", group: "AUDIT LIFECYCLE", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
+  { href: "/ai-assistant", label: "AI Assistant", group: "SYSTEM", matchPrefixes: ["/ai-assistant"], icon: "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/intelligence", label: "Intelligence", group: "SYSTEM", matchPrefixes: ["/intelligence"], icon: "M12 2a4 4 0 0 1 4 4v1h1a3 3 0 0 1 0 6h-1v2a4 4 0 0 1-8 0v-2H7a3 3 0 0 1 0-6h1V6a4 4 0 0 1 4-4z", allowedRoles: ["HIA_CAE", "Audit_Manager"] },
+  { href: "/admin/users", label: "Admin", group: "SYSTEM", matchPrefixes: ["/admin"], icon: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z", allowedRoles: ["HIA_CAE", "Sys_Admin"] },
 ];
 
 const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string; allowedRoles?: readonly AppRole[] }[] }[] = [
@@ -289,95 +290,171 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pageTitle = PAGE_TITLES[pathname] ?? "PRAMAAN";
   const isTtlWarning = remaining !== "30:00" && remaining < "05:00";
 
+  const initials = (email ? email.split("@")[0].slice(0, 2) : "PR").toUpperCase();
+  const navGroups: ("WORKSPACE" | "AUDIT LIFECYCLE" | "SYSTEM")[] = ["WORKSPACE", "AUDIT LIFECYCLE", "SYSTEM"];
+
   const sidebarContent = (isCompact: boolean) => (
     <>
-      <div className="flex h-16 items-center justify-between border-b border-white/15 px-4">
-        <div className="flex items-center gap-3 overflow-hidden">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sky-400/50 bg-sky-500/20 text-sky-300 shadow-inner">
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+      {/* Brand Header with Custom Geometric PRAMAAN Mark */}
+      <div className={`flex h-14 items-center border-b border-white/[0.08] ${isCompact ? "justify-center px-2" : "justify-between px-4"}`}>
+        <Link href="/risk-assessment/universe" className="flex items-center gap-2.5 overflow-hidden group">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 shadow-sm ring-1 ring-white/20">
+            <svg className="h-[18px] w-[18px] text-white" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 2.5L4.5 5.8v5.9c0 4.8 3.2 8.9 7.5 10.3 4.3-1.4 7.5-5.5 7.5-10.3V5.8L12 2.5z"
+                fill="currentColor"
+                fillOpacity="0.18"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M8.7 12.1l2.2 2.2 4.6-4.7"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
             </svg>
           </div>
           {!isCompact && (
-            <div className="leading-tight">
-              <div className="text-[17px] font-bold tracking-wider text-white">PRAMAAN</div>
-              <div className="text-[11px] font-semibold tracking-widest text-sky-300">SFB RBIA PLATFORM</div>
+            <div className="leading-none">
+              <div className="text-[14px] font-bold tracking-[0.12em] text-white">PRAMAAN</div>
+              <div className="mt-1 text-[9.5px] font-semibold tracking-[0.18em] text-slate-400">SFB RBIA SUITE</div>
             </div>
           )}
-        </div>
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          title={isCompact ? "Expand sidebar" : "Collapse sidebar"}
-          aria-label={isCompact ? "Expand sidebar" : "Collapse sidebar"}
-          className="hidden rounded border border-white/15 p-1 text-slate-300 transition-colors duration-150 hover:bg-white/10 lg:inline-flex"
-        >
-          <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d={isCompact ? "M13 5l7 7-7 7M5 5l7 7-7 7" : "M11 19l-7-7 7-7M19 19l-7-7 7-7"} />
-          </svg>
-        </button>
+        </Link>
+        {!isCompact && (
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            className="hidden rounded-md p-1.5 text-slate-400 transition-colors hover:bg-white/10 hover:text-white lg:inline-flex"
+          >
+            <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+        )}
       </div>
 
-      <nav className="flex-1 space-y-1.5 overflow-y-auto p-3.5">
-        {visibleNavItems.map((item) => {
-          const active = isNavActive(item);
+      {isCompact && (
+        <div className="flex justify-center border-b border-white/[0.06] py-1.5">
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            className="hidden rounded-md p-1 text-slate-400 transition-colors hover:bg-white/10 hover:text-white lg:inline-flex"
+          >
+            <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
+        </div>
+      )}
+
+      {/* Grouped Institutional Navigation */}
+      <nav className="flex-1 overflow-y-auto px-2.5 py-3">
+        {navGroups.map((grp, gi) => {
+          const items = visibleNavItems.filter((i) => i.group === grp);
+          if (items.length === 0) return null;
           return (
-            <Link
-              key={item.href}
-              href={item.href}
-              title={isCompact ? item.label : undefined}
-              className={`relative flex items-center gap-3.5 rounded-lg px-4 py-3 text-[15px] font-semibold transition-colors ${
-                active
-                  ? "bg-[#1B314D] text-white shadow-sm ring-1 ring-white/15 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-1 before:rounded-r before:bg-sky-400"
-                  : "text-slate-200 hover:bg-white/10 hover:text-white"
-              } ${isCompact ? "justify-center px-2" : ""}`}
-            >
-              <svg className={`h-5 w-5 shrink-0 ${active ? "text-sky-300" : "text-slate-300"}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round">
-                <path d={item.icon} />
-              </svg>
-              {!isCompact && <span className="truncate">{item.label}</span>}
-            </Link>
+            <div key={grp} className={gi > 0 ? "mt-4" : ""}>
+              {!isCompact ? (
+                <div className="mb-1.5 px-2.5 text-[10px] font-semibold tracking-[0.14em] text-slate-500">
+                  {grp}
+                </div>
+              ) : (
+                gi > 0 && <div className="mx-2 mb-2 border-t border-white/[0.08]" />
+              )}
+              <div className="space-y-0.5">
+                {items.map((item) => {
+                  const active = isNavActive(item);
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      title={isCompact ? item.label : undefined}
+                      className={`group relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                        active
+                          ? "bg-white/[0.1] text-white before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2.5px] before:rounded-r before:bg-sky-400"
+                          : "text-slate-300/90 hover:bg-white/[0.06] hover:text-white"
+                      } ${isCompact ? "justify-center px-2" : ""}`}
+                    >
+                      <svg
+                        className={`h-4 w-4 shrink-0 transition-colors ${active ? "text-sky-400" : "text-slate-400 group-hover:text-slate-200"}`}
+                        fill="none"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth={1.75}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d={item.icon} />
+                      </svg>
+                      {!isCompact && <span className="truncate">{item.label}</span>}
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
           );
         })}
       </nav>
 
-      <div className="m-3 rounded-xl border border-white/15 bg-white/10 p-3.5">
+      {/* Minimal User Profile Footer */}
+      <div className="border-t border-white/[0.08] p-2.5">
         {isCompact ? (
           <button
             type="button"
             onClick={onLogout}
             title="Sign out"
-            className="flex w-full items-center justify-center rounded-lg py-1.5 text-slate-200 hover:bg-white/10 hover:text-white"
+            className="flex w-full items-center justify-center rounded-md py-2 text-slate-400 hover:bg-white/10 hover:text-white"
           >
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
             </svg>
           </button>
         ) : (
-          <>
-            <div className="truncate text-[14px] font-semibold text-white">{email ?? "—"}</div>
-            <div className="mt-0.5 font-mono text-[12px] font-medium text-sky-300">{role ?? "UNAUTH"}</div>
-            <div className="mt-2.5 flex items-center justify-between border-t border-white/15 pt-2">
-              <span className={`font-mono text-[12px] font-medium tabular-nums ${isTtlWarning ? "text-amber-300" : "text-slate-200"}`}>
-                TTL {remaining}
+          <div className="rounded-lg bg-white/[0.04] p-2.5 ring-1 ring-white/[0.07]">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-slate-600 to-slate-800 text-[11px] font-bold text-white ring-1 ring-white/15">
+                {initials}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12px] font-medium text-slate-100">{email ?? "—"}</div>
+                <div className="mt-0.5 flex items-center gap-1.5">
+                  <span className={`h-1.5 w-1.5 rounded-full ${isTtlWarning ? "bg-amber-400" : "bg-emerald-400"}`} />
+                  <span className="font-mono text-[10px] font-medium text-sky-300/90">{role ?? "UNAUTH"}</span>
+                </div>
+              </div>
+            </div>
+            <div className="mt-2 flex items-center justify-between border-t border-white/[0.07] pt-2">
+              <span className={`font-mono text-[10.5px] tabular-nums ${isTtlWarning ? "text-amber-300" : "text-slate-400"}`}>
+                Session {remaining}
               </span>
               <button
                 type="button"
                 onClick={onLogout}
-                className="text-[12px] font-semibold text-white hover:text-sky-200"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-300 transition-colors hover:text-white"
               >
+                <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v1" />
+                </svg>
                 Sign out
               </button>
             </div>
-          </>
+          </div>
         )}
       </div>
     </>
   );
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#E9EEF4] text-[#0F172A]">
-      <aside className={`${collapsed ? "w-16" : "w-64"} hidden h-screen shrink-0 flex-col overflow-y-auto border-r border-slate-800/60 bg-[#0B1728] text-slate-100 shadow-lg transition-all lg:flex print:hidden`}>
+    <div className="flex h-screen overflow-hidden bg-[#F1F5F9] text-[#0F172A]">
+      <aside className={`${collapsed ? "w-16" : "w-[240px]"} hidden h-screen shrink-0 flex-col overflow-y-auto border-r border-slate-800/80 bg-[#0A1628] text-slate-100 transition-all duration-150 lg:flex print:hidden`}>
         {sidebarContent(collapsed)}
       </aside>
 
