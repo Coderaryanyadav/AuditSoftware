@@ -442,6 +442,15 @@ async def upload_indent_evidence(audit_id: int, ind_id: int, file: UploadFile = 
     tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
     tmp_path.write_bytes(raw)
     os.replace(tmp_path, target_path)
+    # Seal an AES-256-GCM + AAD encrypted copy inside the Evidence Vault
+    import logging
+
+    from app.core.evidence_vault import seal_artifact
+
+    try:
+        seal_artifact(raw, scope_type="IND", record_id=ind.display_id)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Evidence vault seal skipped for %s: %s", ind.display_id, exc)
     ind.evidence_file_name = meta["safe_filename"]
     ind.evidence_sha256 = meta["sha256"]
     ind.uploaded_by_email = principal.email

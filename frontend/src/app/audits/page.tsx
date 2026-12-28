@@ -66,6 +66,14 @@ export default function AuditsWorkspacePage() {
   const [secondaryError, setSecondaryError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [readiness, setReadiness] = useState<{ readiness_score: string; ready_to_finalize: boolean; blockers: string[] } | null>(null);
+
+  useEffect(() => {
+    if (!selectedId) { setReadiness(null); return; }
+    apiFetch<{ readiness_score: string; ready_to_finalize: boolean; blockers: string[] }>(`/api/v1/enterprise/readiness/${selectedId}`)
+      .then(setReadiness)
+      .catch(() => setReadiness(null));
+  }, [selectedId, ws]);
 
   const isFinalized = ws?.audit.status === "FINALIZED";
 
@@ -292,6 +300,18 @@ export default function AuditsWorkspacePage() {
             <button type="button" onClick={() => setShowLaunch((v) => !v)} className="h-8 rounded-lg bg-[#0F1E33] px-3.5 text-xs font-semibold text-white hover:bg-[#1E324B]">
               + Launch New Audit
             </button>
+            {selectedId && readiness && (
+              <span
+                title={readiness.blockers.length > 0 ? `Blockers: ${readiness.blockers.join(", ")}` : "All closure gates passed"}
+                className={`inline-flex h-8 items-center rounded-lg border px-2.5 font-mono text-[11px] font-bold ${
+                  readiness.ready_to_finalize
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
+                Readiness {readiness.readiness_score}/100
+              </span>
+            )}
             {selectedId && (
               <button
                 type="button"

@@ -120,6 +120,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alerts, setAlerts] = useState<{ type: string; severity: string; title: string; detail: string; href: string }[]>([]);
   const [searching, setSearching] = useState(false);
 
   useEffect(() => {
@@ -149,6 +151,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           expiresAtUtc: me.expires_at_utc,
         });
         setAuthChecked(true);
+        apiFetch<{ alerts: { type: string; severity: string; title: string; detail: string; href: string }[] }>("/api/v1/enterprise/alerts")
+          .then((res) => { if (active) setAlerts(res.alerts || []); })
+          .catch(() => {});
       })
       .catch(() => {
         if (!active) return;
@@ -431,6 +436,51 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
                             {hit.module}
                           </span>
+                        </Link>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAlertsOpen((v) => !v)}
+                aria-label="SLA Notifications"
+                className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E5E9F0] bg-white text-slate-700 hover:bg-slate-50"
+              >
+                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                  <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                {alerts.length > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[9px] font-bold text-white">
+                    {alerts.length}
+                  </span>
+                )}
+              </button>
+              {alertsOpen && (
+                <div className="absolute right-0 top-9 z-40 w-80 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-lg">
+                  <div className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                    Live SLA & Governance Alerts ({alerts.length})
+                  </div>
+                  <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
+                    {alerts.length === 0 ? (
+                      <div className="px-3 py-4 text-center text-xs text-slate-500">All clear — zero pending SLA alerts.</div>
+                    ) : (
+                      alerts.map((al) => (
+                        <Link
+                          key={al.type}
+                          href={al.href}
+                          onClick={() => setAlertsOpen(false)}
+                          className="block px-3 py-2.5 hover:bg-slate-50"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-[#0F172A]">{al.title}</span>
+                            <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${al.severity === "H" ? "bg-rose-100 text-rose-700" : al.severity === "M" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"}`}>{al.severity}</span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-500">{al.detail}</div>
                         </Link>
                       ))
                     )}

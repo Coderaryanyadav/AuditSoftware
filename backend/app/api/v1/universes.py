@@ -394,6 +394,14 @@ async def upload_circular(
     tmp.write_bytes(raw)
     os.replace(tmp, dest)
     did = await generate_display_id(session, "ING", year=utc_now().year)
+    # Seal an AES-256-GCM + AAD encrypted copy inside the Evidence Vault
+    from app.core.evidence_vault import seal_artifact
+
+    vault_algo = None
+    try:
+        vault_algo = seal_artifact(raw, scope_type="ING", record_id=did).get("vault_algo")
+    except Exception:
+        vault_algo = None
     ing = RegulatoryIngestion(
         display_id=did,
         framework_name=framework_name.strip(),
@@ -471,7 +479,7 @@ async def upload_circular(
         module_name="ING",
         action_type="CREATE",
         record_id=did,
-        new_value_json={"filename": ing.source_filename, "sha256": meta["sha256"], "staged_clauses": staged_count},
+        new_value_json={"filename": ing.source_filename, "sha256": meta["sha256"], "staged_clauses": staged_count, "vault_algo": vault_algo},
     )
     await session.commit()
     return {

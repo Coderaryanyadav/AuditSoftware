@@ -587,6 +587,16 @@ async def upload_methodology_minutes(
     tmp.write_bytes(raw)
     os.replace(tmp, dest)
 
+    # Seal an AES-256-GCM + AAD encrypted copy inside the Evidence Vault
+    import logging
+
+    from app.core.evidence_vault import seal_artifact
+
+    try:
+        seal_artifact(raw, scope_type="MTH", record_id=mth_locked.display_id)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Evidence vault seal skipped for %s: %s", mth_locked.display_id, exc)
+
     mth_locked.acb_minutes_pdf_url = f"upload://{meta['safe_filename']}"
     mth_locked.acb_minutes_sha256 = meta["sha256"]
     await write_audit_log(

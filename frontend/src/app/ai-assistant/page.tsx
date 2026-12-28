@@ -282,6 +282,11 @@ export default function AiAssistantPage() {
 
   useEffect(() => { loadMeta(); }, [loadMeta]);
   useEffect(() => { scrollEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [turns.length, asking]);
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => { if (e.key === "Escape") setDrawerSource(null); };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, []);
 
   async function openThread(threadId: number) {
     setError(null);
@@ -714,7 +719,7 @@ export default function AiAssistantPage() {
 
         {/* Slide-Over Source Citation Drawer */}
         {drawerSource && (
-          <aside className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-[#E5E9F0] bg-white p-5 shadow-2xl">
+          <aside role="dialog" aria-modal="true" aria-label="Source Citation Details" className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-[#E5E9F0] bg-white p-5 shadow-2xl">
             <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <div className="font-mono text-[11px] font-bold text-[#0F2540]">

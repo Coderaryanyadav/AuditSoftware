@@ -34,6 +34,69 @@ class VaultSealTestIn(BaseModel):
     sample_text: str = Field(min_length=1, max_length=4000)
 
 
+@router.get("/alerts")
+async def live_sla_alerts(
+    _principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Aggregate live SLA & governance alerts for the header Notification Bell."""
+    from app.core.time_utils import ist_today
+    from app.models.modules import IngestionStagingItem
+    from app.models.rbia import ActionPlan, AuditEntity, RbiaMethodology
+
+    today = ist_today()
+    alerts: list[dict[str, str]] = []
+
+    acts = (await session.execute(select(ActionPlan))).scalars().all()
+    overdue_acts = [a for a in acts if (a.status or "").upper() != "CLOSED" and a.target_date and a.target_date < today]
+    if overdue_acts:
+        alerts.append({
+            "type": "OVERDUE_ACTION",
+            "severity": "H",
+            "title": f"{len(overdue_acts)} overdue action plan(s)",
+            "detail": f"Earliest: {overdue_acts[0].display_id} (target {overdue_acts[0].target_date})",
+            "href": "/findings",
+        })
+
+    ents = (await session.execute(select(AuditEntity))).scalars().all()
+    ceiling_ents = [
+        e for e in ents
+        if e.last_closed_audit_date is None or ((today - e.last_closed_audit_date).days * 12) // 365 >= 30
+    ]
+    if ceiling_ents:
+        alerts.append({
+            "type": "CEILING_WATCH",
+            "severity": "M",
+            "title": f"{len(ceiling_ents)} entity/entities near 36-month ceiling",
+            "detail": f"Includes {ceiling_ents[0].entity_name}",
+            "href": "/planning",
+        })
+
+    pending_stg = (
+        await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.status == "AI_DRAFT"))
+    ).scalars().all()
+    if pending_stg:
+        alerts.append({
+            "type": "MAKER_CHECKER",
+            "severity": "M",
+            "title": f"{len(pending_stg)} circular suggestion(s) pending review",
+            "detail": "Ready for Maker-Checker approval under Upload Circulars",
+            "href": "/ingestion",
+        })
+
+    draft_mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.status == "DRAFT"))).scalars().all()
+    if draft_mth:
+        alerts.append({
+            "type": "DRAFT_METHODOLOGY",
+            "severity": "L",
+            "title": f"{len(draft_mth)} draft methodology awaiting ACB lock",
+            "detail": f"Latest: {draft_mth[0].display_id}",
+            "href": "/methodology",
+        })
+
+    return {"count": len(alerts), "alerts": alerts}
+
+
 @router.get("/readiness/{audit_id}")
 async def audit_readiness(
     audit_id: int,

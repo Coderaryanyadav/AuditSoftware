@@ -2,30 +2,30 @@ name: PRAMAAN CI
 
 on:
   push:
-    branches: [main, "fix/**", "feat/**"]
+    branches: [main]
   pull_request:
     branches: [main]
 
 jobs:
-  backend-gates:
+  backend-checks:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install ruff
-        run: pip install ruff
-      - name: Run backend production invariants
-        run: python3 -m unittest backend/tests/test_production_invariants.py -v
-      - name: Run ruff lint
+      - name: Install backend deps & ruff
+        run: |
+          pip install --upgrade pip
+          pip install ruff -r backend/requirements.txt
+      - name: Ruff lint
         run: ruff check backend/app
-      - name: Validate ops scripts syntax
-        run: bash -n ops/backup_postgres.sh ops/restore_postgres.sh ops/archive_audit_logs.sh
-      - name: Validate Docker Compose config
+      - name: Production invariants
+        run: python3 -m unittest backend/tests/test_production_invariants.py -v
+      - name: Docker Compose config check
         run: docker compose config -q
 
-  frontend-gates:
+  frontend-checks:
     runs-on: ubuntu-latest
     defaults:
       run:

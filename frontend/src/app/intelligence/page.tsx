@@ -178,15 +178,50 @@ export default function IntelligencePage() {
                 <button type="button" onClick={onLoadSubgraph} className="rounded-lg bg-[#0F2540] px-3 py-1.5 text-xs font-semibold text-white">Explore</button>
               </div>
               {subgraph && (
-                <div className="mt-2 max-h-64 space-y-1 overflow-y-auto text-xs">
-                  <div className="text-[11px] text-slate-500">{subgraph.stats.node_count} nodes · {subgraph.stats.edge_count} links</div>
-                  {subgraph.nodes.map((n) => (
-                    <div key={n.id} className="flex items-center justify-between rounded border border-slate-100 px-2 py-1">
-                      <span className="font-mono text-[11px] font-semibold text-[#0F2540]">{n.id}</span>
-                      <span className="truncate px-2 text-[11px] text-slate-600">{n.label}</span>
-                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px]">{n.type}</span>
-                    </div>
-                  ))}
+                <div className="mt-2 space-y-2 text-xs">
+                  <div className="text-[11px] text-slate-500">{subgraph.stats.node_count} nodes · {subgraph.stats.edge_count} links (click a node to re-center)</div>
+                  {subgraph.nodes.length > 0 && (() => {
+                    const cx = 220; const cy = 125; const r = 92;
+                    const shown = subgraph.nodes.slice(0, 12);
+                    const pos = new Map<string, { x: number; y: number }>();
+                    shown.forEach((n, idx) => {
+                      if (n.id === subgraph.center) {
+                        pos.set(n.id, { x: cx, y: cy });
+                      } else {
+                        const angle = (idx / Math.max(1, shown.length)) * Math.PI * 2;
+                        pos.set(n.id, { x: cx + r * Math.cos(angle), y: cy + r * Math.sin(angle) });
+                      }
+                    });
+                    const colorFor = (t: string) => t === "AUDIT" ? "#0F2540" : t === "OBSERVATION" ? "#DC2626" : t === "CONTROL" ? "#059669" : t === "ENTITY" ? "#0284C7" : "#475569";
+                    return (
+                      <svg viewBox="0 0 440 250" className="h-56 w-full rounded-lg border border-slate-200 bg-slate-50/70">
+                        {subgraph.edges.map((e) => {
+                          const p1 = pos.get(e.source); const p2 = pos.get(e.target);
+                          if (!p1 || !p2) return null;
+                          return <line key={e.id} x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke="#94A3B8" strokeWidth={1.2} />;
+                        })}
+                        {shown.map((n) => {
+                          const p = pos.get(n.id)!;
+                          const isCenter = n.id === subgraph.center;
+                          return (
+                            <g key={n.id} onClick={() => setCenterId(n.id)} className="cursor-pointer">
+                              <circle cx={p.x} cy={p.y} r={isCenter ? 16 : 11} fill={colorFor(n.type)} stroke="#FFFFFF" strokeWidth={2} />
+                              <text x={p.x} y={p.y + (isCenter ? 27 : 21)} textAnchor="middle" fontSize="8" fill="#0F172A" fontFamily="monospace">{n.id.slice(0, 12)}</text>
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    );
+                  })()}
+                  <div className="max-h-48 space-y-1 overflow-y-auto">
+                    {subgraph.nodes.map((n) => (
+                      <div key={n.id} className="flex items-center justify-between rounded border border-slate-100 px-2 py-1">
+                        <button type="button" onClick={() => setCenterId(n.id)} className="font-mono text-[11px] font-semibold text-[#0F2540] underline decoration-slate-300">{n.id}</button>
+                        <span className="truncate px-2 text-[11px] text-slate-600">{n.label}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px]">{n.type}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

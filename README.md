@@ -33,7 +33,7 @@ bash ops/local_db.sh migrate
 ```
 Run anytime without Docker Desktop:
 ```bash
-bash ops/run_local.sh all          # Starts local Postgres + migrates + Backend + Frontend
+bash ops/run_local.sh all          # Starts local Postgres kin+ migrates + Backend + Frontend
 # Or individually in separate terminals:
 bash ops/local_db.sh start
 bash ops/run_local.sh backend
@@ -78,3 +78,10 @@ cd frontend && npx tsc --noEmit && npm run build
 - [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) — Alembic `0001`–`0014` chain & rollback notes
 - [ISSUE_FIX_STATUS.md](ISSUE_FIX_STATUS.md) — Complete 115-issue audit matrix (`115/115 YES`)
 - [CHANGELOG.md](CHANGELOG.md) — Semantic version history
+
+## Enterprise AI & Intelligence Modules (Latest)
+- **AI Assistant (`/ai-assistant`):** Live PostgreSQL analytics (`pramaan-live-db-analyst`), Hybrid RAG (`tsvector` GIN + TF-IDF + RRF + LM Studio embedding rerank), persistent chat threads & SSE streaming, rolling context compression, feedback ratings, citation slide-over drawer, and Green/Red local LLM auto-connect pill.
+- **Upload Circulars → Auto Library Suggestions (`/ingestion`):** Multi-line clause grouping (up to 60 clauses), Chapter V Domain `[A]`–`[Z]` auto-tagging, duplicate similarity scoring vs. existing controls, bulk review actions, and Maker-Checker commit into `STD → CAU → RSK → CTR (cause_id FK) → IND → CHK`.
+- **Enterprise Intelligence Hub (`/intelligence`):** AES-256-GCM + AAD encrypted evidence vault (`evidence_vault.py`, wired into `execution.py`, `planning.py`, and `universes.py`), pure-Python RBIA relationship & impact graph with interactive SVG diagram (`rbia_graph.py`), pure-`Decimal` Audit Closure Readiness Scorecard (`readiness_engine.py`, also shown live beside **Finalize Audit** in `/audits`), Regulatory Crosswalk Deltas, and A4 Evidence Integrity Certificate PDFs.
+- **Board Exports (`/governance`):** Widescreen 16:9 PPTX decks (with native bar charts) and styled Landscape A4 Platypus PDFs.
+- **Automation & CI:** Dedicated background worker (`python -m app.worker`), live Header SLA Notification Bell (`/api/v1/enterprise/alerts`), GitHub Actions CI (`.github/workflows/ci.yml`), and Playwright E2E smoke suite (`frontend/e2e/smoke.spec.ts`).

@@ -162,9 +162,34 @@ def build_acb_governance_pptx(
                 p2.font.bold = True
                 p2.font.color.rgb = RGBColor(0x0F, 0x25, 0x40)
 
+        # Add native bar chart for numeric KPIs when available (Decimal only)
+        from decimal import Decimal, InvalidOperation
+
+        num_kpis: list[tuple[str, Decimal]] = []
+        for mk, mv in kpis:
+            try:
+                num_kpis.append((mk[:18], Decimal(str(mv).replace(",", ""))))
+            except (InvalidOperation, ValueError):
+                continue
+        if len(num_kpis) >= 2 and not tables:
+            from pptx.chart.data import CategoryChartData
+            from pptx.enum.chart import XL_CHART_TYPE
+
+            cdata = CategoryChartData()
+            cdata.categories = [x[0] for x in num_kpis[:6]]
+            cdata.add_series(tab_key, [x[1] for x in num_kpis[:6]])
+            slide.shapes.add_chart(
+                XL_CHART_TYPE.COLUMN_CLUSTERED,
+                Inches(0.5),
+                Inches(2.85),
+                Inches(12.3),
+                Inches(3.7),
+                cdata,
+            )
+
         # Remaining KPIs or first table
         y_top = Inches(2.72) if card_kpis else Inches(1.35)
-        table_rows: list[tuple[str, str]] = kpis[4:12]
+        table_rows: list[tuple[str, str]] = [] if (len(num_kpis) >= 2 and not tables) else kpis[4:12]
         if tables:
             sec_title, rows = tables[0]
             cols = list(rows[0].keys())[:5]
