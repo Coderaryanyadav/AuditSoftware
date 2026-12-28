@@ -25,6 +25,12 @@ load_env() {
     export DATABASE_URL="postgresql+asyncpg://${DB_USER}:${DB_PASS}@${DB_HOST}:${DB_PORT}/${DB_NAME}"
   fi
   export UPLOAD_DIR="${LOCAL_UPLOAD_DIR:-${ROOT_DIR}/backend/local_uploads}"
+  if [[ "${SMTP_HOST:-}" == "mailpit" ]]; then
+    export SMTP_HOST="127.0.0.1"
+    export SMTP_PORT="${SMTP_PORT:-1025}"
+    export SMTP_USE_TLS="false"
+    export SMTP_STARTTLS="false"
+  fi
   mkdir -p "${UPLOAD_DIR}"
 }
 
@@ -61,8 +67,8 @@ run_backend() {
 }
 
 run_frontend() {
-  export NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8000}"
-  echo "==> Starting Next.js frontend natively on http://127.0.0.1:3000 (API=${NEXT_PUBLIC_API_URL})"
+  export NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-http://localhost:8000}"
+  echo "==> Starting Next.js frontend natively on http://localhost:3000 (API=${NEXT_PUBLIC_API_URL})"
   if [[ ! -d "${FRONTEND_DIR}/node_modules" ]]; then
     (cd "${FRONTEND_DIR}" && npm ci)
   fi

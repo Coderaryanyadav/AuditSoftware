@@ -16,8 +16,11 @@ from app.core.policy import policy_decimal, policy_int
 from app.core.rbia_engine import (
     RBI_PARA_22_PARAMETERS,
     SFB_INDUSTRY_BENCHMARK_WEIGHTS,
+    cycle_months_for_composite,
+    escalation_label,
     evaluate_risk_exposure,
     q2,
+    sampling_manday_rule,
     validate_methodology_weights,
 )
 from app.core.time_utils import ist_today, utc_now
@@ -258,6 +261,8 @@ async def list_methodologies(
                 "status": m.status,
                 "inherent_sum": str(validation["inherent_sum"]),
                 "control_sum": str(validation["control_sum"]),
+                "cutoff_low_max": str(q2(m.cutoff_low_max)),
+                "cutoff_medium_max": str(q2(m.cutoff_medium_max)),
                 "weights_valid": validation["is_valid"],
                 "parameters": [
                     {
@@ -286,7 +291,7 @@ async def load_sfb_benchmark(
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
     if mth.status != "DRAFT":
-        raise HTTPException(status_code=409, detail="Only DRAFT methodologies can load benchmark weights.")
+        raise HTTPException(status_code=409, detail="Only DRAFT methodologies can update weights.")
     params = (
         await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
     ).scalars().all()
@@ -322,7 +327,7 @@ async def update_methodology_weights(
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
     if mth.status != "DRAFT":
-        raise HTTPException(status_code=409, detail="Only DRAFT methodologies can load benchmark weights.")
+        raise HTTPException(status_code=409, detail="Only DRAFT methodologies can update weights.")
     params = (
         await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))
     ).scalars().all()
@@ -701,11 +706,116 @@ async def list_eras(
             "control_trend": r.control_trend,
             "escalated_to_cell_c": r.escalated_to_cell_c,
             "mandatory_100_pct_testing": r.mandatory_100_pct_testing,
+            "cycle_months": cycle_months_for_composite(r.composite_rating),
+            "escalation_label": escalation_label(r.matrix_cell, r.composite_rating, r.escalated_to_cell_c),
+            "sampling_rule": sampling_manday_rule(r.composite_rating, r.escalated_to_cell_c),
             "is_hia_override": r.is_hia_override,
             "parameter_inputs_json": r.parameter_inputs_json,
         }
         for r in rows
     ]
+
+
+def _compute_era_payload(
+    ent: AuditEntity,
+    mth: RbiaMethodology,
+    params: list[MethodologyParameter],
+    payload: EraCreateIn,
+    prior: EntityRiskAssessment | None,
+) -> tuple[list[tuple[int, Decimal]], list[tuple[int, Decimal]], list[dict], object]:
+    score_map = {s.param_number: s.score for s in payload.scores}
+    raw_fact_map = {s.param_number: s.raw_fact for s in payload.scores}
+    inh_entries: list[tuple[int, Decimal]] = []
+    ctl_entries: list[tuple[int, Decimal]] = []
+    inputs_log: list[dict] = []
+
+    for p in sorted(params, key=lambda x: x.param_number):
+        # Day-1 Unaudited Default Rule: Params (1) & (7) auto-default to 3
+        if ent.last_closed_audit_date is None and p.param_number in (1, 7):
+            raw_score = 3
+        elif p.param_number not in score_map:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Missing required score for RBI Para 22 parameter {p.param_number}.",
+            )
+        else:
+            raw_score = score_map[p.param_number]
+        if not (1 <= raw_score <= 3):
+            raise HTTPException(status_code=422, detail=f"Parameter {p.param_number} score must be between 1 and 3.")
+        if p.axis == "INHERENT":
+            inh_entries.append((raw_score, p.weightage_pct))
+        elif p.axis == "CONTROL":
+            ctl_entries.append((raw_score, p.weightage_pct))
+        elif p.axis == "SPLIT":
+            half = q2(p.weightage_pct / Decimal("2"))
+            inh_entries.append((raw_score, half))
+            ctl_entries.append((raw_score, p.weightage_pct - half))
+        weighted_score = q2(Decimal(raw_score) * (q2(p.weightage_pct) / Decimal("100.00")))
+        inputs_log.append({
+            "param_number": p.param_number,
+            "score": raw_score,
+            "axis": p.axis,
+            "weight": str(q2(p.weightage_pct)),
+            "weighted_score": str(weighted_score),
+            "raw_fact": raw_fact_map.get(p.param_number, ""),
+        })
+
+    res = evaluate_risk_exposure(
+        inh_entries,
+        ctl_entries,
+        prior_inherent_score=prior.inherent_numeric_score if prior else None,
+        prior_control_score=prior.control_numeric_score if prior else None,
+        cutoff_low_max=mth.cutoff_low_max,
+        cutoff_medium_max=mth.cutoff_medium_max,
+    )
+    return inh_entries, ctl_entries, inputs_log, res
+
+
+@router.post("/eras/preview")
+async def preview_era(
+    payload: EraCreateIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    """Pure-Decimal server-side preview matching RBI_RBIA_Audit_Universe_Scoring_Engine-v4.xlsx."""
+    ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == payload.entity_id))).scalar_one_or_none()
+    if not ent:
+        raise HTTPException(status_code=404, detail="Entity not found.")
+    mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == payload.methodology_id))).scalar_one_or_none()
+    if not mth:
+        raise HTTPException(status_code=404, detail="Methodology not found.")
+    params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
+    validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
+    if not validation["is_valid"]:
+        raise HTTPException(status_code=422, detail="Methodology weights must sum to 100.00% / 100.00%.")
+    prior = (
+        await session.execute(
+            select(EntityRiskAssessment)
+            .where(EntityRiskAssessment.entity_id == ent.id)
+            .order_by(EntityRiskAssessment.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    _, _, inputs_log, res = _compute_era_payload(ent, mth, list(params), payload, prior)
+    return {
+        "entity_display_id": ent.display_id,
+        "inherent_numeric_score": str(res.inherent_score),
+        "control_numeric_score": str(res.control_score),
+        "inherent_rating": res.inherent_rating,
+        "control_rating": res.control_rating,
+        "matrix_cell": res.matrix_cell,
+        "composite_rating": res.composite_rating,
+        "cycle_months": res.cycle_months,
+        "inherent_trend": res.inherent_trend,
+        "control_trend": res.control_trend,
+        "escalated_to_cell_c": res.escalated_to_cell_c,
+        "mandatory_100_pct_testing": res.mandatory_100_pct_testing,
+        "escalation_label": escalation_label(res.matrix_cell, res.composite_rating, res.escalated_to_cell_c),
+        "sampling_rule": sampling_manday_rule(res.composite_rating, res.escalated_to_cell_c),
+        "prior_inherent_score": str(prior.inherent_numeric_score) if prior else None,
+        "prior_control_score": str(prior.control_numeric_score) if prior else None,
+        "parameters": inputs_log,
+    }
 
 
 @router.post("/eras", status_code=201)
@@ -739,41 +849,6 @@ async def create_era(
     if not validation["is_valid"]:
         raise HTTPException(status_code=422, detail="Methodology weights must sum to 100.00% / 100.00% before scoring an ERA.")
 
-    score_map = {s.param_number: s.score for s in payload.scores}
-    raw_fact_map = {s.param_number: s.raw_fact for s in payload.scores}
-    inh_entries: list[tuple[int, Decimal]] = []
-    ctl_entries: list[tuple[int, Decimal]] = []
-    inputs_log: list[dict] = []
-
-    for p in params:
-        # Day-1 Unaudited Default Rule: Params (1) & (7) auto-default to 3
-        if ent.last_closed_audit_date is None and p.param_number in (1, 7):
-            raw_score = 3
-        elif p.param_number not in score_map:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Missing required score for RBI Para 22 parameter {p.param_number}.",
-            )
-        else:
-            raw_score = score_map[p.param_number]
-        if not (1 <= raw_score <= 3):
-            raise HTTPException(status_code=422, detail=f"Parameter {p.param_number} score must be between 1 and 3.")
-        if p.axis == "INHERENT":
-            inh_entries.append((raw_score, p.weightage_pct))
-        elif p.axis == "CONTROL":
-            ctl_entries.append((raw_score, p.weightage_pct))
-        elif p.axis == "SPLIT":
-            half = (p.weightage_pct / Decimal("2")).quantize(Decimal("0.01"))
-            inh_entries.append((raw_score, half))
-            ctl_entries.append((raw_score, p.weightage_pct - half))
-        inputs_log.append({
-            "param_number": p.param_number,
-            "score": raw_score,
-            "axis": p.axis,
-            "weight": str(p.weightage_pct),
-            "raw_fact": raw_fact_map.get(p.param_number, ""),
-        })
-
     prior = (
         await session.execute(
             select(EntityRiskAssessment)
@@ -783,14 +858,7 @@ async def create_era(
         )
     ).scalar_one_or_none()
 
-    res = evaluate_risk_exposure(
-        inh_entries,
-        ctl_entries,
-        prior_inherent_score=prior.inherent_numeric_score if prior else None,
-        prior_control_score=prior.control_numeric_score if prior else None,
-        cutoff_low_max=mth.cutoff_low_max,
-        cutoff_medium_max=mth.cutoff_medium_max,
-    )
+    _, _, inputs_log, res = _compute_era_payload(ent, mth, list(params), payload, prior)
     did = await generate_display_id(session, "ERA", year=utc_now().year)
     era = EntityRiskAssessment(
         display_id=did,
@@ -822,7 +890,24 @@ async def create_era(
         user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
-    return {"id": era.id, "display_id": did, "matrix_cell": res.matrix_cell, "composite_rating": res.composite_rating}
+    return {
+        "id": era.id,
+        "display_id": did,
+        "inherent_numeric_score": str(res.inherent_score),
+        "control_numeric_score": str(res.control_score),
+        "inherent_rating": res.inherent_rating,
+        "control_rating": res.control_rating,
+        "matrix_cell": res.matrix_cell,
+        "composite_rating": res.composite_rating,
+        "cycle_months": res.cycle_months,
+        "inherent_trend": res.inherent_trend,
+        "control_trend": res.control_trend,
+        "escalated_to_cell_c": res.escalated_to_cell_c,
+        "mandatory_100_pct_testing": res.mandatory_100_pct_testing,
+        "escalation_label": escalation_label(res.matrix_cell, res.composite_rating, res.escalated_to_cell_c),
+        "sampling_rule": sampling_manday_rule(res.composite_rating, res.escalated_to_cell_c),
+        "parameter_inputs_json": inputs_log,
+    }
 
 
 @router.post("/entities/bulk-import", status_code=201)

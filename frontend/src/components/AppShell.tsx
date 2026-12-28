@@ -55,7 +55,8 @@ const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[
       { href: "/entities", label: "1. Entities" },
       { href: "/methodology", label: "2. Methodology" },
       { href: "/risk-assessment", label: "3. Risk Assessment" },
-      { href: "/planning", label: "4. Matrix & Plan" },
+      { href: "/risk-assessment/universe", label: "4. Universe Sheet" },
+      { href: "/planning", label: "5. Matrix & Plan" },
     ],
   },
   {
@@ -90,6 +91,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/entities": "Planning · Entities",
   "/methodology": "Planning · Methodology",
   "/risk-assessment": "Planning · Risk Assessment",
+  "/risk-assessment/universe": "Planning · Universe Sheet",
   "/planning": "Planning · Matrix & Plan",
   "/universes": "Libraries · Library",
   "/crosswalk": "Libraries · Regulations",

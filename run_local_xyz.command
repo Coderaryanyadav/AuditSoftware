@@ -29,7 +29,7 @@ fi
 
 export DATABASE_URL="postgresql+asyncpg://${DB_USER}:${DB_PASS}@127.0.0.1:${DB_PORT}/${DB_NAME}"
 export UPLOAD_DIR="${LOCAL_UPLOAD_DIR:-${ROOT_DIR}/backend/local_uploads}"
-export NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-http://127.0.0.1:8000}"
+export NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL:-http://localhost:8000}"
 # Local dev fake SMTP catcher (prints OTPs & Magic Links right in this terminal)
 export SMTP_HOST="127.0.0.1"
 export SMTP_PORT="1025"

@@ -258,3 +258,34 @@ def evaluate_risk_exposure(
         mandatory_100_pct_testing=mandatory_100,
         plan_tier=tier,
     )
+
+
+def escalation_label(matrix_cell: str, composite_rating: str, escalated_to_cell_c: bool) -> str:
+    """Exact Col W text from RBI_RBIA_Audit_Universe_Scoring_Engine-v4.xlsx."""
+    if matrix_cell == "C" or composite_rating == "EH":
+        return "Cell C - Immediate Audit & Top Mgmt Monitoring"
+    if escalated_to_cell_c:
+        return "ESCALATED: Treat as Cell C Urgency (100% Testing)"
+    return "Standard Matrix Treatment"
+
+
+def sampling_manday_rule(composite_rating: str, escalated_to_cell_c: bool) -> str:
+    """Exact Col Z text from RBI_RBIA_Audit_Universe_Scoring_Engine-v4.xlsx."""
+    if composite_rating == "EH" or (composite_rating == "VH" and escalated_to_cell_c):
+        return "100% Testing | 1.50x Base Man-Days"
+    if composite_rating == "VH":
+        return "25% Sample (Min 30, Max 100) | 1.25x Base Man-Days"
+    if composite_rating == "H":
+        return "15% Sample (Min 25, Max 60) | 1.00x Base Man-Days"
+    if composite_rating == "M":
+        return "10% Sample (Min 15, Max 40) | 0.85x Base Man-Days"
+    return "5% Sample + Surprise Check | 0.70x Base Man-Days"
+
+
+def cycle_months_for_composite(composite_rating: str) -> int:
+    """Exact Col D cycle from RBI_RBIA_Audit_Universe_Scoring_Engine-v4.xlsx."""
+    if composite_rating in ("EH", "VH", "H"):
+        return 12
+    if composite_rating == "M":
+        return 24
+    return 36

@@ -1,23 +1,95 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { IdBadge } from "@/components/IdBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { PageHeader } from "@/components/ui/PageHeader";
+import { RatingBadge } from "@/components/ui/RatingBadge";
 import { apiFetch } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
 
-interface EntityRow { id: number; display_id: string; entity_name: string; last_closed_audit_date: string | null; }
-interface MthParam { param_number: number; parameter_name: string; axis: string; weightage_pct: string; }
-interface MthRow { id: number; display_id: string; name: string; version: number; status: string; weights_valid: boolean; parameters: MthParam[]; }
-interface EraRow {
-  id: number; display_id: string; entity_name: string; financial_year: string;
-  inherent_numeric_score: string; control_numeric_score: string;
-  inherent_rating: string; control_rating: string; matrix_cell: string; composite_rating: string;
-  escalated_to_cell_c: boolean;
+interface EntityRow {
+  id: number;
+  display_id: string;
+  entity_name: string;
+  last_closed_audit_date: string | null;
 }
+
+interface MthParam {
+  param_number: number;
+  parameter_name: string;
+  rbi_reference: string | null;
+  axis: string;
+  weightage_pct: string;
+}
+
+interface MthRow {
+  id: number;
+  display_id: string;
+  name: string;
+  version: number;
+  status: string;
+  cutoff_low_max: string;
+  cutoff_medium_max: string;
+  inherent_sum: string;
+  control_sum: string;
+  weights_valid: boolean;
+  parameters: MthParam[];
+}
+
+interface PreviewParam {
+  param_number: number;
+  score: number;
+  axis: string;
+  weight: string;
+  weighted_score: string;
+  raw_fact: string;
+}
+
+interface EraPreview {
+  entity_display_id: string;
+  inherent_numeric_score: string;
+  control_numeric_score: string;
+  inherent_rating: string;
+  control_rating: string;
+  matrix_cell: string;
+  composite_rating: string;
+  cycle_months: number;
+  inherent_trend: string;
+  control_trend: string;
+  escalated_to_cell_c: boolean;
+  mandatory_100_pct_testing: boolean;
+  escalation_label: string;
+  sampling_rule: string;
+  prior_inherent_score: string | null;
+  prior_control_score: string | null;
+  parameters: PreviewParam[];
+}
+
+interface EraRow {
+  id: number;
+  display_id: string;
+  entity_name: string;
+  financial_year: string;
+  inherent_numeric_score: string;
+  control_numeric_score: string;
+  inherent_rating: string;
+  control_rating: string;
+  matrix_cell: string;
+  composite_rating: string;
+  inherent_trend: string;
+  control_trend: string;
+  escalated_to_cell_c: boolean;
+  cycle_months: number;
+  escalation_label: string;
+  sampling_rule: string;
+}
+
+// Exact row order from RBI_RBIA_Audit_Universe_Scoring_Engine-v4.xlsx (Sheet 1 & Sheet 2)
+const WORKBOOK_PARAM_ORDER: number[] = [8, 2, 6, 3, 9, 1, 4, 5, 7];
+
+const DEFAULT_SCORES: Record<number, number> = { 8: 2, 2: 2, 6: 2, 3: 2, 9: 2, 1: 2, 4: 2, 5: 2, 7: 2 };
 
 export default function RiskAssessmentPage() {
   const { financialYear } = useAuthStore();
@@ -26,124 +98,305 @@ export default function RiskAssessmentPage() {
   const [eras, setEras] = useState<EraRow[]>([]);
   const [entityId, setEntityId] = useState<number>(0);
   const [mthId, setMthId] = useState<number>(0);
-  const [scores, setScores] = useState<Record<number, number>>({ 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2 });
+  const [fyInput, setFyInput] = useState<string>(financialYear || "FY 2026-27");
+  const [scores, setScores] = useState<Record<number, number>>(DEFAULT_SCORES);
+  const [rawFacts, setRawFacts] = useState<Record<number, string>>({});
+  const [preview, setPreview] = useState<EraPreview | null>(null);
+  const [showRef, setShowRef] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  function load() {
+  const load = useCallback(() => {
     Promise.all([
       apiFetch<EntityRow[]>("/api/v1/entities"),
       apiFetch<MthRow[]>("/api/v1/methodologies"),
       apiFetch<EraRow[]>("/api/v1/eras"),
     ])
       .then(([e, m, r]) => {
-        setEntities(e); setMths(m); setEras(r);
-        if (e.length > 0 && !entityId) setEntityId(e[0].id);
-        if (m.length > 0 && !mthId) {
-          const preferred =
-            m.find((x) => x.weights_valid && x.status === "ACB_APPROVED_LOCKED") ??
-            m.find((x) => x.weights_valid) ??
-            m[0];
-          setMthId(preferred.id);
+        setEntities(e);
+        setMths(m);
+        setEras(r);
+        if (e.length > 0) setEntityId((cur) => cur || e[0].id);
+        if (m.length > 0) {
+          setMthId((cur) => {
+            if (cur) return cur;
+            const preferred =
+              m.find((x) => x.weights_valid && x.status === "ACB_APPROVED_LOCKED") ??
+              m.find((x) => x.weights_valid) ??
+              m[0];
+            return preferred.id;
+          });
         }
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load ERA data."));
-  }
+  }, []);
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
 
   const activeMth = mths.find((m) => m.id === mthId) ?? mths[0] ?? null;
   const activeEnt = entities.find((e) => e.id === entityId) ?? null;
 
+  const orderedParams = useMemo(() => {
+    if (!activeMth) return [];
+    const rank = new Map(WORKBOOK_PARAM_ORDER.map((n, idx) => [n, idx]));
+    return [...activeMth.parameters].sort(
+      (a, b) => (rank.get(a.param_number) ?? 99) - (rank.get(b.param_number) ?? 99) || a.param_number - b.param_number
+    );
+  }, [activeMth]);
+
+  const buildScorePayload = useCallback(() => {
+    return orderedParams.map((p) => {
+      const lockedDay1 = !activeEnt?.last_closed_audit_date && (p.param_number === 1 || p.param_number === 7);
+      return {
+        param_number: p.param_number,
+        score: lockedDay1 ? 3 : (scores[p.param_number] ?? 2),
+        raw_fact: rawFacts[p.param_number] ?? "",
+      };
+    });
+  }, [orderedParams, activeEnt, scores, rawFacts]);
+
+  // Fetch pure-Decimal server preview whenever inputs change (zero client-side float math)
+  useEffect(() => {
+    if (!entityId || !activeMth || !activeMth.weights_valid || orderedParams.length === 0) {
+      setPreview(null);
+      return;
+    }
+    let cancelled = false;
+    apiFetch<EraPreview>("/api/v1/eras/preview", {
+      method: "POST",
+      body: JSON.stringify({
+        entity_id: entityId,
+        methodology_id: activeMth.id,
+        financial_year: fyInput,
+        scores: buildScorePayload(),
+      }),
+    })
+      .then((res) => {
+        if (!cancelled) setPreview(res);
+      })
+      .catch(() => {
+        if (!cancelled) setPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [entityId, activeMth, fyInput, orderedParams.length, buildScorePayload]);
+
+  const weightedByParam = useMemo(() => {
+    const map: Record<number, string> = {};
+    for (const p of preview?.parameters ?? []) {
+      map[p.param_number] = p.weighted_score;
+    }
+    return map;
+  }, [preview]);
+
+  function resetDefaults() {
+    setScores({ ...DEFAULT_SCORES });
+    setRawFacts({});
+    setMsg(null);
+    setError(null);
+  }
+
   async function submitEra(e: React.FormEvent) {
     e.preventDefault();
-    if (!entityId || !mthId) return;
-    setError(null); setMsg(null);
+    if (!entityId || !activeMth) return;
+    setError(null);
+    setMsg(null);
+    setSaving(true);
     try {
-      const payload = {
-        entity_id: entityId,
-        methodology_id: mthId,
-        financial_year: financialYear,
-        scores: Object.entries(scores).map(([num, score]) => ({ param_number: Number(num), score })),
-      };
-      const res = await apiFetch<{ display_id: string; matrix_cell: string; composite_rating: string }>("/api/v1/eras", {
+      const res = await apiFetch<{
+        display_id: string;
+        matrix_cell: string;
+        composite_rating: string;
+        cycle_months: number;
+      }>("/api/v1/eras", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          entity_id: entityId,
+          methodology_id: activeMth.id,
+          financial_year: fyInput,
+          scores: buildScorePayload(),
+        }),
       });
-      setMsg(`Saved ${res.display_id} → Cell ${res.matrix_cell} (${res.composite_rating})`);
+      setMsg(`Saved ${res.display_id} → Cell ${res.matrix_cell} (${res.composite_rating}) · ${res.cycle_months} Months`);
       load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save ERA.");
+    } finally {
+      setSaving(false);
     }
   }
 
   return (
     <AppShell>
-      <PageHeader
-        title="Objective Entity Risk Assessment"
-        code="ERA-YYYY-000000001"
-        subtitle="9-parameter RBI Paragraph 22 scoring using pure Decimal math. Day-1 unaudited entities auto-default Params (1) & (7) to Score 3."
-        actions={<Link href="/planning" className="rounded-lg bg-[#0F2540] px-3.5 py-1.5 font-semibold text-white hover:bg-[#1E324B]">View Matrix A–I →</Link>}
-      />
-      {error && <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800">{error}</div>}
-      {msg && <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-300 pb-2">
+        <div>
+          <h1 className="text-sm font-bold text-[#1B365D]">
+            RBI RBIA Audit Universe &amp; Risk Assessment Engine
+          </h1>
+          <p className="font-mono text-[11px] text-slate-600">
+            Workbook parity: RBI_RBIA_Audit_Universe_Scoring_Engine-v4.xlsx · Pure Decimal backend math
+          </p>
+        </div>
+        <div className="flex items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setShowRef((v) => !v)}
+            className="h-8 border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            {showRef ? "Hide" : "Show"} Threshold Reference
+          </button>
+          <Link
+            href="/planning"
+            className="inline-flex h-8 items-center border border-[#1B365D] bg-[#1B365D] px-3 text-[11px] font-semibold text-white hover:bg-[#0F2540]"
+          >
+            Matrix A–I →
+          </Link>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mb-2 border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs text-rose-900">{error}</div>
+      )}
+      {msg && (
+        <div className="mb-2 border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-900">{msg}</div>
+      )}
 
       {entities.length === 0 || !activeMth ? (
         <EmptyState
           title="Need an Entity & Methodology first"
-          description="Add at least one auditable entity and a methodology with 100.00% / 100.00% weights to run risk scoring."
+          description="Add at least one auditable entity and a methodology with 100.00% / 100.00% weights."
         />
       ) : (
-        <form onSubmit={submitEra} className="mb-5 rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
-          <div className="mb-4 grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-[11px] font-semibold uppercase text-slate-500">Auditable Entity</label>
-              <select value={entityId} onChange={(e) => { setEntityId(Number(e.target.value)); setScores({ 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2 }); }} className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
-                {entities.map((e) => <option key={e.id} value={e.id}>{e.display_id} — {e.entity_name}</option>)}
+        <form onSubmit={submitEra} className="mb-4 border border-slate-300 bg-white">
+          {/* Top selector bar */}
+          <div className="grid gap-2 border-b border-slate-300 bg-slate-50 p-2.5 sm:grid-cols-12">
+            <div className="sm:col-span-4">
+              <label className="block text-[10px] font-bold uppercase text-slate-600">Auditable Entity</label>
+              <select
+                value={entityId}
+                onChange={(e) => {
+                  setEntityId(Number(e.target.value));
+                  setScores({ ...DEFAULT_SCORES });
+                  setRawFacts({});
+                }}
+                className="mt-0.5 h-8 w-full border border-slate-300 bg-white px-2 text-xs"
+              >
+                {entities.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.display_id} — {e.entity_name}
+                  </option>
+                ))}
               </select>
             </div>
-            <div>
-              <label className="block text-[11px] font-semibold uppercase text-slate-500">Methodology (MTH)</label>
-              <select value={mthId} onChange={(e) => { setMthId(Number(e.target.value)); setScores({ 1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2 }); }} className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs">
-                {mths.map((m) => <option key={m.id} value={m.id}>v{m.version}.0 — {m.name} ({m.weights_valid ? "100% Valid" : "Incomplete"})</option>)}
+            <div className="sm:col-span-4">
+              <label className="block text-[10px] font-bold uppercase text-slate-600">Methodology (MTH)</label>
+              <select
+                value={mthId}
+                onChange={(e) => {
+                  setMthId(Number(e.target.value));
+                  setScores({ ...DEFAULT_SCORES });
+                }}
+                className="mt-0.5 h-8 w-full border border-slate-300 bg-white px-2 text-xs"
+              >
+                {mths.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    v{m.version}.0 — {m.name} [{m.status}] ({m.inherent_sum}/{m.control_sum})
+                  </option>
+                ))}
               </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[10px] font-bold uppercase text-slate-600">Financial Year</label>
+              <input
+                type="text"
+                required
+                value={fyInput}
+                onChange={(e) => setFyInput(e.target.value)}
+                className="mt-0.5 h-8 w-full border border-slate-300 bg-white px-2 font-mono text-xs"
+              />
+            </div>
+            <div className="flex items-end sm:col-span-2">
+              <button
+                type="button"
+                onClick={resetDefaults}
+                className="h-8 w-full border border-slate-300 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Load Defaults
+              </button>
             </div>
           </div>
 
-          {activeMth && !activeMth.weights_valid && (
-            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800">
-              This methodology has incomplete weights. Choose a methodology with 100.00% Inherent / 100.00% Control weights or load the SFB benchmark first.
+          {!activeMth.weights_valid && (
+            <div className="border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-900">
+              Methodology weights are {activeMth.inherent_sum}% Inherent / {activeMth.control_sum}% Control (must be 100.00% / 100.00%).
             </div>
           )}
-
+          {activeMth.status !== "ACB_APPROVED_LOCKED" && (
+            <div className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+              Methodology status is <strong>{activeMth.status}</strong>. Saving an ERA requires <strong>ACB_APPROVED_LOCKED</strong>.
+            </div>
+          )}
           {activeEnt && !activeEnt.last_closed_audit_date && (
-            <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
-              Day-1 Unaudited Entity detected: Control Risk Params (1) and (7) will automatically default to <strong>Score 3 (High)</strong> on submit.
+            <div className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900">
+              Day-1 Unaudited Entity: Params <strong>(1)</strong> and <strong>(7)</strong> auto-default to <strong>Score 3 (High)</strong>.
             </div>
           )}
 
+          {/* Main flat tabular sheet */}
           <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-100 text-xs">
-              <thead className="bg-slate-50/70 text-left text-[10px] font-bold uppercase text-slate-500">
-                <tr><th className="px-3 py-2">#</th><th className="px-3 py-2">RBI Para 22 Parameter</th><th className="px-3 py-2">Axis</th><th className="px-3 py-2">Weight %</th><th className="px-3 py-2">Objective Score (1–3)</th></tr>
+            <table className="min-w-full border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#1B365D] text-left text-[10px] font-bold uppercase tracking-wide text-white">
+                  <th className="w-10 border border-slate-400 px-2 py-1.5">#</th>
+                  <th className="border border-slate-400 px-2 py-1.5">Parameter</th>
+                  <th className="w-24 border border-slate-400 px-2 py-1.5">RBI Ref</th>
+                  <th className="w-24 border border-slate-400 px-2 py-1.5">Axis</th>
+                  <th className="w-20 border border-slate-400 px-2 py-1.5 text-right">Weight %</th>
+                  <th className="w-36 border border-slate-400 px-2 py-1.5">Score (1–3)</th>
+                  <th className="w-24 border border-slate-400 px-2 py-1.5 text-right">Weighted</th>
+                  <th className="w-64 border border-slate-400 px-2 py-1.5">Notes / Raw Fact</th>
+                </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {activeMth.parameters.map((p) => {
+              <tbody>
+                {orderedParams.map((p) => {
                   const lockedDay1 = !activeEnt?.last_closed_audit_date && (p.param_number === 1 || p.param_number === 7);
+                  const rowBg =
+                    p.axis === "INHERENT"
+                      ? "bg-[#E6F4EA]/35"
+                      : p.axis === "CONTROL"
+                      ? "bg-[#EBF8FF]/45"
+                      : "bg-slate-50";
                   return (
-                    <tr key={p.param_number}>
-                      <td className="px-3 py-2 font-mono text-slate-500">({p.param_number})</td>
-                      <td className="px-3 py-2 font-medium text-[#0F172A]">{p.parameter_name}</td>
-                      <td className="px-3 py-2 font-mono text-[11px] text-slate-600">{p.axis}</td>
-                      <td className="px-3 py-2 font-mono tabular-nums">{p.weightage_pct}%</td>
-                      <td className="px-3 py-2">
+                    <tr key={p.param_number} className={rowBg}>
+                      <td className="border border-slate-300 px-2 py-1 font-mono tabular-nums text-slate-700">
+                        P{p.param_number}
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1 font-medium text-slate-900">
+                        {p.parameter_name}
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-600">
+                        {p.rbi_reference ?? `Para 22(${p.param_number})`}
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1 font-mono text-[11px] font-semibold text-slate-800">
+                        {p.axis}
+                      </td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono tabular-nums text-slate-900">
+                        {p.weightage_pct}%
+                      </td>
+                      <td className="border border-slate-300 bg-[#FFFBEB] px-1.5 py-1">
                         {lockedDay1 ? (
-                          <span className="rounded bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900">3 (Day-1 Default)</span>
+                          <span className="font-mono text-[11px] font-bold text-amber-900">3 (Day-1 Default)</span>
                         ) : (
                           <select
                             value={scores[p.param_number] ?? 2}
-                            onChange={(e) => setScores((s) => ({ ...s, [p.param_number]: Number(e.target.value) }))}
-                            className="h-8 rounded border border-slate-300 bg-white px-2 text-xs"
+                            onChange={(e) =>
+                              setScores((prev) => ({ ...prev, [p.param_number]: Number(e.target.value) }))
+                            }
+                            className="h-7 w-full border border-slate-300 bg-white px-1.5 font-mono text-xs"
                           >
                             <option value={1}>1 — Low</option>
                             <option value={2}>2 — Medium</option>
@@ -151,38 +404,185 @@ export default function RiskAssessmentPage() {
                           </select>
                         )}
                       </td>
+                      <td className="border border-slate-300 px-2 py-1 text-right font-mono tabular-nums font-semibold text-slate-900">
+                        {weightedByParam[p.param_number] ?? "—"}
+                      </td>
+                      <td className="border border-slate-300 px-1.5 py-1">
+                        <input
+                          type="text"
+                          maxLength={240}
+                          placeholder="Source / fact"
+                          value={rawFacts[p.param_number] ?? ""}
+                          onChange={(e) =>
+                            setRawFacts((prev) => ({ ...prev, [p.param_number]: e.target.value }))
+                          }
+                          className="h-7 w-full border border-slate-200 bg-white px-1.5 text-xs"
+                        />
+                      </td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          <div className="mt-4 flex justify-end">
-            <button disabled={!activeMth.weights_valid} type="submit" className="h-9 rounded-lg bg-[#0F2540] px-4 text-xs font-semibold text-white hover:bg-[#1E324B] disabled:opacity-40">
-              Calculate &amp; Save ERA
+
+          {/* Compact summary bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-300 bg-slate-50 px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-4">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase text-slate-600">Inherent</span>
+                <span className="font-mono font-bold tabular-nums text-[#1E4E3D]">
+                  {preview?.inherent_numeric_score ?? "—"}
+                </span>
+                {preview && <RatingBadge rating={preview.inherent_rating} />}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase text-slate-600">Control</span>
+                <span className="font-mono font-bold tabular-nums text-[#1A365D]">
+                  {preview?.control_numeric_score ?? "—"}
+                </span>
+                {preview && <RatingBadge rating={preview.control_rating} />}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-bold uppercase text-slate-600">Matrix</span>
+                <span className="font-mono font-bold text-[#4A2545]">
+                  {preview ? `Cell ${preview.matrix_cell}` : "—"}
+                </span>
+                {preview && <RatingBadge rating={preview.composite_rating} />}
+              </div>
+              <div className="font-mono text-[11px] tabular-nums text-slate-700">
+                Cycle: <strong>{preview ? `${preview.cycle_months}m` : "—"}</strong>
+              </div>
+              <div className="font-mono text-[11px] text-slate-700">
+                Trend: <strong>{preview ? `${preview.inherent_trend}/${preview.control_trend}` : "—"}</strong>
+              </div>
+              {preview?.escalated_to_cell_c && (
+                <span className="border border-rose-300 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-800">
+                  ESCALATED → CELL C
+                </span>
+              )}
+              {preview && (
+                <span className="font-mono text-[11px] text-slate-700">{preview.sampling_rule}</span>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={saving || !activeMth.weights_valid || activeMth.status !== "ACB_APPROVED_LOCKED"}
+              className="h-8 border border-[#1B365D] bg-[#1B365D] px-3.5 text-xs font-semibold text-white hover:bg-[#0F2540] disabled:opacity-40"
+            >
+              {saving ? "Saving…" : "Calculate & Save ERA"}
             </button>
           </div>
         </form>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
-        <div className="border-b border-[#E5E9F0] bg-slate-50/70 px-5 py-3 text-xs font-semibold text-[#0F172A]">Saved Assessments ({eras.length})</div>
-        <table className="min-w-full divide-y divide-slate-100 text-xs">
-          <thead className="bg-white text-left text-[10px] font-bold uppercase text-slate-500">
-            <tr><th className="px-5 py-2">ERA ID</th><th className="px-5 py-2">Entity</th><th className="px-5 py-2">Inherent</th><th className="px-5 py-2">Control</th><th className="px-5 py-2">Matrix Cell</th></tr>
+      {/* Optional collapsible Sheet 2 Reference (Methodology_Thresholds) */}
+      {showRef && activeMth && (
+        <div className="mb-4 border border-slate-300 bg-white">
+          <div className="border-b border-slate-300 bg-[#1B365D] px-3 py-1.5 text-[11px] font-bold uppercase text-white">
+            Sheet 2: Methodology Thresholds &amp; 9-Cell Risk Exposure Matrix
+          </div>
+          <div className="grid gap-3 p-3 md:grid-cols-2">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-100 text-left text-[10px] font-bold uppercase text-slate-700">
+                  <th className="border border-slate-300 px-2 py-1">Weighted Score Range</th>
+                  <th className="border border-slate-300 px-2 py-1">Axis Rating</th>
+                </tr>
+              </thead>
+              <tbody className="font-mono tabular-nums">
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1">1.00 – {activeMth.cutoff_low_max}</td>
+                  <td className="border border-slate-300 px-2 py-1">Low (L)</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1">&gt; {activeMth.cutoff_low_max} – {activeMth.cutoff_medium_max}</td>
+                  <td className="border border-slate-300 px-2 py-1">Medium (M)</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 px-2 py-1">&gt; {activeMth.cutoff_medium_max} – 3.00</td>
+                  <td className="border border-slate-300 px-2 py-1">High (H)</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#4A2545] text-left text-[10px] font-bold uppercase text-white">
+                  <th className="border border-slate-400 px-2 py-1">Inherent \ Control</th>
+                  <th className="border border-slate-400 px-2 py-1">Low (L)</th>
+                  <th className="border border-slate-400 px-2 py-1">Medium (M)</th>
+                  <th className="border border-slate-400 px-2 py-1">High (H)</th>
+                </tr>
+              </thead>
+              <tbody className="font-mono text-[11px]">
+                <tr>
+                  <td className="border border-slate-300 bg-slate-50 px-2 py-1 font-bold">High (H)</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell A: H</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell B: VH</td>
+                  <td className="border border-slate-300 px-2 py-1 font-bold text-rose-800">Cell C: EH</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 bg-slate-50 px-2 py-1 font-bold">Medium (M)</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell D: M</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell E: H</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell F: VH</td>
+                </tr>
+                <tr>
+                  <td className="border border-slate-300 bg-slate-50 px-2 py-1 font-bold">Low (L)</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell G: L</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell H: M</td>
+                  <td className="border border-slate-300 px-2 py-1">Cell I: H</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Saved Assessments flat table */}
+      <div className="overflow-x-auto border border-slate-300 bg-white">
+        <div className="border-b border-slate-300 bg-slate-100 px-3 py-1.5 text-[11px] font-bold uppercase text-slate-800">
+          Saved Assessments ({eras.length})
+        </div>
+        <table className="min-w-full border-collapse text-xs">
+          <thead>
+            <tr className="bg-slate-50 text-left text-[10px] font-bold uppercase text-slate-600">
+              <th className="border-b border-slate-300 px-3 py-1.5">ERA ID</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">Entity</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">FY</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">Inherent</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">Control</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">Matrix Cell</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">Cycle</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">Escalation</th>
+              <th className="border-b border-slate-300 px-3 py-1.5">Sampling &amp; Man-Days</th>
+            </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-slate-200">
             {eras.length === 0 ? (
-              <tr><td colSpan={5} className="px-5 py-6 text-center text-slate-500">No risk assessments saved yet.</td></tr>
-            ) : eras.map((r) => (
-              <tr key={r.display_id}>
-                <td className="px-5 py-2.5"><IdBadge id={r.display_id} /></td>
-                <td className="px-5 py-2.5 font-medium">{r.entity_name}</td>
-                <td className="px-5 py-2.5 font-mono tabular-nums">{r.inherent_numeric_score} ({r.inherent_rating})</td>
-                <td className="px-5 py-2.5 font-mono tabular-nums">{r.control_numeric_score} ({r.control_rating})</td>
-                <td className="px-5 py-2.5 font-mono font-bold">Cell {r.matrix_cell} ({r.composite_rating}){r.escalated_to_cell_c ? " ↗ Cell C" : ""}</td>
+              <tr>
+                <td colSpan={9} className="px-3 py-5 text-center text-slate-500">
+                  No risk assessments saved yet.
+                </td>
               </tr>
-            ))}
+            ) : (
+              eras.map((r) => (
+                <tr key={r.display_id} className="hover:bg-slate-50">
+                  <td className="px-3 py-1.5"><IdBadge id={r.display_id} /></td>
+                  <td className="px-3 py-1.5 font-medium text-slate-900">{r.entity_name}</td>
+                  <td className="px-3 py-1.5 font-mono text-[11px] text-slate-600">{r.financial_year}</td>
+                  <td className="px-3 py-1.5 font-mono tabular-nums">{r.inherent_numeric_score} ({r.inherent_rating})</td>
+                  <td className="px-3 py-1.5 font-mono tabular-nums">{r.control_numeric_score} ({r.control_rating})</td>
+                  <td className="px-3 py-1.5 font-mono font-bold">
+                    Cell {r.matrix_cell} ({r.composite_rating}){r.escalated_to_cell_c ? " ↗ Cell C" : ""}
+                  </td>
+                  <td className="px-3 py-1.5 font-mono tabular-nums">{r.cycle_months}m</td>
+                  <td className="px-3 py-1.5 text-[11px] text-slate-700">{r.escalation_label}</td>
+                  <td className="px-3 py-1.5 font-mono text-[11px] text-slate-700">{r.sampling_rule}</td>
+                </tr>
+              ))
+            )}
           </tbody>
         </table>
       </div>
