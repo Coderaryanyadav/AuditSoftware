@@ -336,8 +336,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen overflow-x-hidden bg-[#E9EEF4] text-[#0F172A]">
-      <aside className={`${collapsed ? "w-16" : "w-64"} sticky top-0 hidden h-screen shrink-0 flex-col overflow-y-auto border-r border-slate-800/60 bg-[#0B1728] text-slate-100 shadow-lg transition-all lg:flex print:hidden`}>
+    <div className="flex h-screen overflow-hidden bg-[#E9EEF4] text-[#0F172A]">
+      <aside className={`${collapsed ? "w-16" : "w-64"} hidden h-screen shrink-0 flex-col overflow-y-auto border-r border-slate-800/60 bg-[#0B1728] text-slate-100 shadow-lg transition-all lg:flex print:hidden`}>
         {sidebarContent(collapsed)}
       </aside>
 
@@ -350,8 +350,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-x-hidden">
-        <header className="sticky top-0 z-30 flex h-14 min-w-0 items-center justify-between gap-2 border-b border-[#E5E9F0] bg-white/95 px-4 backdrop-blur-sm">
+      <div className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="z-30 flex h-14 shrink-0 min-w-0 items-center justify-between gap-2 border-b border-[#E5E9F0] bg-white/95 px-4 backdrop-blur-sm">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
@@ -516,7 +516,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 overflow-x-hidden p-5">
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-5">
           {(() => {
             const group = SECTION_TABS.find((g) => g.prefixes.some((p) => pathname.startsWith(p)));
             if (!group) return null;

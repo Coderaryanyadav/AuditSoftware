@@ -302,9 +302,9 @@ export default function UniverseScoringSheetPage() {
             </span>
           </div>
 
-          <div className="overflow-x-auto border border-slate-400 bg-white">
+          <div className="max-h-[calc(100vh-230px)] w-full max-w-full overflow-auto border border-slate-400 bg-white">
             <table className="min-w-max border-collapse text-[11px]">
-              <thead>
+              <thead className="sticky top-0 z-20">
                 <tr className="text-center text-[10px] font-bold uppercase tracking-wide text-white">
                   <th colSpan={4} className="border border-slate-500 bg-[#1B365D] px-2 py-1.5">
                     1. Auditable Entity &amp; Executive Summary
@@ -321,7 +321,7 @@ export default function UniverseScoringSheetPage() {
                 </tr>
                 <tr className="text-center text-[10px] font-semibold text-white">
                   {/* Group 1 */}
-                  <th className="sticky left-0 z-10 min-w-[210px] border border-slate-400 bg-[#1B365D] px-2 py-1.5 text-left">Auditable Entity</th>
+                  <th className="sticky left-0 z-30 min-w-[210px] border border-slate-400 bg-[#1B365D] px-2 py-1.5 text-left">Auditable Entity</th>
                   <th className="min-w-[140px] border border-slate-400 bg-[#1B365D] px-2 py-1.5">Entity ID</th>
                   <th className="min-w-[78px] border border-slate-400 bg-[#1B365D] px-1.5 py-1.5">Composite<br />Rating</th>
                   <th className="min-w-[82px] border border-slate-400 bg-[#1B365D] px-1.5 py-1.5">Audit Cycle<br />(Policy)</th>
