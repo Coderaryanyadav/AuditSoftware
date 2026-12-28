@@ -11,7 +11,7 @@ PRAMAAN is an air-gapped, passwordless, zero-subjectivity RBIA platform built fo
 - **Strictly `H / M / L`** ratings (no `"Critical"` tier).
 - **Database-backed policy engine** (`bank_policy_config`) — `.env` acts as fallback only.
 - **Immutable partitioned WORM `audit_logs`** (`RANGE (timestamp_utc)` monthly partitions, `WORM_VIOLATION` triggers, SHA-256 hash chain).
-- **26 Universal 18-character ID prefixes** matching `^[A-Z]{3}-\d{4}-\d{9}$`.
+- **31 Universal 18-character ID prefixes** matching `^[A-Z]{3}-\d{4}-\d{9}$`.
 - **UTC storage (`TIMESTAMPTZ`) / IST display (`Asia/Kolkata`)**.
 - **Zero Google Fonts or external CDNs** (100% air-gapped safe).
 
@@ -33,7 +33,7 @@ bash ops/local_db.sh migrate
 ```
 Run anytime without Docker Desktop:
 ```bash
-bash ops/run_local.sh all          # Starts local Postgres kin+ migrates + Backend + Frontend
+bash ops/run_local.sh all          # Starts local Postgres + migrates + Backend + Frontend
 # Or individually in separate terminals:
 bash ops/local_db.sh start
 bash ops/run_local.sh backend

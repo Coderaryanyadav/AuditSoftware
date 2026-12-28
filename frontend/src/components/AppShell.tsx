@@ -49,8 +49,7 @@ const MODULE_ROUTES: Record<string, string> = {
 
 // Role-scoped core navigation enforcing Chinese Wall & least-privilege UX
 const NAV_ITEMS: NavItem[] = [
-  { href: "/risk-assessment/universe", label: "Audit Universe", matchPrefixes: ["/risk-assessment/universe"], icon: "M3 5h18M3 10h18M3 15h18M3 20h18M9 5v15M15 5v15", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-  { href: "/universe-methodology", label: "Thresholds & Rules", matchPrefixes: ["/universe-methodology"], icon: "M12 6V4m0 2a2 2 0 1 0 0 4m0-4a2 2 0 1 1 0 4m-6 8a2 2 0 1 0 0-4m0 4a2 2 0 1 1 0-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 1 0 0-4m0 4a2 2 0 1 1 0-4m0 4v2m0-6V4", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/risk-assessment/universe", label: "Audit Universe", matchPrefixes: ["/risk-assessment/universe", "/universe-methodology"], icon: "M3 5h18M3 10h18M3 15h18M3 20h18M9 5v15M15 5v15", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/universe-plan", label: "Annual Audit Plan", matchPrefixes: ["/universe-plan"], icon: "M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293l5.414 5.414a1 1 0 0 1 .293.707V19a2 2 0 0 1-2 2z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/period-ledger", label: "12-Yr Period Ledger", matchPrefixes: ["/period-ledger"], icon: "M4 6h16M4 10h16M4 14h16M4 18h16M8 6v12M14 6v12", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
