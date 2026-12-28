@@ -6,6 +6,7 @@ import { IdBadge } from "@/components/IdBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { apiFetch } from "@/lib/api";
+import { useAuthStore } from "@/store/authStore";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -47,10 +48,12 @@ interface IngestionRow {
   source_filename: string;
   source_sha256: string;
   status: string;
+  uploaded_by_email: string | null;
   staging_items: StagingItem[];
 }
 
 export default function IngestionPage() {
+  const { email: currentEmail } = useAuthStore();
   const [rows, setRows] = useState<IngestionRow[]>([]);
   const [framework, setFramework] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -211,6 +214,14 @@ export default function IngestionPage() {
                     <IdBadge id={r.display_id} />
                     <span className="text-xs font-bold text-[#0F172A]">{r.framework_name}</span>
                     <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600">{r.staging_items.length} suggestion(s)</span>
+                    {r.uploaded_by_email && (
+                      <span className="text-[10px] text-slate-500">by {r.uploaded_by_email}</span>
+                    )}
+                    {r.uploaded_by_email && currentEmail && r.uploaded_by_email.toLowerCase() === currentEmail.toLowerCase() && (
+                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                        Needs another approver (Maker-Checker)
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-2 text-[11px] text-slate-500">
                     <span className="font-mono">{r.source_sha256.slice(0, 12)}…</span>
@@ -250,7 +261,15 @@ export default function IngestionPage() {
                                 ) : (
                                   <button type="button" onClick={() => { setEditingItem(it.id); setEditDraft({ ...(it.draft_crcic_json || {}) }); }} className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50">Edit</button>
                                 )}
-                                <button type="button" disabled={busyItem === it.id} onClick={() => onCommit(it.id)} className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-700">Approve & Add</button>
+                                <button
+                                  type="button"
+                                  disabled={busyItem === it.id || (!!r.uploaded_by_email && !!currentEmail && r.uploaded_by_email.toLowerCase() === currentEmail.toLowerCase())}
+                                  title={r.uploaded_by_email && currentEmail && r.uploaded_by_email.toLowerCase() === currentEmail.toLowerCase() ? "Maker-Checker: another Audit_Manager or HIA_CAE must approve" : "Approve & add full chain to Library"}
+                                  onClick={() => onCommit(it.id)}
+                                  className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+                                >
+                                  Approve & Add
+                                </button>
                                 <button type="button" disabled={busyItem === it.id} onClick={() => onSetStatus(it.id, "MERGED_EXISTING")} className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-800">Merge</button>
                                 <button type="button" disabled={busyItem === it.id} onClick={() => onSetStatus(it.id, "MARKED_NA")} className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-600">N/A</button>
                               </div>

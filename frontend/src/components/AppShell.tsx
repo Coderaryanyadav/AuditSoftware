@@ -62,7 +62,7 @@ const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string }[
     prefixes: ["/universes", "/crosswalk", "/ingestion"],
     tabs: [
       { href: "/universes", label: "Library" },
-      { href: "/crosswalk", label: "Regulations" },
+      // { href: "/crosswalk", label: "Regulations" }, // Hidden per request
       { href: "/ingestion", label: "Upload Circulars" },
     ],
   },
