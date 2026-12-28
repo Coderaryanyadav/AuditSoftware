@@ -22,6 +22,7 @@ from app.api.v1 import (
     search,
     universes,
     upgrades,
+    v10_workbook,
     v21_workflows,
 )
 from app.core.config import get_settings
@@ -140,4 +141,5 @@ app.include_router(search.router, prefix="/api/v1")
 app.include_router(ai.router, prefix="/api/v1")
 app.include_router(enterprise.router, prefix="/api/v1")
 app.include_router(upgrades.router, prefix="/api/v1")
+app.include_router(v10_workbook.router, prefix="/api/v1")
 app.include_router(v21_workflows.router, prefix="/api/v1")
