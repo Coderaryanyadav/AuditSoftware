@@ -68,8 +68,7 @@ const SECTION_TABS: { prefixes: string[]; tabs: { href: string; label: string; a
       { href: "/entities", label: "1. Entities", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
       { href: "/methodology", label: "2. Methodology", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
       { href: "/risk-assessment", label: "3. Risk Assessment", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-      { href: "/risk-assessment/universe", label: "4. Universe Sheet", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
-      { href: "/planning", label: "5. Matrix & Plan", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+      { href: "/planning", label: "4. Matrix & Plan", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
     ],
   },
   {
@@ -104,7 +103,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/entities": "Planning · Entities",
   "/methodology": "Planning · Methodology",
   "/risk-assessment": "Planning · Risk Assessment",
-  "/risk-assessment/universe": "Planning · Universe Sheet",
+  "/risk-assessment/universe": "Universe Sheet",
   "/planning": "Planning · Matrix & Plan",
   "/universes": "Libraries · Library",
   "/crosswalk": "Libraries · Regulations",
@@ -570,6 +569,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           )}
           {(() => {
+            if (pathname.startsWith("/risk-assessment/universe")) return null;
             const group = SECTION_TABS.find((g) => g.prefixes.some((p) => pathname.startsWith(p)));
             if (!group) return null;
             const visibleTabs = group.tabs.filter((t) => isRoleAllowed(role, t.allowedRoles));
