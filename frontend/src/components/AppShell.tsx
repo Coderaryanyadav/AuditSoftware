@@ -52,6 +52,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Dashboard", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/governance", label: "Board Report", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6", allowedRoles: ["HIA_CAE", "Audit_Manager", "ACB_Board_ReadOnly"] },
   { href: "/entities", label: "Planning", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/risk-assessment/universe", label: "Universe Sheet", matchPrefixes: ["/risk-assessment/universe"], icon: "M3 5h18M3 10h18M3 15h18M3 20h18M9 5v15M15 5v15", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/audits", label: "Audits", matchPrefixes: ["/audits"], icon: "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 14l2 2 4-4", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
   { href: "/findings", label: "Findings", matchPrefixes: ["/findings"], icon: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/universes", label: "Libraries", matchPrefixes: ["/universes", "/crosswalk", "/ingestion"], icon: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor"] },
@@ -269,7 +270,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const visibleNavItems = NAV_ITEMS.filter((item) => isRoleAllowed(role, item.allowedRoles)).map((item) =>
     item.href === "/entities" && role === "ACB_Board_ReadOnly"
-      ? { ...item, href: "/risk-assessment/universe" }
+      ? { ...item, href: "/planning" }
       : item
   );
   const visibleQuickCreate = QUICK_CREATE_LINKS.filter((item) => isRoleAllowed(role, item.allowedRoles));
@@ -277,8 +278,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const roleKey = normalizeRole(role);
   const roleModeLabel = roleKey ? ROLE_MODE_LABEL[roleKey] : null;
 
-  const isNavActive = (item: NavItem) =>
-    item.href === "/" ? pathname === "/" : item.matchPrefixes.some((p) => pathname.startsWith(p));
+  const isNavActive = (item: NavItem) => {
+    if (item.href === "/") return pathname === "/";
+    if (item.href === "/entities" && pathname.startsWith("/risk-assessment/universe")) return false;
+    return item.matchPrefixes.some((p) => pathname.startsWith(p));
+  };
 
   const pageTitle = PAGE_TITLES[pathname] ?? "PRAMAAN";
   const isTtlWarning = remaining !== "30:00" && remaining < "05:00";
