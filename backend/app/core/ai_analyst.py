@@ -645,6 +645,150 @@ async def _answer_exact_id(session: AsyncSession, did: str) -> dict[str, Any] | 
             "follow_ups": ["How many audit plans are executed?", "Show open High-severity observations"],
         }
 
+    if prefix == "ENT":
+        e = (await session.execute(select(AuditEntity).where(AuditEntity.display_id == did))).scalar_one_or_none()
+        if not e:
+            return None
+        flags = [f for f, v in [("Critical IT", e.is_critical_it), ("AML/CFT", e.is_aml_cft), ("Fraud-Prone", e.is_fraud_prone), ("Outsourced", e.is_outsourced)] if v]
+        lines = [
+            f"### Entity Profile · `{e.display_id}`",
+            f"**{e.entity_name}** — `{e.entity_type}` entity in the audit universe.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Entity ID | `{e.display_id}` |",
+            f"| Type | `{e.entity_type}` |",
+            f"| Business Activity | {e.business_activity} |",
+            f"| Dept Head | {e.department_head_email} |",
+            f"| Last Closed Audit | {e.last_closed_audit_date or 'UNAUDITED'} |",
+            f"| Risk Flags | {', '.join(flags) or 'None'} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "ENTITY", e.display_id, f"Planning · Audit Entity · {e.display_id}", e.entity_name, e.business_activity)], "follow_ups": ["How many audit plans are executed?", "Which entities are nearing the 36-month ceiling?"]}
+
+    if prefix == "PLN":
+        p = (await session.execute(select(AnnualAuditPlan).where(AnnualAuditPlan.display_id == did))).scalar_one_or_none()
+        if not p:
+            return None
+        ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == p.entity_id))).scalar_one_or_none()
+        lines = [
+            f"### Annual Audit Plan · `{p.display_id}`",
+            f"**{ent.entity_name if ent else p.entity_id}** — `{p.status}` for {p.financial_year} ({p.planned_quarter}).",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Plan ID | `{p.display_id}` |",
+            f"| Entity | {f'`{ent.display_id}` — {ent.entity_name}' if ent else f'#{p.entity_id}'} |",
+            f"| Status / Tier | `{p.status}` / `{p.plan_tier}` |",
+            f"| Cycle / Next Due | {p.cycle_months} months / {p.next_audit_due or '—'} |",
+            f"| 100% Testing Required | {'Yes' if p.mandatory_100_pct_testing else 'No'} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "PLAN", p.display_id, f"Planning · Annual Audit Plan · {p.display_id}", ent.entity_name if ent else p.display_id, f"Status={p.status}, Q={p.planned_quarter}")], "follow_ups": ["How many audit plans are executed?", "Give me a full bank audit overview"]}
+
+    if prefix == "ERA":
+        er = (await session.execute(select(EntityRiskAssessment).where(EntityRiskAssessment.display_id == did))).scalar_one_or_none()
+        if not er:
+            return None
+        ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == er.entity_id))).scalar_one_or_none()
+        lines = [
+            f"### Risk Assessment · `{er.display_id}`",
+            f"**{ent.entity_name if ent else er.entity_id}** — Cell `{er.matrix_cell}` (`{er.composite_rating}`).",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| ERA ID | `{er.display_id}` |",
+            f"| Entity / FY | {ent.entity_name if ent else er.entity_id} / {er.financial_year} |",
+            f"| Inherent Score / Rating | {er.inherent_numeric_score} (`{er.inherent_rating}`) |",
+            f"| Control Score / Rating | {er.control_numeric_score} (`{er.control_rating}`) |",
+            f"| Matrix Cell / Composite | `{er.matrix_cell}` / `{er.composite_rating}` |",
+            f"| 100% Testing Mandatory | {'Yes' if er.mandatory_100_pct_testing else 'No'} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "ERA", er.display_id, f"Planning · ERA · {er.display_id}", ent.entity_name if ent else er.display_id, f"Cell={er.matrix_cell}, Rating={er.composite_rating}")], "follow_ups": ["Show methodologies and ERAs", "How many audit plans are executed?"]}
+
+    if prefix == "MTH":
+        m = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.display_id == did))).scalar_one_or_none()
+        if not m:
+            return None
+        lines = [
+            f"### RBIA Methodology · `{m.display_id}`",
+            f"**{m.name}** (v{m.version}) — Status `{m.status}`.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Methodology ID | `{m.display_id}` |",
+            f"| Name / Version | {m.name} / v{m.version} |",
+            f"| Status | `{m.status}` |",
+            f"| ACB Ref | {m.acb_reference_number or '—'} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "METHODOLOGY", m.display_id, f"Planning · Methodology · {m.display_id}", m.name, f"v{m.version} {m.status}")], "follow_ups": ["Show methodologies and ERAs", "Give me a full bank audit overview"]}
+
+    if prefix == "ACT":
+        a = (await session.execute(select(ActionPlan).where(ActionPlan.display_id == did))).scalar_one_or_none()
+        if not a:
+            return None
+        lines = [
+            f"### Action Plan · `{a.display_id}`",
+            f"**{a.action_description}** — Status `{a.status}`.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Action ID | `{a.display_id}` |",
+            f"| Status | `{a.status}` |",
+            f"| Owner / Dept | {a.action_owner_email} / {a.department} |",
+            f"| Target Date | {a.target_date} |",
+            f"| Management Comments | {a.management_comments or '—'} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "ACTION_PLAN", a.display_id, f"Findings · Action Plan · {a.display_id}", a.action_description[:80], a.action_description)], "follow_ups": ["Which action plans are overdue?", "Show open High-severity observations"]}
+
+    if prefix == "STD":
+        st = (await session.execute(select(StandardClause).where(StandardClause.display_id == did))).scalar_one_or_none()
+        if not st:
+            return None
+        lines = [
+            f"### Standard Clause · `{st.display_id}`",
+            f"**{st.framework_name} {st.clause_number}** — {st.clause_title}.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Clause ID | `{st.display_id}` |",
+            f"| Framework / Version | {st.framework_name} / {st.version} |",
+            f"| Clause Number | `{st.clause_number}` |",
+            f"| Requirement | {st.requirement_text} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "STANDARD", st.display_id, f"Crosswalk · Standard Clause · {st.display_id}", st.clause_title, st.requirement_text)], "follow_ups": ["How many records are in the Library?", "Give me a full bank audit overview"]}
+
+    if prefix == "IND":
+        it = (await session.execute(select(MasterIndentTemplate).where(MasterIndentTemplate.display_id == did))).scalar_one_or_none()
+        if not it:
+            return None
+        lines = [
+            f"### Indent Template · `{it.display_id}`",
+            f"**{it.title}** — reusable evidence request template.",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Template ID | `{it.display_id}` |",
+            f"| Title | {it.title} |",
+            f"| Request Description | {it.request_description} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "IND_TPL", it.display_id, f"Library · Indent Template · {it.display_id}", it.title, it.request_description)], "follow_ups": ["How many records are in the Library?"]}
+
+    if prefix == "CHK":
+        ck = (await session.execute(select(MasterChecklistTemplate).where(MasterChecklistTemplate.display_id == did))).scalar_one_or_none()
+        if not ck:
+            return None
+        lines = [
+            f"### Checklist Template · `{ck.display_id}`",
+            f"**{ck.step_title}** (`{ck.test_type}`).",
+            "",
+            "| Field | Details |",
+            "| --- | --- |",
+            f"| Checklist ID | `{ck.display_id}` |",
+            f"| Step Title | {ck.step_title} |",
+            f"| Test Type | `{ck.test_type}` |",
+            f"| Procedure | {ck.test_procedure} |",
+        ]
+        return {"answer": "\n".join(lines), "provider": "pramaan-live-db-analyst", "grounding": "HIGH", "unverified_citations": [], "sources": [_src(1, "CHK_TPL", ck.display_id, f"Library · Checklist Template · {ck.display_id}", ck.step_title, ck.test_procedure)], "follow_ups": ["How many records are in the Library?"]}
+
     return None
 
 

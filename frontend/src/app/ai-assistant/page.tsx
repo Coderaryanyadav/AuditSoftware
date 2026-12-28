@@ -255,6 +255,7 @@ export default function AiAssistantPage() {
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expandedSrc, setExpandedSrc] = useState<Record<string, boolean>>({});
+  const [drawerSource, setDrawerSource] = useState<RagSource | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [checkAuditId, setCheckAuditId] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -603,6 +604,22 @@ export default function AiAssistantPage() {
                               </div>
                             </div>
                             <StructuredMarkdown content={turn.answer} />
+                            {(() => {
+                              const pctMatch = turn.answer.match(/\*\*(\d{1,3})%\*\*\s*execution/i);
+                              if (!pctMatch) return null;
+                              const pctVal = Math.min(100, Math.max(0, Number(pctMatch[1])));
+                              return (
+                                <div className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2">
+                                  <div className="mb-1 flex justify-between text-[10px] font-semibold text-slate-600">
+                                    <span>Audit Plan Execution Progress</span>
+                                    <span className="font-mono text-[#0F2540]">{pctVal}%</span>
+                                  </div>
+                                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                                    <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pctVal}%` }} />
+                                  </div>
+                                </div>
+                              );
+                            })()}
                             {turn.sources.length > 0 && (
                               <div className="border-t border-slate-100 pt-2">
                                 <div className="flex flex-wrap gap-1.5">
@@ -610,7 +627,7 @@ export default function AiAssistantPage() {
                                     const k = `${turn.id}-${idx}`;
                                     const open = !!expandedSrc[k];
                                     return (
-                                      <button key={k} type="button" onClick={() => setExpandedSrc((p) => ({ ...p, [k]: !p[k] }))} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] ${open ? "border-[#0F2540] bg-[#0F2540] text-white" : "border-[#E5E9F0] bg-slate-50 text-slate-700"}`}>
+                                      <button key={k} type="button" onClick={() => { setExpandedSrc((p) => ({ ...p, [k]: !p[k] })); setDrawerSource(src); }} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] ${open ? "border-[#0F2540] bg-[#0F2540] text-white" : "border-[#E5E9F0] bg-slate-50 text-slate-700 hover:bg-slate-100"}`}>
                                         <span>[{src.citation_num ?? idx + 1}]</span>
                                         <span className="max-w-[160px] truncate">{src.source_ref}</span>
                                         {src.relevance_pct !== undefined && <span className="opacity-75">{src.relevance_pct}%</span>}
@@ -618,16 +635,6 @@ export default function AiAssistantPage() {
                                     );
                                   })}
                                 </div>
-                                {turn.sources.map((src, idx) => {
-                                  const k = `${turn.id}-${idx}`;
-                                  if (!expandedSrc[k]) return null;
-                                  return (
-                                    <div key={`ex-${k}`} className="mt-1.5 rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] p-2.5 text-xs">
-                                      <div className="font-semibold text-[#0F2540]">[{src.citation_num ?? idx + 1}] {src.origin || src.source_type}</div>
-                                      <p className="mt-1 text-slate-700">{src.excerpt}</p>
-                                    </div>
-                                  );
-                                })}
                               </div>
                             )}
                             {turn.follow_ups.length > 0 && (
@@ -704,6 +711,33 @@ export default function AiAssistantPage() {
             </div>
           )}
         </div>
+
+        {/* Slide-Over Source Citation Drawer */}
+        {drawerSource && (
+          <aside className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-[#E5E9F0] bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <div className="font-mono text-[11px] font-bold text-[#0F2540]">
+                  [{drawerSource.citation_num ?? "?"}] {drawerSource.source_ref}
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500">{drawerSource.origin || drawerSource.source_type}</div>
+              </div>
+              <button type="button" onClick={() => setDrawerSource(null)} className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">Close</button>
+            </div>
+            <div className="mt-4 flex-1 overflow-y-auto space-y-3">
+              <div className="flex items-center gap-2">
+                <span className="rounded bg-[#0F2540] px-2 py-0.5 font-mono text-[10px] font-semibold text-white">{drawerSource.source_type}</span>
+                {drawerSource.relevance_pct !== undefined && (
+                  <span className="rounded bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">{drawerSource.relevance_pct}% match</span>
+                )}
+              </div>
+              <h4 className="text-sm font-bold text-[#0F172A]">{drawerSource.title}</h4>
+              <div className="rounded-xl border-l-4 border-sky-400 bg-sky-50/50 p-3.5 text-xs leading-relaxed text-slate-800">
+                {drawerSource.excerpt}
+              </div>
+            </div>
+          </aside>
+        )}
       </div>
     </AppShell>
   );

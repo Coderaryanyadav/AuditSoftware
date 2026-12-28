@@ -343,7 +343,7 @@ async def list_ingestions(
                 "clause_number": it.clause_number,
                 "requirement_text": it.requirement_text,
                 "status": it.status,
-                "similarity_score": it.similarity_score,
+                "similarity_score": int(it.similarity_score * 100) if it.similarity_score is not None and it.similarity_score <= 1 else (int(it.similarity_score) if it.similarity_score is not None else 0),
                 "draft_crcic_json": it.draft_crcic_json,
                 "committed_ids_json": it.committed_ids_json,
             }
@@ -405,9 +405,8 @@ async def upload_circular(
     session.add(ing)
     await session.flush()
 
-    # Extract text clauses from DOCX/PDF (bounded) and stage them into ingestion_staging_items.
+    # Extract text clauses from DOCX/PDF (bounded) and group wrapped lines cleanly.
     import io
-    import re
 
     extracted_lines: list[str] = []
     try:
@@ -415,40 +414,50 @@ async def upload_circular(
             from docx import Document
 
             doc = Document(io.BytesIO(raw))
-            extracted_lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+            extracted_lines = [p.text.strip() for p in doc.paragraphs]
         elif meta["extension"] == ".pdf":
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(raw))
-            for page in reader.pages[:25]:
+            for page in reader.pages[:40]:
                 txt = (page.extract_text() or "").strip()
                 if txt:
-                    extracted_lines.extend(line.strip() for line in txt.splitlines() if line.strip())
+                    extracted_lines.extend(line.strip() for line in txt.splitlines())
     except Exception:
         extracted_lines = []
 
-    from app.core.circular_analyzer import analyze_clause_for_library
+    from decimal import Decimal
+
+    from app.core.circular_analyzer import (
+        analyze_clause_for_library,
+        compute_similarity_score,
+        group_clauses,
+    )
     from app.core.llm_client import check_llm_status
 
+    grouped_clauses = group_clauses(extracted_lines, max_clauses=60)
+    existing_ctrs = [
+        (c.display_id, c.control_title)
+        for c in (await session.execute(select(MasterControl.display_id, MasterControl.control_title))).all()
+    ]
     llm_st = await check_llm_status()
     staged_count = 0
-    for idx, line in enumerate(extracted_lines[:20], start=1):
-        if len(line) < 20:
-            continue
-        m = re.match(r"^(?:Clause|Para|Paragraph|Section)\s+([0-9A-Za-z.()\-]+)[:\s]+(.+)$", line, flags=re.IGNORECASE)
-        clause_no = m.group(1)[:60] if m else f"C-{idx}"
-        req_text = (m.group(2) if m else line)[:2000]
+    for clause_no, req_text in grouped_clauses:
         suggestion = await analyze_clause_for_library(
             framework_name=framework_name.strip(),
             clause_number=clause_no,
             requirement_text=req_text,
             llm_status=llm_st,
         )
+        sim_pct, sim_ref = compute_similarity_score(req_text, existing_ctrs)
+        if sim_ref:
+            suggestion["similar_control_ref"] = sim_ref
         session.add(
             IngestionStagingItem(
                 ingestion_id=ing.id,
                 clause_number=clause_no,
                 requirement_text=req_text,
+                similarity_score=(Decimal(sim_pct) / Decimal("100")).quantize(Decimal("0.0001")),
                 draft_crcic_json=suggestion,
                 status="AI_DRAFT",
             )
@@ -480,6 +489,57 @@ class StagingEditIn(BaseModel):
 
 class StagingStatusIn(BaseModel):
     status: str = Field(pattern="^(MARKED_NA|MERGED_EXISTING|AI_DRAFT)$")
+
+
+class BulkStagingIn(BaseModel):
+    item_ids: list[int] = Field(min_length=1, max_length=60)
+    status: str | None = Field(default=None, pattern="^(MARKED_NA|MERGED_EXISTING|AI_DRAFT)$")
+
+
+@router.post("/ingestions/staging/bulk-status")
+async def bulk_set_staging_status(
+    payload: BulkStagingIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if not payload.status:
+        raise HTTPException(status_code=422, detail="status is required.")
+    updated = 0
+    for iid in payload.item_ids:
+        item = (await session.execute(select(IngestionStagingItem).where(IngestionStagingItem.id == iid).with_for_update())).scalar_one_or_none()
+        if item and item.status != "APPROVED":
+            item.status = payload.status
+            updated += 1
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ING",
+        action_type="UPDATE",
+        record_id="BULK_STG",
+        new_value_json={"status": payload.status, "updated": updated},
+    )
+    await session.commit()
+    return {"ok": True, "updated": updated}
+
+
+@router.post("/ingestions/staging/bulk-commit")
+async def bulk_commit_staging(
+    payload: BulkStagingIn,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Maker-Checker: Only Audit_Manager or HIA_CAE may bulk-commit.")
+    committed_all: list[dict[str, str]] = []
+    skipped = 0
+    for iid in payload.item_ids:
+        try:
+            res = await commit_staging_item(iid, principal=principal, session=session)
+            committed_all.append(res["committed_ids"])
+        except HTTPException:
+            skipped += 1
+    return {"ok": True, "committed_count": len(committed_all), "skipped_count": skipped, "committed": committed_all}
 
 
 @router.patch("/ingestions/staging/{item_id}")
