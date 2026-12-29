@@ -463,7 +463,12 @@ function TabD1({ data }: { data: Record<string, unknown> }) {
                   <td className="py-2 pr-3 font-mono text-[11px] font-semibold text-[#0F2540]">{row.display_id}</td>
                   <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">{row.audit_display_id}</td>
                   <td className="py-2 pr-3 max-w-xs truncate text-slate-800">{row.title}</td>
-                  <td className="py-2 pr-3 text-slate-600">{row.owner}</td>
+                  <td className="py-2 pr-3 text-slate-700" title={row.owner}>
+                    <div className="font-medium text-slate-800">
+                      {row.owner.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-400">{row.owner}</div>
+                  </td>
                   <td className="py-2 pr-3">
                     <span className={`inline-block rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-white ${row.severity === "H" ? "bg-[#DC2626]" : row.severity === "M" ? "bg-[#D97706]" : "bg-[#0D9488]"}`}>{row.severity}</span>
                   </td>
