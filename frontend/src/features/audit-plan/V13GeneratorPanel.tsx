@@ -59,9 +59,12 @@ export function V13GeneratorPanel({
   const ehCycle = wb.methodology?.matrix_cells?.C?.cycle_months ?? 12;
   const vhCycle = wb.methodology?.matrix_cells?.B?.cycle_months ?? 12;
   const [savingCycle, setSavingCycle] = useState(false);
+  const [cycleNotice, setCycleNotice] = useState<string | null>(null);
 
   async function savePolicyCycle(tier: "EH" | "VH", months: number) {
+    const prevDue = wb.annual_plan.total_due;
     setSavingCycle(true);
+    setCycleNotice(null);
     try {
       const cells = { ...(wb.methodology?.matrix_cells ?? {}) };
       if (tier === "EH" && cells.C) {
@@ -78,6 +81,9 @@ export function V13GeneratorPanel({
         }),
       });
       if (onWorkbookUpdated) onWorkbookUpdated(next);
+      setCycleNotice(
+        `${tier} cycle updated to ${months}M in PostgreSQL — ${formatFyLong(activeFy)} Annual Plan: ${prevDue} → ${next.annual_plan.total_due} audits due.`
+      );
     } finally {
       setSavingCycle(false);
     }
@@ -534,15 +540,22 @@ export function V13GeneratorPanel({
   );
 
   return (
-    <LayoutGrid
-      storageKey="pramaan_layout_generator"
-      className="space-y-4"
-      items={[
-        { id: "controls_kpis", title: "1–2. Controls & Executive KPIs", span: "full", content: row1 },
-        { id: "policy_workload", title: "3–4. Policy Cycle & Quarterly Workload", span: "full", content: row2 },
-        { id: "risk_sop", title: "5–6. Risk Distribution & Q4 SOP", span: "full", content: row3 },
-        { id: "charts", title: "7. Risk & Workload Bar Charts", span: "full", content: row4 },
-      ]}
-    />
+    <div className="space-y-2.5">
+      {cycleNotice && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 font-mono text-xs text-emerald-800">
+          {cycleNotice}
+        </div>
+      )}
+      <LayoutGrid
+        storageKey="pramaan_layout_generator"
+        className="space-y-4"
+        items={[
+          { id: "controls_kpis", title: "1–2. Controls & Executive KPIs", span: "full", content: row1 },
+          { id: "policy_workload", title: "3–4. Policy Cycle & Quarterly Workload", span: "full", content: row2 },
+          { id: "risk_sop", title: "5–6. Risk Distribution & Q4 SOP", span: "full", content: row3 },
+          { id: "charts", title: "7. Risk & Workload Bar Charts", span: "full", content: row4 },
+        ]}
+      />
+    </div>
   );
 }
