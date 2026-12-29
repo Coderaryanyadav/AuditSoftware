@@ -21,7 +21,7 @@ cp .env.example .env
 # Replace SECRET_KEY, POSTGRES_PASSWORD, DATABASE_URL, SMTP_*, and FRONTEND_ORIGIN
 docker compose up --build -d
 ```
-*(Migrations run automatically via the dedicated one-shot `migrator` Compose service up to Alembic head `0022_drop_cyber_tables`.)*
+*(Migrations run automatically via the dedicated one-shot `migrator` Compose service up to Alembic head `0023_v10_pg_single_source`.)*
 
 ### Quick Start — Mode 2: Native Local (No Docker Required)
 One-time setup (macOS Homebrew):
@@ -75,7 +75,7 @@ cd frontend && npx tsc --noEmit && npm run build
 - [API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) — FastAPI v1 router catalog
 - [DEPENDENCIES.md](docs/DEPENDENCIES.md) — Runtime & tooling dependencies
 - [CONTRIBUTING.md](docs/CONTRIBUTING.md) — Branching, commit, and quality-gate rules
-- [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) — Alembic `0001`–`0022` chain (`0022_drop_cyber_tables`) & rollback notes
+- [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) — Alembic `0001`–`0023` chain (`0023_v10_pg_single_source`) & rollback notes
 - [ISSUE_FIX_STATUS.md](ISSUE_FIX_STATUS.md) — Complete 115-issue audit matrix (`115/115 YES`)
 - [CHANGELOG.md](CHANGELOG.md) — Semantic version history
 

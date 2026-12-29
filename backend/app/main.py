@@ -32,7 +32,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0022_drop_cyber_tables"
+EXPECTED_ALEMBIC_HEAD = "0023_v10_pg_single_source"
 
 
 @asynccontextmanager
