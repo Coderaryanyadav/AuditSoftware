@@ -294,7 +294,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isTtlWarning = remaining !== "30:00" && remaining < "05:00";
 
   const initials = (email ? email.split("@")[0].slice(0, 2) : "PR").toUpperCase();
-  const navGroups: ("WORKSPACE" | "AUDIT LIFECYCLE" | "SYSTEM")[] = ["WORKSPACE", "AUDIT LIFECYCLE", "SYSTEM"];
+  const navGroups: ("OVERVIEW" | "RBIA ENGINE" | "AUDIT LIFECYCLE" | "SYSTEM")[] = ["OVERVIEW", "RBIA ENGINE", "AUDIT LIFECYCLE", "SYSTEM"];
 
   const sidebarContent = (isCompact: boolean) => (
     <>
