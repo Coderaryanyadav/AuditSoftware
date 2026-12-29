@@ -104,8 +104,8 @@ def resolve_status_audits_first(
     override_status: str | None,
 ) -> str:
     """Resolve authoritative execution status: HIA_CAE Deferred override wins; otherwise `audits` wins."""
-    if override_status == "Deferred":
-        return "Deferred"
+    if override_status in ("Deferred", "Planned"):
+        return override_status
     if audit_for_fy is not None:
         if audit_for_fy.status == "FINALIZED":
             return "Completed"
