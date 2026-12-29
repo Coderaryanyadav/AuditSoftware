@@ -595,6 +595,32 @@ export default function AuditUniversePage() {
             )}
           </div>
 
+          {/* RA Sheet-Tab Switcher (mirrors RA2627 / RA2728 workbook tabs) */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <span className="shrink-0 pr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              RA Sheet:
+            </span>
+            {(wb?.fy_options ?? ["FY 2627", "FY 2728"]).map((fy) => {
+              const digits = fy.replace(/[^0-9]/g, "");
+              const raLabel = digits.length >= 4 ? `RA${digits.slice(-4)}` : fy;
+              const isActive = fy === activeFy;
+              return (
+                <button
+                  key={fy}
+                  type="button"
+                  onClick={() => onFyChange(fy)}
+                  className={`shrink-0 rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                    isActive
+                      ? "bg-teal-700 text-white shadow-sm"
+                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {raLabel}
+                </button>
+              );
+            })}
+          </div>
+
           {editMode && !readOnly && (
             <div className="flex items-center justify-between rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
               <span><strong>Editing Mode Active</strong> — Every change to entity name, Discovery FY, P1–P9 scores, or Prior Yr score saves immediately to PostgreSQL.</span>
