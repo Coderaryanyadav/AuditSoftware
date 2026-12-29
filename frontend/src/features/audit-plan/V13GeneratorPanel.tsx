@@ -185,8 +185,7 @@ export function V13GeneratorPanel({
   ];
 
   const row1 = (
-    <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* Section 1: Annual Audit Plan Generator & RA Roll-Forward Controls */}
         <section className="rounded-xl border border-slate-200 bg-white xl:col-span-6 overflow-hidden">
           <header className="border-b border-slate-200 bg-[#0F1E33] px-4 py-2 text-xs font-bold tracking-wide text-white">
@@ -304,8 +303,9 @@ export function V13GeneratorPanel({
           </div>
         </section>
       </div>
+  );
 
-      {/* Row 2: Section 3 (Policy Cycle) & Section 4 (Quarterly Workload) */}
+  const row2 = (
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <section className="rounded-xl border border-slate-200 bg-white xl:col-span-6 overflow-hidden">
           <header className="border-b border-slate-200 bg-[#0F1E33] px-4 py-2 text-xs font-bold tracking-wide text-white">
@@ -397,8 +397,9 @@ export function V13GeneratorPanel({
           </table>
         </section>
       </div>
+  );
 
-      {/* Row 3: Section 5 (Risk Distribution) & Section 6 (Q4 Board SOP) */}
+  const row3 = (
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <section className="rounded-xl border border-slate-200 bg-white xl:col-span-6 overflow-hidden">
           <header className="border-b border-slate-200 bg-[#0F1E33] px-4 py-2 text-xs font-bold tracking-wide text-white">
@@ -464,8 +465,9 @@ export function V13GeneratorPanel({
           </div>
         </section>
       </div>
+  );
 
-      {/* Row 4: Two Live Bar Charts */}
+  const row4 = (
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="mb-3 flex items-center justify-between">
@@ -529,7 +531,6 @@ export function V13GeneratorPanel({
           </div>
         </section>
       </div>
-    </div>
   );
 
   return (
@@ -537,7 +538,10 @@ export function V13GeneratorPanel({
       storageKey="pramaan_layout_generator"
       className="space-y-4"
       items={[
-        { id: "controls_kpis", title: "Controls & Executive KPIs (1–2)", span: "full", content: row1 },
+        { id: "controls_kpis", title: "1–2. Controls & Executive KPIs", span: "full", content: row1 },
+        { id: "policy_workload", title: "3–4. Policy Cycle & Quarterly Workload", span: "full", content: row2 },
+        { id: "risk_sop", title: "5–6. Risk Distribution & Q4 SOP", span: "full", content: row3 },
+        { id: "charts", title: "7. Risk & Workload Bar Charts", span: "full", content: row4 },
       ]}
     />
   );
