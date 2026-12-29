@@ -5,11 +5,13 @@ resolution to `app.services.v10_service` (zero local JSON files).
 """
 from __future__ import annotations
 
+import csv
+import io
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -509,6 +511,150 @@ async def update_v10_ledger_status(
     )
     await session.commit()
     return await build_live_workbook(session, active_fy)
+
+
+@router.post("/universe/import")
+async def import_v10_csv(
+    file: UploadFile = File(...),
+    active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager can bulk-import entities.")
+
+    raw = await file.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=422, detail="CSV file must be UTF-8 encoded.") from exc
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        raise HTTPException(status_code=422, detail="CSV file is empty or missing headers.")
+
+    mth, cfg = await active_methodology_and_config(session)
+    imported = 0
+    errors: list[str] = []
+
+    for row_idx, raw_row in enumerate(reader, start=2):
+        row = {str(k or "").strip().lower(): str(v or "").strip() for k, v in raw_row.items()}
+        name = row.get("entity_name") or row.get("auditable_entity") or row.get("name") or ""
+        if not name or len(name) < 2:
+            errors.append(f"Row {row_idx}: missing entity_name.")
+            continue
+
+        entry_date_str = row.get("entry_date", "")
+        disc_fy = row.get("discovery_fy", "").upper()
+        qtr = row.get("target_qtr", "").upper()
+        if entry_date_str:
+            try:
+                ed = date.fromisoformat(entry_date_str[:10])
+                fy_start = ed.year if ed.month >= 4 else ed.year - 1
+                calc_fy = f"FY {fy_start % 100:02d}{(fy_start + 1) % 100:02d}"
+                if calc_fy in FY_OPTIONS:
+                    disc_fy = calc_fy
+                if 4 <= ed.month <= 6:
+                    qtr = "Q1"
+                elif 7 <= ed.month <= 9:
+                    qtr = "Q2"
+                elif 10 <= ed.month <= 12:
+                    qtr = "Q3"
+                else:
+                    qtr = "Q4"
+            except ValueError:
+                errors.append(f"Row {row_idx}: invalid entry_date '{entry_date_str}' (expected YYYY-MM-DD).")
+                continue
+        if disc_fy not in FY_OPTIONS:
+            disc_fy = active_fy.strip().upper()
+        if qtr not in QUARTER_OPTIONS:
+            qtr = "Q1"
+
+        disable_dt: date | None = None
+        dd_str = row.get("disable_date", "")
+        if dd_str:
+            try:
+                disable_dt = date.fromisoformat(dd_str[:10])
+            except ValueError:
+                errors.append(f"Row {row_idx}: invalid disable_date '{dd_str}' (expected YYYY-MM-DD).")
+                continue
+
+        scores: dict[int, int] = {}
+        bad_score = False
+        for p in (8, 2, 6, 3, 9, 1, 4, 5, 7):
+            val = row.get(f"p{p}", "")
+            if not val:
+                scores[p] = 2
+            else:
+                try:
+                    n = int(val)
+                    if n not in (1, 2, 3):
+                        raise ValueError("out of range")
+                    scores[p] = n
+                except ValueError:
+                    errors.append(f"Row {row_idx}: P{p} must be 1, 2, or 3 (got '{val}').")
+                    bad_score = True
+                    break
+        if bad_score:
+            continue
+
+        new_did = await generate_display_id(session, "ENT")
+        entity = AuditEntity(
+            display_id=new_did,
+            entity_name=name[:240],
+            entity_type="IT_SYSTEM",
+            business_activity=name[:240],
+            department_head_email=principal.email,
+            disable_date=disable_dt,
+            custom_data={"v10_discovery_fy": disc_fy, "v10_target_qtr": qtr},
+        )
+        session.add(entity)
+        await session.flush()
+
+        if mth is not None:
+            wb_single = compute_v10_workbook(
+                [{
+                    "seq": seq_from_display_id(new_did) or 1,
+                    "entity_id": new_did,
+                    "entity_name": entity.entity_name,
+                    "discovery_fy": disc_fy,
+                    "target_qtr": qtr,
+                    "execution_status": "Planned",
+                    "prior_inh": None,
+                    "prior_ctl": None,
+                    **{f"p{k}": v for k, v in scores.items()},
+                }],
+                active_fy=active_fy,
+                config=cfg,
+            )
+            u = wb_single["universe"][0]
+            session.add(
+                EntityRiskAssessment(
+                    display_id=await generate_display_id(session, "ERA"),
+                    entity_id=entity.id,
+                    methodology_id=mth.id,
+                    financial_year=disc_fy,
+                    inherent_numeric_score=Decimal(u["inherent_score"]),
+                    control_numeric_score=Decimal(u["control_score"]),
+                    inherent_rating=u["inherent_rating"],
+                    control_rating=u["control_rating"],
+                    matrix_cell=u["matrix_letter"],
+                    composite_rating=u["composite_rating"],
+                    inherent_trend="New / Baseline",
+                    control_trend="New / Baseline",
+                    escalated_to_cell_c=bool(u["escalated"]),
+                    mandatory_100_pct_testing=bool(u["composite_rating"] == "EH" or u["escalated"]),
+                    last_audited_quarter=qtr,
+                    next_scheduled_quarter=next_scheduled_quarter_label(qtr),
+                    parameter_inputs_json=era_payload_from_scores(scores, cfg),
+                )
+            )
+        imported += 1
+
+    await session.commit()
+    wb = await build_live_workbook(session, active_fy)
+    wb["import_summary"] = {"imported": imported, "skipped": len(errors), "errors": errors[:10]}
+    return wb
 
 
 @router.delete("/universe/{entity_id}")
