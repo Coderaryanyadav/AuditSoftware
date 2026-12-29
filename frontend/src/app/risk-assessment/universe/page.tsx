@@ -80,7 +80,10 @@ export default function AuditUniversePage() {
 
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const v = new URLSearchParams(window.location.search).get("view");
+      const sp = new URLSearchParams(window.location.search);
+      const v = sp.get("view");
+      const entParam = sp.get("entity");
+      if (entParam) setInspectId(entParam.trim().toUpperCase());
       if (v === "rules") setView("rules");
       else if (v === "plan") { window.location.replace("/audit-plan"); return; }
       else if (v === "ledger") { window.location.replace("/audit-plan?view=ledger"); return; }
@@ -210,6 +213,30 @@ export default function AuditUniversePage() {
     { key: "rules", label: "Thresholds & Rules" },
   ];
 
+  function exportUniverseCsv() {
+    if (!wb) return;
+    const esc = (v: unknown) => {
+      const s = String(v ?? "");
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const headers = ["Entity ID", "Entity Name", "Discovery FY", "Rating", "Cycle (M)", "Inherent Score", "Control Score", "Matrix Cell", "Target Qtr", "Execution Status"];
+    const lines = [
+      headers.map(esc).join(","),
+      ...filteredUniverse.map((r) => [
+        r.entity_id, r.entity_name, r.discovery_fy, r.composite_rating, r.cycle_months,
+        r.inherent_score, r.control_score, r.matrix_cell, r.target_qtr, r.execution_status,
+      ].map(esc).join(",")),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `audit-universe-${activeFy.replace(/\s+/g, "-")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <AppShell>
       {/* Unified 2-Row Crisp White Workspace Header (Zero Chrome Stacking) */}
@@ -238,6 +265,15 @@ export default function AuditUniversePage() {
                   <option key={fy} value={fy}>{formatFyLong(fy)}</option>
                 ))}
               </select>
+            )}
+            {view === "universe" && wb && (
+              <button
+                type="button"
+                onClick={exportUniverseCsv}
+                className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Export CSV
+              </button>
             )}
             {view === "universe" && !readOnly && wb && (
               <button

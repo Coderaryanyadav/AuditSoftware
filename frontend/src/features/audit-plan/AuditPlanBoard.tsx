@@ -49,6 +49,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const readOnly = isReadOnlyRole(role);
   const canDelete = role === "HIA_CAE" || role === "Audit_Manager";
 
+  const [viewMode, setViewMode] = useState<"board" | "table">("board");
   const [qtrFilter, setQtrFilter] = useState("ALL");
   const [ratingFilter, setRatingFilter] = useState("ALL");
   const [search, setSearch] = useState("");
@@ -267,24 +268,91 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
             ))}
           </select>
         </div>
-        {!readOnly && (
-          <button
-            type="button"
-            onClick={() => {
-              setAddStatus("Planned");
-              setShowAdd(true);
-            }}
-            className="h-8 rounded-lg bg-[#0F172A] px-3 text-xs font-semibold text-white hover:bg-slate-800"
-          >
-            + Add Card
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            {(["board", "table"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setViewMode(m)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors ${
+                  viewMode === m ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => {
+                setAddStatus("Planned");
+                setShowAdd(true);
+              }}
+              className="h-8 rounded-lg bg-[#0F172A] px-3 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              + Add Card
+            </button>
+          )}
+        </div>
       </div>
 
       {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800">{error}</div>}
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">{msg}</div>}
 
-      {/* 4-Column Trello Kanban Board */}
+      {/* Board (Trello Kanban) or Table View */}
+      {viewMode === "table" ? (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+          <table className="min-w-full border-collapse text-xs">
+            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-slate-600">
+              <tr className="border-b border-slate-200 text-left">
+                <th className="px-4 py-2.5">Entity &amp; ID</th>
+                <th className="px-3 py-2.5 text-center">Qtr</th>
+                <th className="px-3 py-2.5 text-center">Cycle</th>
+                <th className="px-3 py-2.5 text-center">Rating</th>
+                <th className="px-3 py-2.5">Review Period</th>
+                <th className="px-3 py-2.5 text-center">Status</th>
+                <th className="px-3 py-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {cards.map((card) => (
+                <tr key={card.entity_id} onClick={() => openCard(card)} className="cursor-pointer hover:bg-slate-50">
+                  <td className="px-4 py-2.5">
+                    <div className="font-semibold text-slate-900">{card.entity_name}</div>
+                    <div className="font-mono text-[11px] text-slate-500">{card.display_id}</div>
+                  </td>
+                  <td className="px-3 py-2.5 text-center font-mono font-semibold text-slate-700">{card.quarter}</td>
+                  <td className="px-3 py-2.5 text-center font-mono text-slate-600">{card.cycle_months}m</td>
+                  <td className="px-3 py-2.5 text-center">
+                    <span className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${ratingBadgeClass(card.composite_rating)}`}>
+                      {card.composite_rating}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                    {card.review_period && card.review_period !== "—" ? formatCompactDateRange(card.review_period) : formatFyLong(activeFy)}
+                  </td>
+                  <td className="px-3 py-2.5 text-center">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                      {card.is_launched && <span title="Synced from live Audits">🔒</span>}
+                      {card.status}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                    <Link href={`/risk-assessment/universe?entity=${encodeURIComponent(card.entity_id)}`} className="mr-3 text-[11px] font-semibold text-slate-600 hover:underline">
+                      Scoring →
+                    </Link>
+                    <Link href="/audits" className="text-[11px] font-semibold text-[#0F172A] hover:underline">
+                      {card.is_launched ? "Open →" : "Launch →"}
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
         {COLUMNS.map((col) => {
           const colCards = cards.filter((c) => c.status === col);
@@ -321,6 +389,14 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                   <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200">
                     {colCards.length}
                   </span>
+                  {(() => {
+                    const highCount = colCards.filter((c) => c.composite_rating === "EH" || c.composite_rating === "VH").length;
+                    return highCount > 0 ? (
+                      <span className="rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-red-700" title="EH + VH priority cards">
+                        {highCount} high
+                      </span>
+                    ) : null;
+                  })()}
                 </div>
                 {!readOnly && (
                   <button
@@ -347,8 +423,10 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                   colCards.map((card) => (
                     <div
                       key={card.entity_id}
-                      draggable={!readOnly}
+                      draggable={!readOnly && !card.is_launched}
+                      title={card.is_launched ? "Status synced from live Audits engagement" : undefined}
                       onDragStart={(e) => {
+                        if (card.is_launched) { e.preventDefault(); return; }
                         setDraggedId(card.entity_id);
                         e.dataTransfer.setData("text/plain", card.entity_id);
                       }}
@@ -382,6 +460,11 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                         <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">
                           {card.cycle_months}m
                         </span>
+                        {card.is_launched && (
+                          <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-semibold text-sky-700" title="Governed by live Audits">
+                            🔒 Live
+                          </span>
+                        )}
                         {card.escalated && (
                           <span className="rounded border border-red-200 bg-red-50 px-1.5 py-0.5 font-semibold text-red-700">
                             {card.matrix_cell}
@@ -411,6 +494,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
           );
         })}
       </div>
+      )}
 
       {/* Add Card Modal */}
       {showAdd && (
@@ -540,6 +624,9 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                     </button>
                   ) : <span />}
                   <div className="flex gap-2">
+                    <Link href={`/risk-assessment/universe?entity=${encodeURIComponent(selectedCard.entity_id)}`} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                      Scoring →
+                    </Link>
                     <Link href="/audits" className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                       {selectedCard.is_launched ? "Open Audit →" : "Launch →"}
                     </Link>
