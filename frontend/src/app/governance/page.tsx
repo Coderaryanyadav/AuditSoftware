@@ -252,7 +252,13 @@ export default function GovernancePortalPage() {
             <h1 className="text-sm font-bold tracking-wide uppercase">
               PRAMAAN — ACB Governance Portal | {quarter} {financialYear}
             </h1>
-            <p className="text-[11px] text-slate-300">DSH-{financialYear.replace(/[^0-9]/g, "").slice(0, 4) || "2627"}-000000001 • Cover + 5 Board slides/pages • Live PostgreSQL metrics • Strictly H / M / L</p>
+            <p className="text-[11px] text-slate-300">
+              DSH-{financialYear.replace(/[^0-9]/g, "").slice(0, 4) || "2627"}-000000001 • Cover + 5 Board slides/pages • Live PostgreSQL metrics • Strictly H / M / L
+              <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                {quarter} Snapshot Ready
+              </span>
+            </p>
           </div>
         </div>
 
