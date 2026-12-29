@@ -38,7 +38,7 @@ export default function GeneratorPage() {
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
           <div className="flex items-center gap-2.5">
             <h1 className="text-base font-bold tracking-tight text-slate-900">
-              RBIA Plan Generator (v13)
+              RBIA Plan Generator
             </h1>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
