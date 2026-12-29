@@ -712,16 +712,25 @@ export default function AuditUniversePage() {
                   </th>
                   {showInh && (
                     <>
-                      {inhParams.map((p) => (
+                      {[...inhParams].sort((a, b) => a.param_number - b.param_number).map((p) => {
+                        const SHORT_LABELS: Record<number, string> = {
+                          2: "Business Line Changes",
+                          3: "Mgmt / Key Staff",
+                          6: "Industry & Cyber",
+                          8: "Volume & Complexity",
+                          9: "Budget Variations",
+                        };
+                        return (
                         <th
                           key={p.param_number}
                           title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
-                          className="min-w-[92px] cursor-default border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
+                          className="min-w-[116px] cursor-default border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
                         >
-                          <div className="text-slate-800">P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
+                          <div className="text-slate-800">P{p.param_number}: {SHORT_LABELS[p.param_number] ?? p.parameter}</div>
                           <div className="font-mono text-[11px] font-medium text-emerald-700">{p.weight_pct} · [1–3]</div>
                         </th>
-                      ))}
+                        );
+                      })}
                       <th className="min-w-[82px] border-r border-slate-100 bg-emerald-50/50 px-2 py-2.5 text-center leading-snug text-emerald-950">Inherent<br />Score</th>
                       <th className="min-w-[72px] border-r border-slate-100 bg-emerald-50/50 px-1.5 py-2.5 text-center leading-snug text-emerald-950">Inherent<br />Rating</th>
                       <th className="min-w-[72px] border-r border-slate-100 px-1.5 py-2.5 text-center leading-snug">Prior Yr<br />Inherent</th>
@@ -730,16 +739,24 @@ export default function AuditUniversePage() {
                   )}
                   {showCtl && (
                     <>
-                      {ctlParams.map((p) => (
+                      {[...ctlParams].sort((a, b) => a.param_number - b.param_number).map((p) => {
+                        const SHORT_LABELS: Record<number, string> = {
+                          1: "Prev Internal Audit",
+                          4: "RBI Exam Report",
+                          5: "External Audit",
+                          7: "Time Since Audit",
+                        };
+                        return (
                         <th
                           key={p.param_number}
                           title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
-                          className="min-w-[92px] cursor-default border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
+                          className="min-w-[116px] cursor-default border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
                         >
-                          <div className="text-slate-800">P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
+                          <div className="text-slate-800">P{p.param_number}: {SHORT_LABELS[p.param_number] ?? p.parameter}</div>
                           <div className="font-mono text-[11px] font-medium text-blue-700">{p.weight_pct} · [1–3]</div>
                         </th>
-                      ))}
+                        );
+                      })}
                       <th className="min-w-[82px] border-r border-slate-100 bg-sky-50/50 px-2 py-2.5 text-center leading-snug text-blue-950">Control<br />Score</th>
                       <th className="min-w-[72px] border-r border-slate-100 bg-sky-50/50 px-1.5 py-2.5 text-center leading-snug text-blue-950">Control<br />Rating</th>
                       <th className="min-w-[72px] border-r border-slate-100 px-1.5 py-2.5 text-center leading-snug">Prior Yr<br />Control</th>
