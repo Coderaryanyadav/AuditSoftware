@@ -75,7 +75,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
 
   // One-Click Launch Audit modal
   const [launchCard, setLaunchCard] = useState<KanbanCard | null>(null);
-  const [launchEmail, setLaunchEmail] = useState("audit.spoc@xyzbank.in");
+  const [launchEmail, setLaunchEmail] = useState("");
   const [launchBusy, setLaunchBusy] = useState(false);
 
   async function onConfirmLaunch(e: React.FormEvent) {

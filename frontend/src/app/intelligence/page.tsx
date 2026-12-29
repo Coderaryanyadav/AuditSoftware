@@ -40,11 +40,11 @@ export default function IntelligencePage() {
   const [auditId, setAuditId] = useState("");
   const [readiness, setReadiness] = useState<ReadinessResp | null>(null);
   const [graphStats, setGraphStats] = useState<Record<string, number> | null>(null);
-  const [centerId, setCenterId] = useState("AUD-2026-000000001");
+  const [centerId, setCenterId] = useState("");
   const [hops, setHops] = useState(2);
   const [subgraph, setSubgraph] = useState<GraphSubgraph | null>(null);
-  const [pathSrc, setPathSrc] = useState("ENT-2026-000000001");
-  const [pathDst, setPathDst] = useState("OBS-2026-000000001");
+  const [pathSrc, setPathSrc] = useState("");
+  const [pathDst, setPathDst] = useState("");
   const [pathRes, setPathRes] = useState<GraphPath | null>(null);
   const [deltas, setDeltas] = useState<DeltaResp | null>(null);
   const [vaultMsg, setVaultMsg] = useState<string | null>(null);
@@ -173,7 +173,7 @@ export default function IntelligencePage() {
             <div className="space-y-2 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
               <div className="text-xs font-bold text-[#0F2540]">K-Hop Blast Radius</div>
               <div className="flex gap-2">
-                <input value={centerId} onChange={(e) => setCenterId(e.target.value)} className="flex-1 rounded-lg border px-3 py-1.5 font-mono text-xs" placeholder="AUD-2026-000000001" />
+                <input value={centerId} onChange={(e) => setCenterId(e.target.value)} className="flex-1 rounded-lg border px-3 py-1.5 font-mono text-xs" placeholder="AUD-2627-000000001" />
                 <select value={hops} onChange={(e) => setHops(Number(e.target.value))} className="rounded-lg border px-2 py-1.5 text-xs">{[1, 2, 3].map((h) => <option key={h} value={h}>{h} hop</option>)}</select>
                 <button type="button" onClick={onLoadSubgraph} className="rounded-lg bg-[#0F2540] px-3 py-1.5 text-xs font-semibold text-white">Explore</button>
               </div>
