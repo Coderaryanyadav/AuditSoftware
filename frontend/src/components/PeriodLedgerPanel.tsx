@@ -177,7 +177,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                               <span className="text-[10.5px] font-semibold leading-tight whitespace-nowrap">
                                 {isCompleted ? "✓ Completed" : isCarried ? "↻ Carried Fwd" : "● Planned"}
                               </span>
-                              <span className="mt-0.5 font-mono text-[10px] tabular-nums opacity-80 whitespace-nowrap">
+                              <span className="mt-0.5 font-mono text-[11px] tabular-nums opacity-80 whitespace-nowrap">
                                 {formatCompactDateRange(val)}
                               </span>
                             </div>

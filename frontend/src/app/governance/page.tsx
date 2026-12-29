@@ -21,15 +21,15 @@ const TAB_LABELS: Record<TabKey, string> = {
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 const MATRIX_CONFIG: { key: string; title: string; bg: string; text: string }[] = [
-  { key: "A", title: "High", bg: "bg-[#F97316]", text: "text-white" },
-  { key: "B", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
-  { key: "C", title: "Extremely High", bg: "bg-[#DC2626]", text: "text-white" },
-  { key: "D", title: "Medium", bg: "bg-[#FCD34D]", text: "text-slate-900" },
-  { key: "E", title: "High", bg: "bg-[#F97316]", text: "text-white" },
-  { key: "F", title: "Very High", bg: "bg-[#EC4899]", text: "text-white" },
-  { key: "G", title: "Low", bg: "bg-[#0D9488]", text: "text-white" },
-  { key: "H", title: "Medium", bg: "bg-[#FCD34D]", text: "text-slate-900" },
-  { key: "I", title: "High", bg: "bg-[#F97316]", text: "text-white" },
+  { key: "A", title: "High", bg: "bg-amber-50 border border-amber-200", text: "text-amber-800" },
+  { key: "B", title: "Very High", bg: "bg-rose-50 border border-rose-200", text: "text-rose-700" },
+  { key: "C", title: "Extremely High", bg: "bg-red-50 border border-red-200", text: "text-red-700" },
+  { key: "D", title: "Medium", bg: "bg-sky-50 border border-sky-200", text: "text-sky-800" },
+  { key: "E", title: "High", bg: "bg-amber-50 border border-amber-200", text: "text-amber-800" },
+  { key: "F", title: "Very High", bg: "bg-rose-50 border border-rose-200", text: "text-rose-700" },
+  { key: "G", title: "Low", bg: "bg-emerald-50 border border-emerald-200", text: "text-emerald-700" },
+  { key: "H", title: "Medium", bg: "bg-sky-50 border border-sky-200", text: "text-sky-800" },
+  { key: "I", title: "High", bg: "bg-amber-50 border border-amber-200", text: "text-amber-800" },
 ];
 
 export default function GovernancePortalPage() {
@@ -187,7 +187,7 @@ export default function GovernancePortalPage() {
                 className="flex cursor-grab items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 active:cursor-grabbing"
               >
                 <span>{idx + 1}. {w.title}</span>
-                <span className="font-mono text-[10px] text-slate-500">{w.w}×{w.h}</span>
+                <span className="font-mono text-[11px] text-slate-500">{w.w}×{w.h}</span>
               </div>
             ))}
           </div>
@@ -293,7 +293,7 @@ function KpiCard({ title, value, sub, badge, badgeTone }: { title: string; value
       <div className="flex items-start justify-between gap-2">
         <div className="text-xs font-medium text-slate-600">{title}</div>
         {badge && (
-          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${badgeTone ?? "bg-slate-100 text-slate-700"}`}>
+          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${badgeTone ?? "bg-slate-100 text-slate-700"}`}>
             {badge}
           </span>
         )}
@@ -352,9 +352,9 @@ function TabD1({ data }: { data: Record<string, unknown> }) {
                     <span className="font-mono font-bold tabular-nums text-[#0F2540]">{o.total}</span>
                   </div>
                   <div className="flex h-5 w-full overflow-hidden rounded bg-slate-100">
-                    {o.H > 0 && <div style={{ width: `${(o.H / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#DC2626] font-mono text-[10px] font-bold text-white">{o.H}</div>}
-                    {o.M > 0 && <div style={{ width: `${(o.M / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#D97706] font-mono text-[10px] font-bold text-white">{o.M}</div>}
-                    {o.L > 0 && <div style={{ width: `${(o.L / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#0D9488] font-mono text-[10px] font-bold text-white">{o.L}</div>}
+                    {o.H > 0 && <div style={{ width: `${(o.H / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#DC2626] font-mono text-[11px] font-bold text-white">{o.H}</div>}
+                    {o.M > 0 && <div style={{ width: `${(o.M / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#D97706] font-mono text-[11px] font-bold text-white">{o.M}</div>}
+                    {o.L > 0 && <div style={{ width: `${(o.L / maxOwner) * 100}%` }} className="flex items-center justify-center bg-[#0D9488] font-mono text-[11px] font-bold text-white">{o.L}</div>}
                   </div>
                 </div>
               ))
@@ -376,7 +376,7 @@ function TabD1({ data }: { data: Record<string, unknown> }) {
                     {a.M > 0 && <div style={{ height: `${(a.M / Math.max(1, sum)) * 100}%` }} className="bg-[#D97706]" />}
                     {a.H > 0 && <div style={{ height: `${(a.H / Math.max(1, sum)) * 100}%` }} className="bg-[#DC2626]" />}
                   </div>
-                  <span className="mt-1 text-center text-[10px] font-medium text-slate-600">{a.bucket}</span>
+                  <span className="mt-1 text-center text-[11px] font-medium text-slate-600">{a.bucket}</span>
                 </div>
               );
             })}
@@ -412,7 +412,7 @@ function TabD1({ data }: { data: Record<string, unknown> }) {
                   <td className="py-2 pr-3 max-w-xs truncate text-slate-800">{row.title}</td>
                   <td className="py-2 pr-3 text-slate-600">{row.owner}</td>
                   <td className="py-2 pr-3">
-                    <span className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${row.severity === "H" ? "bg-[#DC2626]" : row.severity === "M" ? "bg-[#D97706]" : "bg-[#0D9488]"}`}>{row.severity}</span>
+                    <span className={`inline-block rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-white ${row.severity === "H" ? "bg-[#DC2626]" : row.severity === "M" ? "bg-[#D97706]" : "bg-[#0D9488]"}`}>{row.severity}</span>
                   </td>
                   <td className="py-2 pr-3 font-mono tabular-nums text-slate-700">{row.days_open}d</td>
                   <td className="py-2 pr-3 text-slate-700">{row.overdue_bucket}</td>
@@ -461,11 +461,11 @@ function TabD2({ data }: { data: Record<string, unknown> }) {
             <div key={row.quarter} className="flex flex-col items-center gap-2">
               <div className="flex items-end gap-2">
                 <div className="flex flex-col items-center gap-1">
-                  <span className="font-mono text-[10px] font-bold">{row.planned}</span>
+                  <span className="font-mono text-[11px] font-bold">{row.planned}</span>
                   <div style={{ height: `${Math.max(4, (row.planned / maxQ) * 120)}px` }} className="w-8 rounded-t bg-[#0F2540]" />
                 </div>
                 <div className="flex flex-col items-center gap-1">
-                  <span className="font-mono text-[10px] font-bold">{row.actual}</span>
+                  <span className="font-mono text-[11px] font-bold">{row.actual}</span>
                   <div style={{ height: `${Math.max(4, (row.actual / maxQ) * 120)}px` }} className="w-8 rounded-t bg-[#0D9488]" />
                 </div>
               </div>
@@ -567,7 +567,7 @@ function TabD3({ data }: { data: Record<string, unknown> }) {
                   <td className="py-2 pr-3 font-mono text-[11px] font-semibold text-[#0F2540]">{a.display_id}</td>
                   <td className="py-2 pr-3 text-slate-800">{a.audit_title}</td>
                   <td className="py-2 pr-3 font-mono tabular-nums text-slate-700">{a.score} / 100.00</td>
-                  <td className="py-2 pr-3"><span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-white ${a.rating === "H" ? "bg-[#DC2626]" : "bg-[#D97706]"}`}>{a.rating}</span></td>
+                  <td className="py-2 pr-3"><span className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-white ${a.rating === "H" ? "bg-[#DC2626]" : "bg-[#D97706]"}`}>{a.rating}</span></td>
                   <td className="py-2 font-mono text-slate-600">{a.composite_risk_rating}</td>
                 </tr>
               ))}
@@ -682,7 +682,7 @@ function TabD5({ data }: { data: Record<string, unknown> }) {
                   <td className="py-2 pr-3 text-slate-800">{e.title}</td>
                   <td className="py-2 pr-3 text-slate-600">{e.owner}</td>
                   <td className="py-2 pr-3 font-mono tabular-nums text-slate-600">{e.due_date ?? "—"}</td>
-                  <td className="py-2"><span className="rounded bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800">{e.status}</span></td>
+                  <td className="py-2"><span className="rounded bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">{e.status}</span></td>
                 </tr>
               ))}
             </tbody>

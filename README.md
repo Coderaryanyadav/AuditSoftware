@@ -75,7 +75,7 @@ cd frontend && npx tsc --noEmit && npm run build
 - [API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) — FastAPI v1 router catalog
 - [DEPENDENCIES.md](docs/DEPENDENCIES.md) — Runtime & tooling dependencies
 - [CONTRIBUTING.md](docs/CONTRIBUTING.md) — Branching, commit, and quality-gate rules
-- [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) — Alembic `0001`–`0014` chain & rollback notes
+- [MIGRATION_GUIDE.md](docs/MIGRATION_GUIDE.md) — Alembic `0001`–`0022` chain (`0022_drop_cyber_tables`) & rollback notes
 - [ISSUE_FIX_STATUS.md](ISSUE_FIX_STATUS.md) — Complete 115-issue audit matrix (`115/115 YES`)
 - [CHANGELOG.md](CHANGELOG.md) — Semantic version history
 

@@ -131,7 +131,7 @@ export default function PlanningPage() {
               >
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-sm font-bold text-[#0F172A]">Cell {c.key}</span>
-                  <span className="text-[10px] font-medium text-slate-600">{c.label}</span>
+                  <span className="text-[11px] font-medium text-slate-600">{c.label}</span>
                 </div>
                 <div className="mt-2 space-y-1.5">
                   {entries.length === 0 ? (
@@ -156,7 +156,7 @@ export default function PlanningPage() {
         </div>
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-100 text-xs">
-            <thead className="bg-slate-50/40 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            <thead className="bg-slate-50/40 text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <tr>
                 <th className="px-5 py-2.5">Plan ID</th>
                 <th className="px-5 py-2.5">Entity</th>

@@ -142,13 +142,13 @@ export default function CrosswalkPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <IdBadge id={c.display_id} />
                   <span className="text-[13px] font-bold text-[#0F172A]">{c.framework_name}</span>
-                  <span className="rounded border border-[#E5E9F0] bg-slate-50 px-2 py-0.5 font-mono text-[10px] text-slate-700">{c.clause_number}</span>
+                  <span className="rounded border border-[#E5E9F0] bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-700">{c.clause_number}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button type="button" onClick={() => checkLineage(c.id)} className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-sky-800 hover:bg-sky-100">
+                  <button type="button" onClick={() => checkLineage(c.id)} className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-sky-800 hover:bg-sky-100">
                     Lineage
                   </button>
-                  <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                  <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
                     {c.mapped_controls.length} Mapped CTR
                   </span>
                 </div>
@@ -157,7 +157,7 @@ export default function CrosswalkPage() {
               {c.mapped_controls.length > 0 && (
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {c.mapped_controls.map((m) => (
-                    <span key={m.mapping_id} className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-800">
+                    <span key={m.mapping_id} className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-800">
                       {m.control_display_id}: {m.control_title}
                     </span>
                   ))}

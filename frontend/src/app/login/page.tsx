@@ -61,7 +61,7 @@ export default function LoginPage() {
           </div>
           <div>
             <div className="text-sm font-bold tracking-wider">PRAMAAN</div>
-            <div className="text-[10px] font-semibold tracking-widest text-slate-400">SFB RBIA PLATFORM</div>
+            <div className="text-[11px] font-semibold tracking-widest text-slate-400">SFB RBIA PLATFORM</div>
           </div>
         </div>
 

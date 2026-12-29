@@ -181,7 +181,7 @@ export default function DashboardPage() {
             <div className="max-w-xl">
               <div className="flex items-center gap-2.5">
                 <h1 className="text-sm font-semibold">First time here? Set up your bank in 2 minutes.</h1>
-                <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[10px] font-semibold">{setupDone} / 2 done</span>
+                <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[11px] font-semibold">{setupDone} / 2 done</span>
               </div>
               <p className="mt-1 text-xs text-slate-300">Add your first auditable entity and load the RBI Paragraph 22 benchmark weights.</p>
               <div className="mt-2.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-white/15">
@@ -210,7 +210,7 @@ export default function DashboardPage() {
                 <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${c.iconBg}`}>
                   <svg className="h-[18px] w-[18px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.85} strokeLinecap="round" strokeLinejoin="round"><path d={c.icon} /></svg>
                 </div>
-                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${c.badgeTone}`}>{c.badge}</span>
+                <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${c.badgeTone}`}>{c.badge}</span>
               </div>
               <div className="mt-3 text-xs font-medium text-slate-500">{c.label}</div>
               <div className="mt-0.5 font-mono text-2xl font-bold tabular-nums text-[#0F2540]">{c.value}</div>
@@ -225,7 +225,7 @@ export default function DashboardPage() {
         <div className="rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-[#0F172A]">Open Risk Breakdown</h2>
-            <span className="font-mono text-[10px] text-slate-400">H / M / L</span>
+            <span className="font-mono text-[11px] text-slate-400">H / M / L</span>
           </div>
           <div className="mt-3 flex flex-wrap gap-2 font-mono text-xs font-bold tabular-nums">
             <span className="rounded-full bg-[#DC2626] px-2.5 py-0.5 text-white">H: {high}</span>
@@ -245,7 +245,7 @@ export default function DashboardPage() {
         <div className="lg:col-span-2 rounded-xl border border-[#E5E9F0] bg-white p-5 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-[#0F172A]">Audit Lifecycle Overview</h2>
-            <span className="font-mono text-[10px] text-slate-400">Live PostgreSQL counts</span>
+            <span className="font-mono text-[11px] text-slate-400">Live PostgreSQL counts</span>
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {lifecycle.map((stage) => (
@@ -277,7 +277,7 @@ export default function DashboardPage() {
               {logs.map((entry) => (
                 <div key={entry.display_id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                   <div className="flex items-center gap-2.5">
-                    <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[10px] font-bold text-blue-800">{entry.action_type}</span>
+                    <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-[11px] font-bold text-blue-800">{entry.action_type}</span>
                     <span className="font-mono text-[11px] font-semibold text-slate-700">{entry.module_name}</span>
                     <span className="text-slate-600">{entry.actor_email}</span>
                   </div>
@@ -320,7 +320,7 @@ export default function DashboardPage() {
         {showTech && (
           <div className="overflow-x-auto border-t border-[#E5E9F0]">
             <table className="min-w-full divide-y divide-slate-100 text-xs">
-              <thead className="bg-slate-50/70 text-left text-[10px] font-bold uppercase text-slate-500">
+              <thead className="bg-slate-50/70 text-left text-[11px] font-bold uppercase text-slate-500">
                 <tr><th className="px-5 py-2">Prefix</th><th className="px-5 py-2">Next ID</th><th className="px-5 py-2 text-right">Issued</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100">

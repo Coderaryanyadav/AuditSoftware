@@ -294,7 +294,7 @@ export default function AuditUniversePage() {
                   <span>{t.label}</span>
                   {typeof t.count === "number" && (
                     <span
-                      className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${
+                      className={`rounded-full px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                         active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"
                       }`}
                     >
@@ -513,7 +513,7 @@ export default function AuditUniversePage() {
           <div className="max-h-[calc(100vh-240px)] w-full max-w-full overflow-auto rounded-xl border border-slate-200 bg-white">
             <table className="min-w-max border-collapse text-xs">
               <thead className="sticky top-0 z-20 bg-[#F8FAFC]">
-                <tr className="border-b border-slate-200 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                   <th className="sticky left-0 z-30 border-r border-slate-200 bg-[#F8FAFC] px-4 py-2 text-left">
                     Entity
                   </th>
@@ -549,7 +549,7 @@ export default function AuditUniversePage() {
                           className="w-12 cursor-help px-1 py-2 text-center"
                         >
                           <div className="font-mono font-semibold text-slate-800">P{p.param_number}</div>
-                          <div className="font-mono text-[10px] text-slate-500">{p.weight_pct}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{p.weight_pct}</div>
                         </th>
                       ))}
                       <th className="w-16 bg-slate-50/80 px-1.5 py-2 text-center">Score</th>
@@ -566,7 +566,7 @@ export default function AuditUniversePage() {
                           className="w-12 cursor-help px-1 py-2 text-center"
                         >
                           <div className="font-mono font-semibold text-slate-800">P{p.param_number}</div>
-                          <div className="font-mono text-[10px] text-slate-500">{p.weight_pct}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{p.weight_pct}</div>
                         </th>
                       ))}
                       <th className="w-16 bg-slate-50/80 px-1.5 py-2 text-center">Score</th>
@@ -785,7 +785,7 @@ export default function AuditUniversePage() {
                                 <select
                                   value={row.discovery_fy}
                                   onChange={(e) => patchRow(row, { discovery_fy: e.target.value })}
-                                  className="h-7 rounded-md border border-slate-300 bg-white px-1 font-mono text-[10px]"
+                                  className="h-7 rounded-md border border-slate-300 bg-white px-1 font-mono text-[11px]"
                                 >
                                   {fyOptions.map((fy) => (
                                     <option key={fy} value={fy}>{formatFyLong(fy)}</option>

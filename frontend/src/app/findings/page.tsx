@@ -190,15 +190,15 @@ export default function FindingsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <IdBadge id={o.display_id} />
-                  <span className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${o.severity === "H" ? "bg-rose-100 text-rose-800" : o.severity === "M" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>{o.severity}</span>
+                  <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-bold ${o.severity === "H" ? "bg-rose-100 text-rose-800" : o.severity === "M" ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>{o.severity}</span>
                   <span className="text-[13px] font-semibold text-[#0F172A]">{o.title}</span>
                 </div>
-                <span className="rounded-full border border-[#E5E9F0] bg-slate-50 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">{o.status}</span>
+                <span className="rounded-full border border-[#E5E9F0] bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">{o.status}</span>
               </div>
               {/* 4-Section Audit Report Structure (Observation → Risk → Impact → RCA) */}
               <div className="mt-3 grid gap-2.5 border-t border-slate-100 pt-3 sm:grid-cols-2">
                 <div className="rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] p-3 text-xs">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">1. Observation (Criteria + Condition)</div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">1. Observation (Criteria + Condition)</div>
                   <p className="mt-1 text-slate-800">{o.criteria_condition || "Not recorded yet."}</p>
                   {o.recommendation && (
                     <p className="mt-1.5 text-[11px] text-slate-600"><strong className="text-slate-800">Recommendation:</strong> {o.recommendation}</p>
@@ -206,21 +206,21 @@ export default function FindingsPage() {
                 </div>
                 <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-sky-900">2. Risk (Linked RSK Statement)</span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-sky-900">2. Risk (Linked RSK Statement)</span>
                     {o.scope_risk_display_id && <IdBadge id={o.scope_risk_display_id} />}
                   </div>
                   <p className="mt-1 font-medium text-slate-900">
                     {o.risk_statement || "Link this observation to a Scoped Risk (RSK) to display the full risk statement."}
                   </p>
                   {(o.inherent_matrix_cell || o.residual_matrix_cell) && (
-                    <div className="mt-1.5 font-mono text-[10px] text-sky-900">
+                    <div className="mt-1.5 font-mono text-[11px] text-sky-900">
                       Risk Priority Rating: Inherent <strong>{o.inherent_matrix_cell ?? "—"}</strong> → Residual <strong>{o.residual_matrix_cell ?? "—"}</strong>
                     </div>
                   )}
                 </div>
                 <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-xs">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-900">3. Impact (Quantified Severity Breakdown)</div>
-                  <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10px]">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-amber-900">3. Impact (Quantified Severity Breakdown)</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[11px]">
                     <span className="rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-900">Rating: {o.severity} ({o.severity === "H" ? "High" : o.severity === "M" ? "Medium" : "Low"})</span>
                     <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-slate-700">Regulatory</span>
                     <span className="rounded border border-slate-200 bg-white px-2 py-0.5 text-slate-700">Financial</span>
@@ -230,7 +230,7 @@ export default function FindingsPage() {
                   {o.potential_consequence && <p className="mt-1.5 text-[11px] text-amber-950">{o.potential_consequence}</p>}
                 </div>
                 <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 text-xs">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-900">4. Root Cause Analysis (RCA → CAU)</div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">4. Root Cause Analysis (RCA → CAU)</div>
                   {(o.rcas?.length ?? 0) === 0 ? (
                     <p className="mt-1 text-[11px] text-slate-600">No confirmed RCA logged yet.</p>
                   ) : (
@@ -239,7 +239,7 @@ export default function FindingsPage() {
                         <div key={r.display_id} className="text-[11px] text-slate-800">
                           <span className="font-mono font-semibold text-emerald-900">{r.display_id}</span> [{r.category}]: {r.why_summary}
                           {r.promoted_cause_display_id && (
-                            <span className="ml-1.5 font-mono text-[10px] text-slate-600">← {r.promoted_cause_display_id}</span>
+                            <span className="ml-1.5 font-mono text-[11px] text-slate-600">← {r.promoted_cause_display_id}</span>
                           )}
                         </div>
                       ))}
@@ -254,7 +254,7 @@ export default function FindingsPage() {
                   <span>· Child ACTs: <span className="font-mono font-semibold text-slate-700">{o.actions.length}</span></span>
                   <span>· Due: <span className="font-mono text-slate-700">{o.due_date ?? "—"}</span></span>
                   {o.extension_count >= 2 && (
-                    <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-900">
+                    <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900">
                       EXT {o.extension_count}× Watchlist
                     </span>
                   )}

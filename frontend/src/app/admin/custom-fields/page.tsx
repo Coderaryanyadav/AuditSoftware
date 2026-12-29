@@ -84,7 +84,7 @@ export default function CustomFieldsPage() {
       ) : (
         <div className="overflow-x-auto rounded-xl border border-[#E5E9F0] bg-white shadow-sm">
           <table className="min-w-full divide-y divide-slate-100 text-xs">
-            <thead className="bg-slate-50/70 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+            <thead className="bg-slate-50/70 text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
               <tr>
                 <th className="px-5 py-2.5">Module</th>
                 <th className="px-5 py-2.5">Key</th>
@@ -99,7 +99,7 @@ export default function CustomFieldsPage() {
                   <td className="px-5 py-2.5 font-mono text-[11px] font-semibold">{f.target_module}</td>
                   <td className="px-5 py-2.5 font-mono text-[11px] text-slate-600">{f.field_key}</td>
                   <td className="px-5 py-2.5 font-medium text-[#0F172A]">{f.label}</td>
-                  <td className="px-5 py-2.5"><span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-800">{f.field_type}</span></td>
+                  <td className="px-5 py-2.5"><span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-800">{f.field_type}</span></td>
                   <td className="px-5 py-2.5 font-mono text-[11px]">{f.is_required ? "YES" : "NO"}</td>
                 </tr>
               ))}

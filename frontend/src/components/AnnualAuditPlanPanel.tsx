@@ -106,7 +106,7 @@ export function AnnualAuditPlanPanel({
                   }`}
                 >
                   <span>{q === "ALL" ? "All" : q}</span>
-                  <span className="font-mono text-[10px] tabular-nums text-slate-500">{qtrCounts[q] ?? 0}</span>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-500">{qtrCounts[q] ?? 0}</span>
                 </button>
               );
             })}
@@ -127,7 +127,7 @@ export function AnnualAuditPlanPanel({
               onClick={() => setShowRule((v) => !v)}
               className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
             >
-              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-100 font-mono text-[10px] font-bold">?</span>
+              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-100 font-mono text-[11px] font-bold">?</span>
               Cycle Rule
             </button>
             {showRule && (
@@ -203,7 +203,7 @@ export function AnnualAuditPlanPanel({
                     </td>
                     <td className="px-3.5 py-3 font-mono text-[11.5px] whitespace-nowrap text-slate-700">
                       {isCarried && (
-                        <span className="mr-1.5 rounded bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-800 border border-amber-200">
+                        <span className="mr-1.5 rounded bg-amber-50 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-amber-800 border border-amber-200">
                           ↻ Carried
                         </span>
                       )}
@@ -224,7 +224,7 @@ export function AnnualAuditPlanPanel({
                     <td className="px-3.5 py-3">
                       <div className="text-[11.5px] font-medium text-slate-800">{baseGuidance}</div>
                       {urgentTag && (
-                        <span className="mt-1 inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                        <span className="mt-1 inline-flex items-center rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-semibold text-red-700">
                           Cell {urgentTag[1]} Escalation
                         </span>
                       )}

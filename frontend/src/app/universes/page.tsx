@@ -365,7 +365,7 @@ export default function UniversesPage() {
             >
               <span>{t.label}</span>
               <span
-                className={`rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                className={`rounded px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
                   active ? "bg-white/15 text-sky-200" : "bg-slate-100 text-slate-600"
                 }`}
               >
@@ -402,7 +402,7 @@ export default function UniversesPage() {
                   <div key={c.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
                     <div className="min-w-0">
                       <span className="font-medium text-slate-900">{c.title}</span>
-                      <span className="ml-2 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">{c.category}</span>
+                      <span className="ml-2 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">{c.category}</span>
                     </div>
                     <IdBadge id={c.display_id} />
                   </div>
@@ -463,7 +463,7 @@ export default function UniversesPage() {
                         <div className="flex flex-wrap items-center gap-2">
                           <IdBadge id={r.display_id} />
                           {parentCause && (
-                            <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                            <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600">
                               ← {parentCause.display_id}
                             </span>
                           )}
@@ -524,9 +524,9 @@ export default function UniversesPage() {
                     <div key={c.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
                       <div className="min-w-0">
                         <span className="font-medium text-slate-900">{c.control_title}</span>
-                        <span className="ml-2 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">{c.control_type}</span>
-                        {c.automation_level && <span className="ml-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">{c.automation_level}</span>}
-                        {parentCause && <span className="ml-2 font-mono text-[10px] text-slate-500">← {parentCause.display_id}</span>}
+                        <span className="ml-2 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">{c.control_type}</span>
+                        {c.automation_level && <span className="ml-1.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">{c.automation_level}</span>}
+                        {parentCause && <span className="ml-2 font-mono text-[11px] text-slate-500">← {parentCause.display_id}</span>}
                       </div>
                       <IdBadge id={c.display_id} />
                     </div>
@@ -568,7 +568,7 @@ export default function UniversesPage() {
                       <div className="min-w-0">
                         <div className="font-medium text-slate-900">{i.title}</div>
                         {i.request_description && <div className="text-[11px] text-slate-500">{i.request_description}</div>}
-                        {parentCtr && <span className="font-mono text-[10px] text-slate-500">← {parentCtr.display_id}</span>}
+                        {parentCtr && <span className="font-mono text-[11px] text-slate-500">← {parentCtr.display_id}</span>}
                       </div>
                       <IdBadge id={i.display_id} />
                     </div>
@@ -614,8 +614,8 @@ export default function UniversesPage() {
                     <div key={c.display_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] hover:bg-slate-50/60">
                       <div className="min-w-0">
                         <span className="font-medium text-slate-900">{c.step_title}</span>
-                        <span className="ml-2 rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-800">{c.test_type}</span>
-                        {parentCtr && <span className="ml-2 font-mono text-[10px] text-slate-500">← {parentCtr.display_id}</span>}
+                        <span className="ml-2 rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sky-800">{c.test_type}</span>
+                        {parentCtr && <span className="ml-2 font-mono text-[11px] text-slate-500">← {parentCtr.display_id}</span>}
                       </div>
                       <IdBadge id={c.display_id} />
                     </div>

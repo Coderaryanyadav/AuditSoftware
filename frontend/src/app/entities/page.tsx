@@ -165,10 +165,10 @@ export default function EntitiesPage() {
                     <td className="px-5 py-3 text-slate-700">{e.entity_type}</td>
                     <td className="px-5 py-3">
                       <div className="flex flex-wrap gap-1.5">
-                        {e.is_fraud_prone && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700">Fraud-prone</span>}
-                        {e.is_aml_cft && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700">AML/CFT</span>}
-                        {e.is_critical_it && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700">Core IT/System</span>}
-                        {e.is_outsourced && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700">Outsourced/BC</span>}
+                        {e.is_fraud_prone && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">Fraud-prone</span>}
+                        {e.is_aml_cft && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">AML/CFT</span>}
+                        {e.is_critical_it && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">Core IT/System</span>}
+                        {e.is_outsourced && <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">Outsourced/BC</span>}
                         {!e.is_fraud_prone && !e.is_aml_cft && !e.is_critical_it && !e.is_outsourced && <span className="text-[11px] text-slate-400">—</span>}
                       </div>
                     </td>
@@ -176,16 +176,16 @@ export default function EntitiesPage() {
                     <td className="px-5 py-3">
                       {(() => {
                         if (!e.last_closed_audit_date) {
-                          return <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">DAY1_UNAUDITED</span>;
+                          return <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-800">DAY1_UNAUDITED</span>;
                         }
                         const months = Math.floor((Date.now() - new Date(e.last_closed_audit_date).getTime()) / (1000 * 60 * 60 * 24 * 30.4375));
                         if (months >= 36) {
-                          return <span className="rounded-full border border-rose-300 bg-rose-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-rose-800">BREACH_36M</span>;
+                          return <span className="rounded-full border border-rose-300 bg-rose-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-rose-800">BREACH_36M</span>;
                         }
                         if (months >= 30) {
-                          return <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-amber-800">WATCH_{months}M</span>;
+                          return <span className="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-amber-800">WATCH_{months}M</span>;
                         }
-                        return <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">ACTIVE</span>;
+                        return <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800">ACTIVE</span>;
                       })()}
                     </td>
                   </tr>

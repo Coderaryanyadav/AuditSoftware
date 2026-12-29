@@ -131,7 +131,7 @@ export default function AuditLogsPage() {
                     >
                       <td className="px-4 py-2.5"><IdBadge id={r.display_id} /></td>
                       <td className="px-4 py-2.5 font-mono text-[11px] tabular-nums text-slate-600">{r.timestamp_ist}</td>
-                      <td className="px-4 py-2.5"><span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-blue-800">{r.action_type}</span></td>
+                      <td className="px-4 py-2.5"><span className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-blue-800">{r.action_type}</span></td>
                       <td className="px-4 py-2.5 font-mono text-[11px]"><div>{r.module_name}</div><div className="text-slate-500">{r.record_id ?? "—"}</div></td>
                       <td className="px-4 py-2.5 text-[11px]"><div>{r.actor_email}</div><div className="font-mono text-slate-500">{r.actor_role}</div></td>
                     </tr>
@@ -156,14 +156,14 @@ export default function AuditLogsPage() {
                 <div><strong>Role:</strong> {selected.actor_role}</div>
               </div>
               <div>
-                <div className="mb-1 text-[10px] font-bold uppercase text-slate-500">Old Value JSON</div>
-                <pre className="max-h-40 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[10px] text-slate-800">
+                <div className="mb-1 text-[11px] font-bold uppercase text-slate-500">Old Value JSON</div>
+                <pre className="max-h-40 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-[11px] text-slate-800">
                   {selected.old_value_json ? JSON.stringify(selected.old_value_json, null, 2) : "— (none)"}
                 </pre>
               </div>
               <div>
-                <div className="mb-1 text-[10px] font-bold uppercase text-slate-500">New Value JSON</div>
-                <pre className="max-h-48 overflow-auto rounded-lg bg-[#0F1E33] p-3 font-mono text-[10px] text-slate-100">
+                <div className="mb-1 text-[11px] font-bold uppercase text-slate-500">New Value JSON</div>
+                <pre className="max-h-48 overflow-auto rounded-lg bg-[#0F1E33] p-3 font-mono text-[11px] text-slate-100">
                   {JSON.stringify(selected.new_value_json ?? {}, null, 2)}
                 </pre>
               </div>

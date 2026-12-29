@@ -380,10 +380,10 @@ export default function AuditsWorkspacePage() {
               <button type="button" onClick={() => setViewMode("INHERENT")} className={`rounded-md px-3 py-1 font-medium ${viewMode === "INHERENT" ? "bg-white text-[#0F172A] shadow-sm" : "text-slate-600"}`}>Inherent</button>
               <button type="button" onClick={() => setViewMode("RESIDUAL")} className={`rounded-md px-3 py-1 font-medium ${viewMode === "RESIDUAL" ? "bg-white text-[#0F172A] shadow-sm" : "text-slate-600"}`}>Residual</button>
             </div>
-            <span className="font-mono text-[10px] text-slate-400">P1–P5 require Manager Sign-Off</span>
+            <span className="font-mono text-[11px] text-slate-400">P1–P5 require Manager Sign-Off</span>
           </div>
         </div>
-        <div className="mb-1.5 flex items-center justify-between font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        <div className="mb-1.5 flex items-center justify-between font-mono text-[11px] font-semibold uppercase tracking-wider text-slate-500">
           <span>Y-Axis: Magnitude (3 = High → 1 = Low)</span>
           <span>X-Axis: Frequency (1 = Low → 3 = High)</span>
         </div>
@@ -394,7 +394,7 @@ export default function AuditsWorkspacePage() {
                 <span className={`text-xs font-bold ${c.zone === "PINK" ? "text-rose-800" : "text-slate-800"}`}>{c.key}</span>
                 <span className="text-base font-bold tabular-nums text-[#0F172A]">{countForCell(c.key)}</span>
               </div>
-              <div className="mt-1 font-mono text-[10px] text-slate-500">{c.label}</div>
+              <div className="mt-1 font-mono text-[11px] text-slate-500">{c.label}</div>
             </div>
           ))}
         </div>
@@ -404,7 +404,7 @@ export default function AuditsWorkspacePage() {
         <form onSubmit={addInlineRisk} className="mb-4 grid gap-2 rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm sm:grid-cols-8">
           <input disabled={isFinalized} required value={riskTitle} onChange={(e) => setRiskTitle(e.target.value)} placeholder="+ Inline RSK Title (promotes to Master)" className="h-9 rounded-lg border border-slate-300 px-3 text-xs disabled:bg-slate-50 sm:col-span-2" />
           {[ [p1, setP1, "Fin"], [p2, setP2, "Reg"], [p3, setP3, "Ops"], [p4, setP4, "Rep"], [p5, setP5, "Cust"], [freq, setFreq, "Freq"] ].map(([v, s, lbl]) => (
-            <label key={lbl as string} className="flex items-center gap-1 text-[10px] font-semibold uppercase text-slate-500">
+            <label key={lbl as string} className="flex items-center gap-1 text-[11px] font-semibold uppercase text-slate-500">
               {lbl as string}
               <select disabled={isFinalized} value={v as number} onChange={(e) => (s as (n: number) => void)(Number(e.target.value))} className="h-9 w-full rounded-lg border border-slate-300 bg-white px-1.5 text-xs text-slate-900 disabled:bg-slate-50">
                 <option value={1}>1</option><option value={2}>2</option><option value={3}>3</option>
@@ -462,13 +462,13 @@ export default function AuditsWorkspacePage() {
                   <td className="px-5 py-2.5 font-mono tabular-nums">{r.residual_matrix_cell ? `${r.residual_matrix_cell} (${r.residual_risk_score})` : "—"}</td>
                   <td className="px-5 py-2.5">
                     {r.manager_signed_off ? (
-                      <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800">SIGNED</span>
+                      <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800">SIGNED</span>
                     ) : r.inherent_matrix_cell.startsWith("P") ? (
                       <button disabled={isFinalized} type="button" onClick={() => signOff(r.id)} className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
                         Manager Sign-Off
                       </button>
                     ) : (
-                      <span className="font-mono text-[10px] text-slate-400">N/A (S-Zone)</span>
+                      <span className="font-mono text-[11px] text-slate-400">N/A (S-Zone)</span>
                     )}
                   </td>
                 </tr>
@@ -491,7 +491,7 @@ export default function AuditsWorkspacePage() {
                       <span className="font-mono font-semibold text-[#0F172A]">{ind.display_id}</span> · {ind.title}
                       <div className="text-[11px] text-slate-500">{ind.spoc_email}{ind.evidence_file_name ? ` · ✓ ${ind.evidence_file_name}` : ""}</div>
                     </div>
-                    <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-700">{ind.status}</span>
+                    <span className="rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">{ind.status}</span>
                   </div>
                 ))}
               </div>
@@ -516,9 +516,9 @@ export default function AuditsWorkspacePage() {
                         <div className="min-w-0">
                           <span className="font-mono font-semibold text-[#0F172A]">{chk.display_id}</span> [{chk.test_type}] · {chk.step_title}
                         </div>
-                        <span className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold ${chk.result === "PASS" ? "bg-emerald-100 text-emerald-800" : chk.result === "FAIL" ? "bg-rose-100 text-rose-800" : "bg-slate-200 text-slate-700"}`}>{chk.result}</span>
+                        <span className={`rounded px-2 py-0.5 font-mono text-[11px] font-bold ${chk.result === "PASS" ? "bg-emerald-100 text-emerald-800" : chk.result === "FAIL" ? "bg-rose-100 text-rose-800" : "bg-slate-200 text-slate-700"}`}>{chk.result}</span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
                         <label className="flex items-center gap-1 text-slate-600">
                           Pop
                           <input disabled={isFinalized} type="number" min={0} value={d.population_size} onChange={(e) => setChkDrafts((p) => ({ ...p, [chk.id]: { ...d, population_size: Math.max(0, Number.parseInt(e.target.value, 10) || 0) } }))} className="h-7 w-14 rounded border border-slate-300 bg-white px-1.5" />
@@ -537,7 +537,7 @@ export default function AuditsWorkspacePage() {
                           <option value="FAIL">FAIL</option>
                           <option value="NA">NA</option>
                         </select>
-                        <button disabled={isFinalized} type="button" onClick={() => saveChecklist(chk.id)} className="h-7 rounded bg-[#0F1E33] px-2.5 font-sans text-[10px] font-semibold text-white hover:bg-[#1E324B] disabled:cursor-not-allowed disabled:opacity-50">
+                        <button disabled={isFinalized} type="button" onClick={() => saveChecklist(chk.id)} className="h-7 rounded bg-[#0F1E33] px-2.5 font-sans text-[11px] font-semibold text-white hover:bg-[#1E324B] disabled:cursor-not-allowed disabled:opacity-50">
                           Save
                         </button>
                       </div>
@@ -560,9 +560,9 @@ export default function AuditsWorkspacePage() {
             <div className="mt-2.5 space-y-1.5">
               {notes.map((n) => (
                 <div key={n.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-xs">
-                  <span>{n.note_text} <span className="font-mono text-[10px] text-slate-400">({n.status})</span></span>
+                  <span>{n.note_text} <span className="font-mono text-[11px] text-slate-400">({n.status})</span></span>
                   {n.status === "OPEN" && (
-                    <button type="button" onClick={() => resolveNote(n.id)} className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">Resolve</button>
+                    <button type="button" onClick={() => resolveNote(n.id)} className="rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">Resolve</button>
                   )}
                 </div>
               ))}

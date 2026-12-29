@@ -176,7 +176,7 @@ export default function IngestionPage() {
         title="Upload Circulars → Auto Library Suggestions"
         code="ING-YYYY-000000001"
         subtitle="Multi-line clause grouping, Domain [A–Z] auto-tagging, duplicate similarity check, bulk review, and full STD → CAU → RSK → CTR → IND → CHK editing."
-        actions={<span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-mono text-[10px] font-bold text-emerald-800">STRICT_MAKER_CHECKER</span>}
+        actions={<span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-mono text-[11px] font-bold text-emerald-800">STRICT_MAKER_CHECKER</span>}
       />
       {error && <div role="alert" className="mb-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">{error}</div>}
       {msg && <div role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-800">{msg}</div>}
@@ -213,12 +213,12 @@ export default function IngestionPage() {
                   <div className="flex flex-wrap items-center gap-2.5">
                     <IdBadge id={r.display_id} />
                     <span className="text-xs font-bold text-[#0F172A]">{r.framework_name}</span>
-                    <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[10px] text-slate-600">{r.staging_items.length} suggestion(s)</span>
+                    <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] text-slate-600">{r.staging_items.length} suggestion(s)</span>
                     {r.uploaded_by_email && (
-                      <span className="text-[10px] text-slate-500">by {r.uploaded_by_email}</span>
+                      <span className="text-[11px] text-slate-500">by {r.uploaded_by_email}</span>
                     )}
                     {r.uploaded_by_email && currentEmail && r.uploaded_by_email.toLowerCase() === currentEmail.toLowerCase() && (
-                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
                         Needs another approver (Maker-Checker)
                       </span>
                     )}
@@ -242,11 +242,11 @@ export default function IngestionPage() {
                               {!locked && (
                                 <input type="checkbox" checked={selectedIds.includes(it.id)} onChange={() => toggleSelect(it.id)} className="h-3.5 w-3.5 accent-[#0F2540]" />
                               )}
-                              <span className="rounded bg-[#0F2540] px-2 py-0.5 font-mono text-[10px] font-semibold text-white">{it.clause_number}</span>
-                              {d.domain_code && <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-700">[{d.domain_code}]</span>}
-                              <span className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${statusCls(it.status)}`}>{it.status}</span>
+                              <span className="rounded bg-[#0F2540] px-2 py-0.5 font-mono text-[11px] font-semibold text-white">{it.clause_number}</span>
+                              {d.domain_code && <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-indigo-700">[{d.domain_code}]</span>}
+                              <span className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold ${statusCls(it.status)}`}>{it.status}</span>
                               {sim > 0 && (
-                                <span className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${sim >= 60 ? "border-amber-300 bg-amber-50 text-amber-800" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
+                                <span className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold ${sim >= 60 ? "border-amber-300 bg-amber-50 text-amber-800" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
                                   {sim}% similar{d.similar_control_ref ? ` · ${d.similar_control_ref}` : ""}
                                 </span>
                               )}
@@ -255,23 +255,23 @@ export default function IngestionPage() {
                               <div className="flex flex-wrap items-center gap-1.5">
                                 {isEditing ? (
                                   <>
-                                    <button type="button" disabled={busyItem === it.id} onClick={() => onSaveEdit(it.id)} className="rounded-md bg-[#0F2540] px-2.5 py-1 text-[10px] font-semibold text-white">Save</button>
-                                    <button type="button" onClick={() => setEditingItem(null)} className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] text-slate-600">Cancel</button>
+                                    <button type="button" disabled={busyItem === it.id} onClick={() => onSaveEdit(it.id)} className="rounded-md bg-[#0F2540] px-2.5 py-1 text-[11px] font-semibold text-white">Save</button>
+                                    <button type="button" onClick={() => setEditingItem(null)} className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600">Cancel</button>
                                   </>
                                 ) : (
-                                  <button type="button" onClick={() => { setEditingItem(it.id); setEditDraft({ ...(it.draft_crcic_json || {}) }); }} className="rounded-md border border-slate-200 px-2.5 py-1 text-[10px] font-semibold text-slate-700 hover:bg-slate-50">Edit</button>
+                                  <button type="button" onClick={() => { setEditingItem(it.id); setEditDraft({ ...(it.draft_crcic_json || {}) }); }} className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50">Edit</button>
                                 )}
                                 <button
                                   type="button"
                                   disabled={busyItem === it.id || (!!r.uploaded_by_email && !!currentEmail && r.uploaded_by_email.toLowerCase() === currentEmail.toLowerCase())}
                                   title={r.uploaded_by_email && currentEmail && r.uploaded_by_email.toLowerCase() === currentEmail.toLowerCase() ? "Maker-Checker: another Audit_Manager or HIA_CAE must approve" : "Approve & add full chain to Library"}
                                   onClick={() => onCommit(it.id)}
-                                  className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+                                  className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
                                 >
                                   Approve & Add
                                 </button>
-                                <button type="button" disabled={busyItem === it.id} onClick={() => onSetStatus(it.id, "MERGED_EXISTING")} className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[10px] font-semibold text-sky-800">Merge</button>
-                                <button type="button" disabled={busyItem === it.id} onClick={() => onSetStatus(it.id, "MARKED_NA")} className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] text-slate-600">N/A</button>
+                                <button type="button" disabled={busyItem === it.id} onClick={() => onSetStatus(it.id, "MERGED_EXISTING")} className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-semibold text-sky-800">Merge</button>
+                                <button type="button" disabled={busyItem === it.id} onClick={() => onSetStatus(it.id, "MARKED_NA")} className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] text-slate-600">N/A</button>
                               </div>
                             )}
                           </div>
@@ -289,10 +289,10 @@ export default function IngestionPage() {
                               <div className="flex items-center justify-between font-bold text-[#0F2540]">
                                 <span>CAU · Cause</span>
                                 {isEditing ? (
-                                  <select value={d.cause_category || "PROCESS"} onChange={(e) => setEditDraft({ ...editDraft, cause_category: e.target.value })} className="rounded border px-1 py-0.5 text-[10px] font-normal">
+                                  <select value={d.cause_category || "PROCESS"} onChange={(e) => setEditDraft({ ...editDraft, cause_category: e.target.value })} className="rounded border px-1 py-0.5 text-[11px] font-normal">
                                     {["SYSTEM_IT", "PROCESS", "PEOPLE", "BC_VENDOR", "GOVERNANCE"].map((c) => <option key={c} value={c}>{c}</option>)}
                                   </select>
-                                ) : <span className="font-mono text-[9px] text-slate-500">{d.cause_category}</span>}
+                                ) : <span className="font-mono text-[11px] text-slate-500">{d.cause_category}</span>}
                               </div>
                               {isEditing ? <input value={d.cause_title || ""} onChange={(e) => setEditDraft({ ...editDraft, cause_title: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" /> : <div className="text-slate-700">{d.cause_title}</div>}
                             </div>
@@ -301,7 +301,7 @@ export default function IngestionPage() {
                               {isEditing ? (
                                 <>
                                   <input value={d.risk_event || ""} onChange={(e) => setEditDraft({ ...editDraft, risk_event: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" placeholder="Risk event" />
-                                  <textarea rows={2} value={d.potential_consequence || ""} onChange={(e) => setEditDraft({ ...editDraft, potential_consequence: e.target.value })} className="w-full rounded border px-2 py-1 text-[10px]" placeholder="Consequence" />
+                                  <textarea rows={2} value={d.potential_consequence || ""} onChange={(e) => setEditDraft({ ...editDraft, potential_consequence: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" placeholder="Consequence" />
                                 </>
                               ) : <div className="text-slate-700">{d.risk_event}</div>}
                             </div>
@@ -310,19 +310,19 @@ export default function IngestionPage() {
                                 <span>CTR · Control</span>
                                 {isEditing ? (
                                   <div className="flex gap-1">
-                                    <select value={d.control_type || "PREVENTIVE"} onChange={(e) => setEditDraft({ ...editDraft, control_type: e.target.value })} className="rounded border px-1 py-0.5 text-[9px] font-normal">
+                                    <select value={d.control_type || "PREVENTIVE"} onChange={(e) => setEditDraft({ ...editDraft, control_type: e.target.value })} className="rounded border px-1 py-0.5 text-[11px] font-normal">
                                       {["PREVENTIVE", "DETECTIVE", "CORRECTIVE"].map((x) => <option key={x} value={x}>{x}</option>)}
                                     </select>
-                                    <select value={d.automation_level || "MANUAL"} onChange={(e) => setEditDraft({ ...editDraft, automation_level: e.target.value })} className="rounded border px-1 py-0.5 text-[9px] font-normal">
+                                    <select value={d.automation_level || "MANUAL"} onChange={(e) => setEditDraft({ ...editDraft, automation_level: e.target.value })} className="rounded border px-1 py-0.5 text-[11px] font-normal">
                                       {["MANUAL", "SEMI_AUTOMATED", "AUTOMATED"].map((x) => <option key={x} value={x}>{x}</option>)}
                                     </select>
                                   </div>
-                                ) : <span className="font-mono text-[9px] text-slate-500">{d.control_type} / {d.automation_level}</span>}
+                                ) : <span className="font-mono text-[11px] text-slate-500">{d.control_type} / {d.automation_level}</span>}
                               </div>
                               {isEditing ? (
                                 <>
                                   <input value={d.control_title || ""} onChange={(e) => setEditDraft({ ...editDraft, control_title: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" />
-                                  <textarea rows={2} value={d.control_description || ""} onChange={(e) => setEditDraft({ ...editDraft, control_description: e.target.value })} className="w-full rounded border px-2 py-1 text-[10px]" />
+                                  <textarea rows={2} value={d.control_description || ""} onChange={(e) => setEditDraft({ ...editDraft, control_description: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" />
                                 </>
                               ) : <div className="text-slate-700">{d.control_title}</div>}
                             </div>
@@ -331,7 +331,7 @@ export default function IngestionPage() {
                               {isEditing ? (
                                 <>
                                   <input value={d.indent_title || ""} onChange={(e) => setEditDraft({ ...editDraft, indent_title: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" />
-                                  <textarea rows={2} value={d.indent_description || ""} onChange={(e) => setEditDraft({ ...editDraft, indent_description: e.target.value })} className="w-full rounded border px-2 py-1 text-[10px]" />
+                                  <textarea rows={2} value={d.indent_description || ""} onChange={(e) => setEditDraft({ ...editDraft, indent_description: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" />
                                 </>
                               ) : <div className="text-slate-700">{d.indent_title}</div>}
                             </div>
@@ -339,15 +339,15 @@ export default function IngestionPage() {
                               <div className="flex items-center justify-between font-bold text-[#0F2540]">
                                 <span>CHK · Checklist</span>
                                 {isEditing ? (
-                                  <select value={d.test_type || "TOE"} onChange={(e) => setEditDraft({ ...editDraft, test_type: e.target.value })} className="rounded border px-1 py-0.5 text-[10px] font-normal">
+                                  <select value={d.test_type || "TOE"} onChange={(e) => setEditDraft({ ...editDraft, test_type: e.target.value })} className="rounded border px-1 py-0.5 text-[11px] font-normal">
                                     <option value="TOD">TOD</option><option value="TOE">TOE</option>
                                   </select>
-                                ) : <span className="font-mono text-[9px] text-slate-500">{d.test_type}</span>}
+                                ) : <span className="font-mono text-[11px] text-slate-500">{d.test_type}</span>}
                               </div>
                               {isEditing ? (
                                 <>
                                   <input value={d.checklist_title || ""} onChange={(e) => setEditDraft({ ...editDraft, checklist_title: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" />
-                                  <textarea rows={2} value={d.test_procedure || ""} onChange={(e) => setEditDraft({ ...editDraft, test_procedure: e.target.value })} className="w-full rounded border px-2 py-1 text-[10px]" />
+                                  <textarea rows={2} value={d.test_procedure || ""} onChange={(e) => setEditDraft({ ...editDraft, test_procedure: e.target.value })} className="w-full rounded border px-2 py-1 text-[11px]" />
                                 </>
                               ) : <div className="text-slate-700">{d.checklist_title}</div>}
                             </div>
@@ -355,9 +355,9 @@ export default function IngestionPage() {
 
                           {it.committed_ids_json && Object.keys(it.committed_ids_json).length > 0 && (
                             <div className="flex flex-wrap gap-1.5 pt-1">
-                              <span className="text-[10px] font-semibold text-emerald-700">Committed:</span>
+                              <span className="text-[11px] font-semibold text-emerald-700">Committed:</span>
                               {Object.entries(it.committed_ids_json).map(([k, v]) => (
-                                <span key={k} className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-800">{v}</span>
+                                <span key={k} className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[11px] text-emerald-800">{v}</span>
                               ))}
                             </div>
                           )}

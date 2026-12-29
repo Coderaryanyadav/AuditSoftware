@@ -140,7 +140,7 @@ export function EntityDetailDrawer({
                   ) : (
                     <ScoreChip value={val} />
                   )}
-                  <span className="font-mono text-[10px] tabular-nums text-slate-500">
+                  <span className="font-mono text-[11px] tabular-nums text-slate-500">
                     {p.weight_pct} · +{contrib}
                   </span>
                 </div>

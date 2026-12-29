@@ -183,11 +183,10 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
           <p className="text-[11px] text-slate-500">{subtitle}</p>
         </div>
         <span
-          className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-            sumVal === 100
+          className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${sumVal === 100
               ? "border-emerald-200 bg-emerald-50 text-emerald-700"
               : "border-red-200 bg-red-50 text-red-700"
-          }`}
+            }`}
         >
           Total Weight: {sumVal}% {sumVal === 100 ? "✓" : "(must equal 100%)"}
         </span>
@@ -397,7 +396,7 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
           </div>
           <div className="overflow-x-auto p-4">
             <div className="grid min-w-[540px] grid-cols-[120px_repeat(3,minmax(0,1fr))] gap-2.5">
-              <div className="flex items-end pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+              <div className="flex items-end pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 Inherent \ Control
               </div>
               {["Low (L)", "Medium (M)", "High (H)"].map((lbl) => (
@@ -426,7 +425,7 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
                             <select
                               value={mc.code}
                               onChange={(e) => updateMatrixCell(ck, "code", e.target.value)}
-                              className="h-6 rounded border border-slate-300 bg-white px-1 font-mono text-[10px] font-semibold text-slate-900"
+                              className="h-6 rounded border border-slate-300 bg-white px-1 font-mono text-[11px] font-semibold text-slate-900"
                             >
                               {ratingCodes.map((code) => (
                                 <option key={code} value={code}>{code}</option>
@@ -444,7 +443,7 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
                             <select
                               value={mc.cycle_months}
                               onChange={(e) => updateMatrixCell(ck, "cycle_months", Number(e.target.value))}
-                              className="h-6 rounded border border-slate-300 bg-white px-1 text-[10px] text-slate-900"
+                              className="h-6 rounded border border-slate-300 bg-white px-1 text-[11px] text-slate-900"
                             >
                               {cycleOptions.map((m) => (
                                 <option key={m} value={m}>{m}m cycle</option>
@@ -455,7 +454,7 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
                               {mc.cycle_months}m{mc.code === "EH" ? " · 100% test" : ""}
                             </span>
                           )}
-                          <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 tabular-nums">
+                          <span className="rounded-full bg-white/80 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums">
                             {cnt} {cnt === 1 ? "entity" : "entities"}
                           </span>
                         </div>

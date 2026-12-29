@@ -275,7 +275,7 @@ export default function RiskAssessmentPage() {
           {/* Top selector bar */}
           <div className="grid gap-2 border-b border-slate-300 bg-slate-50 p-2.5 sm:grid-cols-12">
             <div className="sm:col-span-4">
-              <label className="block text-[10px] font-bold uppercase text-slate-600">Auditable Entity</label>
+              <label className="block text-[11px] font-bold uppercase text-slate-600">Auditable Entity</label>
               <select
                 value={entityId}
                 onChange={(e) => {
@@ -293,7 +293,7 @@ export default function RiskAssessmentPage() {
               </select>
             </div>
             <div className="sm:col-span-4">
-              <label className="block text-[10px] font-bold uppercase text-slate-600">Methodology (MTH)</label>
+              <label className="block text-[11px] font-bold uppercase text-slate-600">Methodology (MTH)</label>
               <select
                 value={mthId}
                 onChange={(e) => {
@@ -310,7 +310,7 @@ export default function RiskAssessmentPage() {
               </select>
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-[10px] font-bold uppercase text-slate-600">Financial Year</label>
+              <label className="block text-[11px] font-bold uppercase text-slate-600">Financial Year</label>
               <input
                 type="text"
                 required
@@ -350,15 +350,15 @@ export default function RiskAssessmentPage() {
           <div className="overflow-x-auto">
             <table className="min-w-full border-collapse text-xs">
               <thead>
-                <tr className="bg-[#1B365D] text-left text-[10px] font-bold uppercase tracking-wide text-white">
-                  <th className="w-10 border border-slate-400 px-2 py-1.5">#</th>
-                  <th className="border border-slate-400 px-2 py-1.5">Parameter</th>
-                  <th className="w-24 border border-slate-400 px-2 py-1.5">RBI Ref</th>
-                  <th className="w-24 border border-slate-400 px-2 py-1.5">Axis</th>
-                  <th className="w-20 border border-slate-400 px-2 py-1.5 text-right">Weight %</th>
-                  <th className="w-36 border border-slate-400 px-2 py-1.5">Score (1–3)</th>
-                  <th className="w-24 border border-slate-400 px-2 py-1.5 text-right">Weighted</th>
-                  <th className="w-64 border border-slate-400 px-2 py-1.5">Notes / Raw Fact</th>
+                <tr className="bg-[#F8FAFC] text-left text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <th className="w-10 border border-slate-200 px-2 py-2">#</th>
+                  <th className="border border-slate-200 px-2 py-2">Parameter</th>
+                  <th className="w-24 border border-slate-200 px-2 py-2">RBI Ref</th>
+                  <th className="w-24 border border-slate-200 px-2 py-2">Axis</th>
+                  <th className="w-20 border border-slate-200 px-2 py-2 text-right">Weight %</th>
+                  <th className="w-36 border border-slate-200 px-2 py-2">Score (1–3)</th>
+                  <th className="w-24 border border-slate-200 px-2 py-2 text-right">Weighted</th>
+                  <th className="w-64 border border-slate-200 px-2 py-2">Notes / Raw Fact</th>
                 </tr>
               </thead>
               <tbody>
@@ -366,28 +366,28 @@ export default function RiskAssessmentPage() {
                   const lockedDay1 = !activeEnt?.last_closed_audit_date && (p.param_number === 1 || p.param_number === 7);
                   const rowBg =
                     p.axis === "INHERENT"
-                      ? "bg-[#E6F4EA]/35"
+                      ? "bg-white border-l-2 border-l-emerald-600"
                       : p.axis === "CONTROL"
-                      ? "bg-[#EBF8FF]/45"
+                      ? "bg-white border-l-2 border-l-blue-600"
                       : "bg-slate-50";
                   return (
                     <tr key={p.param_number} className={rowBg}>
-                      <td className="border border-slate-300 px-2 py-1 font-mono tabular-nums text-slate-700">
+                      <td className="border border-slate-200 px-2 py-1.5 font-mono tabular-nums text-slate-700">
                         P{p.param_number}
                       </td>
-                      <td className="border border-slate-300 px-2 py-1 font-medium text-slate-900">
+                      <td className="border border-slate-200 px-2 py-1.5 font-medium text-slate-900">
                         {p.parameter_name}
                       </td>
-                      <td className="border border-slate-300 px-2 py-1 font-mono text-[11px] text-slate-600">
+                      <td className="border border-slate-200 px-2 py-1.5 font-mono text-[11px] text-slate-600">
                         {p.rbi_reference ?? `Para 22(${p.param_number})`}
                       </td>
-                      <td className="border border-slate-300 px-2 py-1 font-mono text-[11px] font-semibold text-slate-800">
+                      <td className="border border-slate-200 px-2 py-1.5 font-mono text-[11px] font-semibold text-slate-700">
                         {p.axis}
                       </td>
-                      <td className="border border-slate-300 px-2 py-1 text-right font-mono tabular-nums text-slate-900">
+                      <td className="border border-slate-200 px-2 py-1.5 text-right font-mono tabular-nums text-slate-900">
                         {p.weightage_pct}%
                       </td>
-                      <td className="border border-slate-300 bg-[#FFFBEB] px-1.5 py-1">
+                      <td className="border border-slate-200 bg-slate-50/70 px-1.5 py-1.5">
                         {lockedDay1 ? (
                           <span className="font-mono text-[11px] font-bold text-amber-900">3 (Day-1 Default)</span>
                         ) : (
@@ -430,22 +430,22 @@ export default function RiskAssessmentPage() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-300 bg-slate-50 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-4">
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-bold uppercase text-slate-600">Inherent</span>
-                <span className="font-mono font-bold tabular-nums text-[#1E4E3D]">
+                <span className="text-[11px] font-semibold uppercase text-slate-600">Inherent</span>
+                <span className="font-mono font-bold tabular-nums text-emerald-700">
                   {preview?.inherent_numeric_score ?? "—"}
                 </span>
                 {preview && <RatingBadge rating={preview.inherent_rating} />}
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-bold uppercase text-slate-600">Control</span>
-                <span className="font-mono font-bold tabular-nums text-[#1A365D]">
+                <span className="text-[11px] font-semibold uppercase text-slate-600">Control</span>
+                <span className="font-mono font-bold tabular-nums text-blue-700">
                   {preview?.control_numeric_score ?? "—"}
                 </span>
                 {preview && <RatingBadge rating={preview.control_rating} />}
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-bold uppercase text-slate-600">Matrix</span>
-                <span className="font-mono font-bold text-[#4A2545]">
+                <span className="text-[11px] font-semibold uppercase text-slate-600">Matrix</span>
+                <span className="font-mono font-bold text-slate-900">
                   {preview ? `Cell ${preview.matrix_cell}` : "—"}
                 </span>
                 {preview && <RatingBadge rating={preview.composite_rating} />}
@@ -457,7 +457,7 @@ export default function RiskAssessmentPage() {
                 Trend: <strong>{preview ? `${preview.inherent_trend}/${preview.control_trend}` : "—"}</strong>
               </div>
               {preview?.escalated_to_cell_c && (
-                <span className="border border-rose-300 bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-800">
+                <span className="border border-rose-300 bg-rose-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-rose-800">
                   ESCALATED → CELL C
                 </span>
               )}
@@ -468,7 +468,7 @@ export default function RiskAssessmentPage() {
             <button
               type="submit"
               disabled={saving || !activeMth.weights_valid || activeMth.status !== "ACB_APPROVED_LOCKED"}
-              className="h-8 border border-[#1B365D] bg-[#1B365D] px-3.5 text-xs font-semibold text-white hover:bg-[#0F2540] disabled:opacity-40"
+              className="h-8 rounded-md bg-[#0F172A] px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
             >
               {saving ? "Saving…" : "Calculate & Save ERA"}
             </button>
@@ -478,61 +478,61 @@ export default function RiskAssessmentPage() {
 
       {/* Optional collapsible Sheet 2 Reference (Methodology_Thresholds) */}
       {showRef && activeMth && (
-        <div className="mb-4 border border-slate-300 bg-white">
-          <div className="border-b border-slate-300 bg-[#1B365D] px-3 py-1.5 text-[11px] font-bold uppercase text-white">
+        <div className="mb-4 overflow-hidden rounded-lg border border-slate-200 bg-white">
+          <div className="border-b border-slate-200 bg-[#F8FAFC] px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-700">
             Sheet 2: Methodology Thresholds &amp; 9-Cell Risk Exposure Matrix
           </div>
           <div className="grid gap-3 p-3 md:grid-cols-2">
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-100 text-left text-[10px] font-bold uppercase text-slate-700">
-                  <th className="border border-slate-300 px-2 py-1">Weighted Score Range</th>
-                  <th className="border border-slate-300 px-2 py-1">Axis Rating</th>
+                <tr className="bg-[#F8FAFC] text-left text-[11px] font-semibold uppercase text-slate-600">
+                  <th className="border border-slate-200 px-2 py-1.5">Weighted Score Range</th>
+                  <th className="border border-slate-200 px-2 py-1.5">Axis Rating</th>
                 </tr>
               </thead>
               <tbody className="font-mono tabular-nums">
                 <tr>
-                  <td className="border border-slate-300 px-2 py-1">1.00 – {activeMth.cutoff_low_max}</td>
-                  <td className="border border-slate-300 px-2 py-1">Low (L)</td>
+                  <td className="border border-slate-200 px-2 py-1.5">1.00 – {activeMth.cutoff_low_max}</td>
+                  <td className="border border-slate-200 px-2 py-1.5">Low (L)</td>
                 </tr>
                 <tr>
-                  <td className="border border-slate-300 px-2 py-1">&gt; {activeMth.cutoff_low_max} – {activeMth.cutoff_medium_max}</td>
-                  <td className="border border-slate-300 px-2 py-1">Medium (M)</td>
+                  <td className="border border-slate-200 px-2 py-1.5">&gt; {activeMth.cutoff_low_max} – {activeMth.cutoff_medium_max}</td>
+                  <td className="border border-slate-200 px-2 py-1.5">Medium (M)</td>
                 </tr>
                 <tr>
-                  <td className="border border-slate-300 px-2 py-1">&gt; {activeMth.cutoff_medium_max} – 3.00</td>
-                  <td className="border border-slate-300 px-2 py-1">High (H)</td>
+                  <td className="border border-slate-200 px-2 py-1.5">&gt; {activeMth.cutoff_medium_max} – 3.00</td>
+                  <td className="border border-slate-200 px-2 py-1.5">High (H)</td>
                 </tr>
               </tbody>
             </table>
 
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="bg-[#4A2545] text-left text-[10px] font-bold uppercase text-white">
-                  <th className="border border-slate-400 px-2 py-1">Inherent \ Control</th>
-                  <th className="border border-slate-400 px-2 py-1">Low (L)</th>
-                  <th className="border border-slate-400 px-2 py-1">Medium (M)</th>
-                  <th className="border border-slate-400 px-2 py-1">High (H)</th>
+                <tr className="bg-[#F8FAFC] text-left text-[11px] font-semibold uppercase text-slate-600">
+                  <th className="border border-slate-200 px-2 py-1.5">Inherent \ Control</th>
+                  <th className="border border-slate-200 px-2 py-1.5">Low (L)</th>
+                  <th className="border border-slate-200 px-2 py-1.5">Medium (M)</th>
+                  <th className="border border-slate-200 px-2 py-1.5">High (H)</th>
                 </tr>
               </thead>
               <tbody className="font-mono text-[11px]">
                 <tr>
-                  <td className="border border-slate-300 bg-slate-50 px-2 py-1 font-bold">High (H)</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell A: H</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell B: VH</td>
-                  <td className="border border-slate-300 px-2 py-1 font-bold text-rose-800">Cell C: EH</td>
+                  <td className="border border-slate-200 bg-[#F8FAFC] px-2 py-1.5 font-semibold text-slate-700">High (H)</td>
+                  <td className="border border-slate-200 bg-amber-50/70 px-2 py-1.5 text-amber-800">Cell A: H</td>
+                  <td className="border border-slate-200 bg-rose-50/70 px-2 py-1.5 text-rose-700">Cell B: VH</td>
+                  <td className="border border-slate-200 bg-red-50 px-2 py-1.5 font-bold text-red-700">Cell C: EH</td>
                 </tr>
                 <tr>
-                  <td className="border border-slate-300 bg-slate-50 px-2 py-1 font-bold">Medium (M)</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell D: M</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell E: H</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell F: VH</td>
+                  <td className="border border-slate-200 bg-[#F8FAFC] px-2 py-1.5 font-semibold text-slate-700">Medium (M)</td>
+                  <td className="border border-slate-200 bg-sky-50/70 px-2 py-1.5 text-sky-800">Cell D: M</td>
+                  <td className="border border-slate-200 bg-amber-50/70 px-2 py-1.5 text-amber-800">Cell E: H</td>
+                  <td className="border border-slate-200 bg-rose-50/70 px-2 py-1.5 text-rose-700">Cell F: VH</td>
                 </tr>
                 <tr>
-                  <td className="border border-slate-300 bg-slate-50 px-2 py-1 font-bold">Low (L)</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell G: L</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell H: M</td>
-                  <td className="border border-slate-300 px-2 py-1">Cell I: H</td>
+                  <td className="border border-slate-200 bg-[#F8FAFC] px-2 py-1.5 font-semibold text-slate-700">Low (L)</td>
+                  <td className="border border-slate-200 bg-emerald-50/70 px-2 py-1.5 text-emerald-700">Cell G: L</td>
+                  <td className="border border-slate-200 bg-sky-50/70 px-2 py-1.5 text-sky-800">Cell H: M</td>
+                  <td className="border border-slate-200 bg-amber-50/70 px-2 py-1.5 text-amber-800">Cell I: H</td>
                 </tr>
               </tbody>
             </table>
@@ -547,7 +547,7 @@ export default function RiskAssessmentPage() {
         </div>
         <table className="min-w-full border-collapse text-xs">
           <thead>
-            <tr className="bg-slate-50 text-left text-[10px] font-bold uppercase text-slate-600">
+            <tr className="bg-slate-50 text-left text-[11px] font-bold uppercase text-slate-600">
               <th className="border-b border-slate-300 px-3 py-1.5">ERA ID</th>
               <th className="border-b border-slate-300 px-3 py-1.5">Entity</th>
               <th className="border-b border-slate-300 px-3 py-1.5">FY</th>

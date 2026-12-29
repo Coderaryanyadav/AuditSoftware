@@ -3,33 +3,33 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #e9eef4;
+  --bg-canvas: #f1f5f9;
   --bg-surface: #ffffff;
-  --border-subtle: #cbd5e1;
-  --sidebar-bg: #0b1728;
-  --sidebar-active: #1b314d;
+  --border-subtle: #e2e8f0;
+  --sidebar-bg: #0a1628;
+  --sidebar-active: #16263d;
   --ink-primary: #0f172a;
   --ink-secondary: #334155;
-  --ink-muted: #475569;
-  --risk-c-bg: #fee2e2;
-  --risk-c-border: #fca5a5;
-  --risk-c-text: #7f1d1d;
-  --risk-bf-bg: #fce7f3;
-  --risk-bf-border: #f9a8d4;
-  --risk-bf-text: #831843;
-  --risk-aei-bg: #ffedd5;
-  --risk-aei-border: #fdba74;
-  --risk-aei-text: #7c2d12;
-  --risk-dh-bg: #fef9c3;
-  --risk-dh-border: #fde047;
-  --risk-dh-text: #713f12;
-  --risk-g-bg: #ccfbf1;
-  --risk-g-border: #5eead4;
-  --risk-g-text: #134e4a;
+  --ink-muted: #64748b;
+  --risk-c-bg: #fef2f2;
+  --risk-c-border: #fecaca;
+  --risk-c-text: #b91c1c;
+  --risk-bf-bg: #fff1f2;
+  --risk-bf-border: #fecdd3;
+  --risk-bf-text: #be123c;
+  --risk-aei-bg: #fffbeb;
+  --risk-aei-border: #fde68a;
+  --risk-aei-text: #92400e;
+  --risk-dh-bg: #f0f9ff;
+  --risk-dh-border: #bae6fd;
+  --risk-dh-text: #0369a1;
+  --risk-g-bg: #ecfdf5;
+  --risk-g-border: #a7f3d0;
+  --risk-g-text: #047857;
 }
 
 html {
-  font-size: 17px;
+  font-size: 15px;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -37,13 +37,13 @@ html {
 body {
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
-  line-height: 1.55;
+  line-height: 1.5;
 }
 
 @layer utilities {
-  /* Sharper light-mode borders (scoped in @layer so Tailwind hover:/focus: cascade stays intact) */
+  /* Unify legacy border utility to the institutional slate-200 token */
   .border-\[\#E5E9F0\] {
-    border-color: #cbd5e1;
+    border-color: #e2e8f0;
   }
 }
 

@@ -363,7 +363,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           return (
             <div key={grp} className={gi > 0 ? "mt-4" : ""}>
               {!isCompact ? (
-                <div className="mb-1.5 px-2.5 text-[10px] font-semibold tracking-[0.14em] text-slate-500">
+                <div className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-[0.14em] text-slate-500">
                   {grp}
                 </div>
               ) : (
@@ -427,7 +427,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <div className="truncate text-[12px] font-medium text-slate-100">{email ?? "—"}</div>
                 <div className="mt-0.5 flex items-center gap-1.5">
                   <span className={`h-1.5 w-1.5 rounded-full ${isTtlWarning ? "bg-amber-400" : "bg-emerald-400"}`} />
-                  <span className="font-mono text-[10px] font-medium text-sky-300/90">{role ?? "UNAUTH"}</span>
+                  <span className="font-mono text-[11px] font-medium text-sky-300/90">{role ?? "UNAUTH"}</span>
                 </div>
               </div>
             </div>
@@ -493,7 +493,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B]"
                 >
                   <span>+ New</span>
-                  <kbd className="rounded border border-white/20 bg-white/10 px-1 py-0.5 font-mono text-[9px] text-slate-200">
+                  <kbd className="rounded border border-white/20 bg-white/10 px-1 py-0.5 font-mono text-[11px] text-slate-200">
                     N
                   </kbd>
                 </button>
@@ -529,14 +529,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   placeholder="Search IDs"
                   className="h-8 w-36 rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] pl-8 pr-9 text-[12px] text-slate-800 placeholder:text-slate-400 focus:border-[#0F172A] focus:bg-white focus:outline-none sm:w-44"
                 />
-                <kbd className="pointer-events-none absolute right-2 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[9px] text-slate-400">
+                <kbd className="pointer-events-none absolute right-2 rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[11px] text-slate-400">
                   ⌘K
                 </kbd>
               </form>
 
               {searchOpen && (
                 <div className="absolute right-0 top-9 z-40 w-80 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-lg">
-                  <div className="border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  <div className="border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     {searching ? "Searching…" : `${searchHits.length} result(s)`}
                   </div>
                   <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
@@ -554,7 +554,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             <div className="font-mono text-[11px] font-semibold text-[#0F172A]">{hit.display_id}</div>
                             <div className="truncate text-[11px] text-slate-500">{hit.label}</div>
                           </div>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
                             {hit.module}
                           </span>
                         </Link>
@@ -576,14 +576,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
                 {alerts.length > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[9px] font-bold text-white">
+                  <span className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[11px] font-bold text-white">
                     {alerts.length}
                   </span>
                 )}
               </button>
               {alertsOpen && (
                 <div className="absolute right-0 top-9 z-40 w-80 overflow-hidden rounded-xl border border-[#E5E9F0] bg-white shadow-lg">
-                  <div className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                  <div className="border-b border-slate-100 bg-slate-50 px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-600">
                     Live SLA & Governance Alerts ({alerts.length})
                   </div>
                   <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto">
@@ -599,7 +599,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-[#0F172A]">{al.title}</span>
-                            <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${al.severity === "H" ? "bg-rose-100 text-rose-700" : al.severity === "M" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"}`}>{al.severity}</span>
+                            <span className={`rounded px-1.5 py-0.5 font-mono text-[11px] font-bold ${al.severity === "H" ? "bg-rose-100 text-rose-700" : al.severity === "M" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"}`}>{al.severity}</span>
                           </div>
                           <div className="mt-0.5 text-[11px] text-slate-500">{al.detail}</div>
                         </Link>
@@ -639,13 +639,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           {boardMode && (
             <div className="mb-4 flex items-center justify-between rounded-xl border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs text-sky-900">
               <span><strong>Board Presentation Mode (Read-Only):</strong> {roleModeLabel} — mutations, uploads, and layout edits are disabled.</span>
-              <span className="font-mono text-[10px] font-semibold uppercase text-sky-700">GET ONLY</span>
+              <span className="font-mono text-[11px] font-semibold uppercase text-sky-700">GET ONLY</span>
             </div>
           )}
           {roleKey === "Sys_Admin" && (
             <div className="mb-4 flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
               <span><strong>RBI Chinese Wall Active:</strong> IT Administration Console only (`is_audit_function = FALSE`). Audit engagements and findings are hidden.</span>
-              <span className="font-mono text-[10px] font-semibold uppercase text-amber-700">SYS_ADMIN</span>
+              <span className="font-mono text-[11px] font-semibold uppercase text-amber-700">SYS_ADMIN</span>
             </div>
           )}
           {(() => {

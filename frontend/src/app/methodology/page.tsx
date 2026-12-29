@@ -153,7 +153,7 @@ export default function MethodologyPage() {
             <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
               <div className="flex items-center justify-between gap-2">
                 <IdBadge id={active.display_id} />
-                <span className="rounded-full border border-[#E5E9F0] bg-slate-50 px-2.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">{active.status}</span>
+                <span className="rounded-full border border-[#E5E9F0] bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-bold text-slate-700">{active.status}</span>
               </div>
               <div className="mt-2.5 text-sm font-semibold text-[#0F172A]">v{active.version}.0 — {active.name}</div>
               <button type="button" onClick={() => cloneMth(active.id)} className="mt-3 rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-slate-800 hover:bg-slate-50">
@@ -161,7 +161,7 @@ export default function MethodologyPage() {
               </button>
             </div>
             <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Locked L/M/H Rating Cutoffs</div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Locked L/M/H Rating Cutoffs</div>
               <div className="mt-2 space-y-1 font-mono text-xs text-slate-800">
                 <div>1.00 – 1.66 = Low (L)</div>
                 <div>1.67 – 2.33 = Medium (M)</div>
@@ -169,7 +169,7 @@ export default function MethodologyPage() {
               </div>
             </div>
             <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Board Audit Frequency Policy</div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Board Audit Frequency Policy</div>
               <div className="mt-2 space-y-1 text-xs text-slate-800">
                 <div><strong>H / VH / EH:</strong> 12 Months (Annual)</div>
                 <div><strong>Medium (M):</strong> 24 Months</div>
@@ -221,7 +221,7 @@ export default function MethodologyPage() {
             </div>
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-100 text-xs">
-                <thead className="bg-slate-50/70 text-left text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <thead className="bg-slate-50/70 text-left text-[11px] font-bold uppercase tracking-wider text-slate-500">
                   <tr><th className="px-5 py-2.5">#</th><th className="px-5 py-2.5">RBI Paragraph 22 Parameter</th><th className="px-5 py-2.5">Axis</th><th className="px-5 py-2.5 text-right">Inherent %</th><th className="px-5 py-2.5 text-right">Control %</th><th className="px-5 py-2.5">Mode</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -235,7 +235,7 @@ export default function MethodologyPage() {
                       <td className="px-5 py-2.5"><span className="rounded-md border border-[#E5E9F0] bg-slate-50 px-2 py-0.5 font-mono text-[11px]">{p.axis === "INHERENT" ? "Inherent Risk" : "Control Risk"}</span></td>
                       <td className="px-5 py-2.5 text-right font-mono font-semibold tabular-nums">{p.axis === "INHERENT" ? p.weightage_pct : "0.00"}</td>
                       <td className="px-5 py-2.5 text-right font-mono font-semibold tabular-nums">{p.axis === "CONTROL" ? p.weightage_pct : "0.00"}</td>
-                      <td className="px-5 py-2.5"><span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[10px] text-slate-600">{p.scoring_mode}</span></td>
+                      <td className="px-5 py-2.5"><span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600">{p.scoring_mode}</span></td>
                     </tr>
                   ))}
                 </tbody>

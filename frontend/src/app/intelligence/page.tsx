@@ -133,7 +133,7 @@ export default function IntelligencePage() {
                 </div>
                 <div className="text-right">
                   <div className="font-mono text-2xl font-bold text-[#0F2540]">{readiness.readiness_score} / 100</div>
-                  <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${readiness.ready_to_finalize ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
+                  <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${readiness.ready_to_finalize ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
                     {readiness.ready_to_finalize ? "READY TO FINALIZE" : `${readiness.blockers.length} BLOCKER(S)`}
                   </span>
                 </div>
@@ -148,7 +148,7 @@ export default function IntelligencePage() {
                     {readiness.drivers.map((d) => (
                       <tr key={d.driver}>
                         <td className="px-3 py-2 font-medium text-slate-800">{d.driver}</td>
-                        <td className="px-3 py-2"><span className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold ${d.status === "PASS" ? "bg-emerald-50 text-emerald-700" : d.status === "PARTIAL" ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-700"}`}>{d.status}</span></td>
+                        <td className="px-3 py-2"><span className={`rounded px-2 py-0.5 font-mono text-[11px] font-semibold ${d.status === "PASS" ? "bg-emerald-50 text-emerald-700" : d.status === "PARTIAL" ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-700"}`}>{d.status}</span></td>
                         <td className="px-3 py-2 text-right font-mono">{d.points} / {d.max_points}</td>
                       </tr>
                     ))}
@@ -218,7 +218,7 @@ export default function IntelligencePage() {
                       <div key={n.id} className="flex items-center justify-between rounded border border-slate-100 px-2 py-1">
                         <button type="button" onClick={() => setCenterId(n.id)} className="font-mono text-[11px] font-semibold text-[#0F2540] underline decoration-slate-300">{n.id}</button>
                         <span className="truncate px-2 text-[11px] text-slate-600">{n.label}</span>
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px]">{n.type}</span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px]">{n.type}</span>
                       </div>
                     ))}
                   </div>
@@ -240,8 +240,8 @@ export default function IntelligencePage() {
                     <div className="space-y-1">
                       {pathRes.path.map((step, i) => (
                         <div key={step.node_id} className="flex items-center gap-2">
-                          <span className="font-mono text-[10px] text-slate-400">{i + 1}.</span>
-                          {step.rel && <span className="rounded bg-sky-50 px-1.5 py-0.5 font-mono text-[9px] text-sky-800">{step.rel}</span>}
+                          <span className="font-mono text-[11px] text-slate-400">{i + 1}.</span>
+                          {step.rel && <span className="rounded bg-sky-50 px-1.5 py-0.5 font-mono text-[11px] text-sky-800">{step.rel}</span>}
                           <span className="font-mono text-[11px] font-semibold text-[#0F2540]">{step.node_id}</span>
                           <span className="truncate text-[11px] text-slate-600">{step.label}</span>
                         </div>
@@ -264,8 +264,8 @@ export default function IntelligencePage() {
             <div className="space-y-2">
               {deltas.deltas.map((d, idx) => (
                 <div key={idx} className="grid grid-cols-1 gap-2 rounded-lg border p-3 md:grid-cols-2">
-                  <div><div className="font-mono text-[10px] text-rose-700">OLD · {d.old_clause.display_id}</div><div className="font-semibold">{d.old_clause.title}</div></div>
-                  <div><div className="font-mono text-[10px] text-emerald-700">NEW · {d.new_clause.display_id}</div><div className="font-semibold">{d.new_clause.title}</div></div>
+                  <div><div className="font-mono text-[11px] text-rose-700">OLD · {d.old_clause.display_id}</div><div className="font-semibold">{d.old_clause.title}</div></div>
+                  <div><div className="font-mono text-[11px] text-emerald-700">NEW · {d.new_clause.display_id}</div><div className="font-semibold">{d.new_clause.title}</div></div>
                 </div>
               ))}
             </div>
