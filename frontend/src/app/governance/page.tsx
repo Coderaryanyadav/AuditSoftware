@@ -200,7 +200,41 @@ export default function GovernancePortalPage() {
                 }`}
               >
                 <span>{idx + 1}. {w.title}</span>
-                <span className="font-mono text-[11px] text-slate-500">{w.w}×{w.h}</span>
+                <span className="flex items-center gap-1.5">
+                  <span className="font-mono text-[11px] text-slate-500">{w.w}×{w.h}</span>
+                  <button
+                    type="button"
+                    aria-label={`Move ${w.title} left`}
+                    disabled={idx === 0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setStudioWidgets((prev) => {
+                        const next = [...prev];
+                        [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                        return next;
+                      });
+                    }}
+                    className="rounded border border-slate-300 bg-white px-1 text-[11px] leading-4 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                  >
+                    ←
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Move ${w.title} right`}
+                    disabled={idx === studioWidgets.length - 1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setStudioWidgets((prev) => {
+                        const next = [...prev];
+                        [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                        return next;
+                      });
+                    }}
+                    className="rounded border border-slate-300 bg-white px-1 text-[11px] leading-4 text-slate-600 hover:bg-slate-100 disabled:opacity-30"
+                  >
+                    →
+                  </button>
+                </span>
               </div>
             ))}
           </div>
@@ -218,7 +252,7 @@ export default function GovernancePortalPage() {
             <h1 className="text-sm font-bold tracking-wide uppercase">
               PRAMAAN — ACB Governance Portal | {quarter} {financialYear}
             </h1>
-            <p className="text-[11px] text-slate-300">DSH-YYYY-000000001 • Cover + 5 Board slides/pages • Live PostgreSQL metrics • Strictly H / M / L</p>
+            <p className="text-[11px] text-slate-300">DSH-{financialYear.replace(/[^0-9]/g, "").slice(0, 4) || "2627"}-000000001 • Cover + 5 Board slides/pages • Live PostgreSQL metrics • Strictly H / M / L</p>
           </div>
         </div>
 
