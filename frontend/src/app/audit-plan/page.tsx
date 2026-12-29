@@ -2,22 +2,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
-import { PeriodLedgerPanel } from "@/components/PeriodLedgerPanel";
 import { AuditPlanBoard } from "@/features/audit-plan/AuditPlanBoard";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { apiFetch } from "@/lib/api";
 import { formatFyLong, globalFyToV10, saveV10Fy, v10FyToGlobal } from "@/lib/v10";
 import { useAuthStore } from "@/store/authStore";
 
-type PlanView = "board" | "ledger";
-
 export default function AuditPlanPage() {
   const { role, financialYear, setFinancialYear } = useAuthStore();
   const canManagePlan = role === "HIA_CAE";
-  const readOnly = !canManagePlan;
 
-  const [view, setView] = useState<PlanView>("board");
-  const [ledgerEditMode, setLedgerEditMode] = useState(false);
   const [freezing, setFreezing] = useState(false);
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
   const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
@@ -29,10 +23,6 @@ export default function AuditPlanPage() {
   }, [load]);
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const v = new URLSearchParams(window.location.search).get("view");
-      if (v === "ledger" || v === "board") setView(v);
-    }
     const target = globalFyToV10(financialYear);
     setActiveFy(target);
     refresh(target);
@@ -93,55 +83,7 @@ export default function AuditPlanPage() {
                   {freezing ? "Freezing…" : "Freeze FY Snapshot"}
                 </button>
               )}
-              {view === "ledger" && !readOnly && (
-                <button
-                  type="button"
-                  onClick={() => setLedgerEditMode((v) => !v)}
-                  className={`h-8 rounded-lg px-3 text-xs font-semibold ${
-                    ledgerEditMode
-                      ? "bg-amber-600 text-white hover:bg-amber-700"
-                      : "bg-[#0F172A] text-white hover:bg-slate-800"
-                  }`}
-                >
-                  {ledgerEditMode ? "Done Editing" : "Edit Status"}
-                </button>
-              )}
             </div>
-          </div>
-
-          {/* Underlined Tabs */}
-          <div className="flex items-center gap-5 border-t border-slate-100 text-xs">
-            <button
-              type="button"
-              onClick={() => setView("board")}
-              className={`border-b-2 py-2 font-semibold transition-colors ${
-                view === "board"
-                  ? "border-[#0F172A] text-[#0F172A]"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              Annual Audit Plan
-              {wb && (
-                <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
-                  {wb.universe.filter((u) => {
-                    if (u.is_sunset) return false;
-                    const lr = wb.ledger.rows.find((r) => r.entity_id === u.entity_id);
-                    return (lr?.cells[activeFy] ?? u.active_fy_period) !== "—" || u.execution_status !== "Planned";
-                  }).length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setView("ledger")}
-              className={`border-b-2 py-2 font-semibold transition-colors ${
-                view === "ledger"
-                  ? "border-[#0F172A] text-[#0F172A]"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              12-Year Ledger
-            </button>
           </div>
         </div>
 
@@ -196,17 +138,7 @@ export default function AuditPlanPage() {
             Loading live Audit Plan from PostgreSQL…
           </div>
         ) : wb ? (
-          view === "board" ? (
-            <AuditPlanBoard wb={wb} activeFy={activeFy} onWorkbookUpdated={setWb} />
-          ) : (
-            <PeriodLedgerPanel
-              wb={wb}
-              activeFy={activeFy}
-              editMode={ledgerEditMode}
-              onEditModeChange={setLedgerEditMode}
-              onWorkbookUpdated={setWb}
-            />
-          )
+          <AuditPlanBoard wb={wb} activeFy={activeFy} onWorkbookUpdated={setWb} />
         ) : null}
       </div>
     </AppShell>
