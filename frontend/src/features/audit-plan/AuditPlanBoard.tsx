@@ -73,6 +73,40 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const [editQtr, setEditQtr] = useState("Q1");
   const [editStatus, setEditStatus] = useState<ColumnStatus>("Planned");
 
+  // One-Click Launch Audit modal
+  const [launchCard, setLaunchCard] = useState<KanbanCard | null>(null);
+  const [launchEmail, setLaunchEmail] = useState("audit.spoc@xyzbank.in");
+  const [launchBusy, setLaunchBusy] = useState(false);
+
+  async function onConfirmLaunch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!launchCard || !canManagePlan) return;
+    setLaunchBusy(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const entities = await apiFetch<{ id: number; display_id: string }[]>("/api/v1/entities");
+      const match = entities.find((en) => en.display_id === launchCard.entity_id);
+      if (!match) throw new Error(`Entity ${launchCard.entity_id} not found in database.`);
+      const created = await apiFetch<{ display_id: string }>("/api/v1/audits", {
+        method: "POST",
+        body: JSON.stringify({
+          entity_id: match.id,
+          audit_title: launchCard.entity_name,
+          audit_spoc_email: launchEmail.trim(),
+        }),
+      });
+      const nextWb = await apiFetch<V10Workbook>(`/api/v1/v10/workbook?active_fy=${encodeURIComponent(activeFy)}`);
+      onWorkbookUpdated(nextWb);
+      setMsg(`Launched live audit ${created.display_id} for ${launchCard.entity_name}.`);
+      setLaunchCard(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to launch audit.");
+    } finally {
+      setLaunchBusy(false);
+    }
+  }
+
   const planByEntity = useMemo(() => {
     const map = new Map<string, V10AnnualPlanRow>();
     wb.annual_plan.rows.forEach((r) => map.set(r.entity_id, r));
@@ -438,9 +472,23 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                     <Link href={`/risk-assessment/universe?entity=${encodeURIComponent(card.entity_id)}`} className="mr-3 text-[11px] font-semibold text-slate-600 hover:underline">
                       Scoring →
                     </Link>
-                    <Link href="/audits" className="text-[11px] font-semibold text-[#0F172A] hover:underline">
-                      {card.is_launched ? "Open →" : "Launch →"}
-                    </Link>
+                    {card.is_launched ? (
+                      <Link href="/audits" className="text-[11px] font-semibold text-[#0F172A] hover:underline">
+                        Open →
+                      </Link>
+                    ) : canManagePlan ? (
+                      <button
+                        type="button"
+                        onClick={() => setLaunchCard(card)}
+                        className="text-[11px] font-semibold text-[#0F172A] hover:underline"
+                      >
+                        Launch →
+                      </button>
+                    ) : (
+                      <Link href="/audits" className="text-[11px] font-semibold text-slate-400">
+                        Planned
+                      </Link>
+                    )}
                   </td>
                 </tr>
               ))
@@ -778,6 +826,69 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
               )}
             </form>
           </aside>
+        </div>
+      )}
+      {launchCard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <form
+            onSubmit={onConfirmLaunch}
+            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl space-y-3"
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Launch Live Audit</h2>
+                <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                  {launchCard.display_id} · {launchCard.entity_id} · {formatFyLong(activeFy)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLaunchCard(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <div className="font-semibold text-slate-900">{launchCard.entity_name}</div>
+              <div className="text-slate-600">
+                Rating: <span className="font-mono font-bold">{launchCard.composite_rating}</span>
+                {launchCard.composite_rating === "EH" && (
+                  <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                    100% Testing · Cell C
+                  </span>
+                )}
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Audit SPOC Email
+              </label>
+              <input
+                type="email"
+                required
+                value={launchEmail}
+                onChange={(e) => setLaunchEmail(e.target.value)}
+                className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs text-slate-900 focus:border-[#0F172A] focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setLaunchCard(null)}
+                className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={launchBusy}
+                className="h-8 rounded-lg bg-[#0F172A] px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {launchBusy ? "Launching…" : "Confirm Launch"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
