@@ -744,7 +744,7 @@ export default function AuditUniversePage() {
                       <th className="w-20 px-1.5 py-2 text-center">Target Qtr</th>
                       <th className="w-20 px-1.5 py-2 text-center">Next Qtr</th>
                       <th className="min-w-[260px] px-3 py-2 text-left">Sampling &amp; Man-Day Rule</th>
-                      <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Disc. FY</th>
+                      <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Start Date</th>
                       <th className="min-w-[140px] border-r border-slate-200 px-2 py-2 text-center">Disable Date</th>
                       {editMode && canDelete && (
                         <th className="w-20 border-r border-slate-200 px-1.5 py-2 text-center">Delete</th>

@@ -406,7 +406,8 @@ async def create_v10_entity(
     if ent_type not in ("HO_DEPT", "BRANCH", "REGIONAL_OFFICE", "IT_SYSTEM", "PRODUCT", "OUTSOURCED_BC_VENDOR"):
         ent_type = "IT_SYSTEM"
 
-    new_did = await generate_display_id(session, "ENT")
+    fy_num = int(dfy.replace("FY ", "").strip())
+    new_did = await generate_display_id(session, "ENT", year=fy_num)
     entity = AuditEntity(
         display_id=new_did,
         entity_name=payload.entity_name.strip(),
@@ -598,7 +599,8 @@ async def import_v10_csv(
         if bad_score:
             continue
 
-        new_did = await generate_display_id(session, "ENT")
+        fy_num = int(disc_fy.replace("FY ", "").strip())
+        new_did = await generate_display_id(session, "ENT", year=fy_num)
         entity = AuditEntity(
             display_id=new_did,
             entity_name=name[:240],
