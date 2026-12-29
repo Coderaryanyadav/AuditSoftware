@@ -60,6 +60,18 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const ent = new URLSearchParams(window.location.search).get("entity");
+    if (!ent) return;
+    setHighlightId(ent);
+    const el = document.getElementById(`plan-card-${ent}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    const t = window.setTimeout(() => setHighlightId(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [wb.universe.length]);
 
   // Add Card modal
   const [showAdd, setShowAdd] = useState(false);
@@ -490,7 +502,14 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                 </tr>
               ) : (
               cards.map((card) => (
-                <tr key={card.entity_id} onClick={() => openCard(card)} className="cursor-pointer hover:bg-slate-50">
+                <tr
+                  key={card.entity_id}
+                  id={`plan-card-${card.entity_id}`}
+                  onClick={() => openCard(card)}
+                  className={`cursor-pointer hover:bg-slate-50 ${
+                    highlightId === card.entity_id ? "bg-amber-50/70 ring-2 ring-inset ring-amber-400" : ""
+                  }`}
+                >
                   <td className="px-4 py-2.5">
                     <div className="font-semibold text-slate-900">{card.entity_name}</div>
                     <div className="font-mono text-[11px] text-slate-500">{card.display_id}</div>
