@@ -1,12 +1,5 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
-
-export default function UniversePlanRedirect() {
-  const router = useRouter();
-  useEffect(() => {
-    router.replace("/risk-assessment/universe?view=plan");
-  }, [router]);
-  return null;
+export default function UniversePlanRedirectPage() {
+  redirect("/audit-plan");
 }

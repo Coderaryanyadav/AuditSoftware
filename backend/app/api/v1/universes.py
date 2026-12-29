@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
 from app.core.audit_logger import write_audit_log
+from app.services.universes_service import list_master_universes
 from app.core.database import get_db
 from app.core.ids import generate_display_id
 from app.core.time_utils import utc_now

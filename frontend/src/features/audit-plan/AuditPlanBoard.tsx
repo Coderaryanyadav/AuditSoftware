@@ -1,0 +1,562 @@
+"use client";
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import { isReadOnlyRole } from "@/lib/rbac";
+import {
+  formatCleanDateRange,
+  formatCompactDateRange,
+  formatFyLong,
+  ratingBadgeClass,
+  type V10AnnualPlanRow,
+  type V10Workbook,
+} from "@/lib/v10";
+import { useAuthStore } from "@/store/authStore";
+
+interface Props {
+  wb: V10Workbook;
+  activeFy: string;
+  onWorkbookUpdated: (nextWb: V10Workbook) => void;
+}
+
+const COLUMNS = ["Planned", "In Progress", "Completed", "Deferred"] as const;
+type ColumnStatus = (typeof COLUMNS)[number];
+
+const COLUMN_META: Record<ColumnStatus, { accent: string; dot: string; bg: string }> = {
+  Planned: { accent: "border-t-slate-500", dot: "bg-slate-400", bg: "bg-slate-50/70" },
+  "In Progress": { accent: "border-t-sky-500", dot: "bg-sky-500", bg: "bg-sky-50/40" },
+  Completed: { accent: "border-t-emerald-500", dot: "bg-emerald-500", bg: "bg-emerald-50/40" },
+  Deferred: { accent: "border-t-amber-500", dot: "bg-amber-500", bg: "bg-amber-50/40" },
+};
+
+interface KanbanCard {
+  entity_id: string;
+  entity_name: string;
+  display_id: string;
+  is_launched: boolean;
+  quarter: string;
+  cycle_months: number;
+  composite_rating: string;
+  escalated: boolean;
+  matrix_cell: string;
+  review_period: string;
+  status: ColumnStatus;
+}
+
+export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
+  const { role } = useAuthStore();
+  const readOnly = isReadOnlyRole(role);
+  const canDelete = role === "HIA_CAE" || role === "Audit_Manager";
+
+  const [qtrFilter, setQtrFilter] = useState("ALL");
+  const [ratingFilter, setRatingFilter] = useState("ALL");
+  const [search, setSearch] = useState("");
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<ColumnStatus | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Add Card modal
+  const [showAdd, setShowAdd] = useState(false);
+  const [addStatus, setAddStatus] = useState<ColumnStatus>("Planned");
+  const [newName, setNewName] = useState("");
+  const [newQtr, setNewQtr] = useState(wb.quarter_options[0] ?? "Q1");
+
+  // Edit / Inspect Drawer
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editQtr, setEditQtr] = useState("Q1");
+  const [editStatus, setEditStatus] = useState<ColumnStatus>("Planned");
+
+  const planByEntity = useMemo(() => {
+    const map = new Map<string, V10AnnualPlanRow>();
+    wb.annual_plan.rows.forEach((r) => map.set(r.entity_id, r));
+    return map;
+  }, [wb.annual_plan.rows]);
+
+  const cards = useMemo<KanbanCard[]>(() => {
+    const q = search.trim().toLowerCase();
+    return wb.universe
+      .filter((u) => {
+        const ledgerRow = wb.ledger.rows.find((lr) => lr.entity_id === u.entity_id);
+        const period = ledgerRow?.cells[activeFy] ?? u.active_fy_period;
+        // Include entities scheduled in activeFy OR already marked Completed/Deferred/In Progress
+        return period !== "—" || u.execution_status !== "Planned";
+      })
+      .map((u) => {
+        const plan = planByEntity.get(u.entity_id);
+        const rawStatus = u.execution_status;
+        const status: ColumnStatus = COLUMNS.includes(rawStatus as ColumnStatus)
+          ? (rawStatus as ColumnStatus)
+          : "Planned";
+        const auditId = plan?.audit_id ?? u.entity_id;
+        return {
+          entity_id: u.entity_id,
+          entity_name: u.entity_name,
+          display_id: auditId,
+          is_launched: auditId.startsWith("AUD-"),
+          quarter: plan?.scheduled_quarter ?? u.next_qtr ?? u.target_qtr,
+          cycle_months: u.cycle_months,
+          composite_rating: u.composite_rating,
+          escalated: u.escalated || u.composite_rating === "EH",
+          matrix_cell: u.matrix_cell,
+          review_period: plan?.review_period ?? u.active_fy_period,
+          status,
+        };
+      })
+      .filter((c) => {
+        if (qtrFilter !== "ALL" && c.quarter !== qtrFilter) return false;
+        if (ratingFilter !== "ALL" && c.composite_rating !== ratingFilter) return false;
+        if (q && !c.entity_name.toLowerCase().includes(q) && !c.entity_id.toLowerCase().includes(q) && !c.display_id.toLowerCase().includes(q)) return false;
+        return true;
+      });
+  }, [wb, activeFy, planByEntity, qtrFilter, ratingFilter, search]);
+
+  const selectedCard = useMemo(
+    () => cards.find((c) => c.entity_id === selectedId) ?? null,
+    [cards, selectedId]
+  );
+
+  function openCard(card: KanbanCard) {
+    setSelectedId(card.entity_id);
+    setEditName(card.entity_name);
+    setEditQtr(card.quarter);
+    setEditStatus(card.status);
+    setError(null);
+  }
+
+  async function moveCard(entityId: string, nextStatus: ColumnStatus) {
+    if (readOnly) return;
+    setBusyId(entityId);
+    setError(null);
+    setMsg(null);
+    try {
+      const data = await apiFetch<V10Workbook>(
+        `/api/v1/v10/ledger/${encodeURIComponent(entityId)}?active_fy=${encodeURIComponent(activeFy)}`,
+        { method: "PATCH", body: JSON.stringify({ execution_status: nextStatus }) }
+      );
+      onWorkbookUpdated(data);
+      setMsg(`Moved ${entityId} → ${nextStatus} for ${formatFyLong(activeFy)}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to move card.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function saveCardEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedCard || readOnly) return;
+    setBusyId(selectedCard.entity_id);
+    setError(null);
+    setMsg(null);
+    try {
+      const data = await apiFetch<V10Workbook>(
+        `/api/v1/v10/universe/${encodeURIComponent(selectedCard.entity_id)}?active_fy=${encodeURIComponent(activeFy)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            entity_name: editName.trim(),
+            target_qtr: editQtr,
+            execution_status: editStatus,
+          }),
+        }
+      );
+      onWorkbookUpdated(data);
+      setMsg(`Saved changes to ${selectedCard.entity_id}.`);
+      setSelectedId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update card.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function createCard(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newName.trim() || readOnly) return;
+    setBusyId("__new__");
+    setError(null);
+    setMsg(null);
+    try {
+      let data = await apiFetch<V10Workbook>(
+        `/api/v1/v10/universe?active_fy=${encodeURIComponent(activeFy)}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            entity_name: newName.trim(),
+            discovery_fy: activeFy,
+            target_qtr: newQtr,
+          }),
+        }
+      );
+      const created = data.universe[data.universe.length - 1];
+      if (created && addStatus !== "Planned") {
+        data = await apiFetch<V10Workbook>(
+          `/api/v1/v10/ledger/${encodeURIComponent(created.entity_id)}?active_fy=${encodeURIComponent(activeFy)}`,
+          { method: "PATCH", body: JSON.stringify({ execution_status: addStatus }) }
+        );
+      }
+      onWorkbookUpdated(data);
+      setNewName("");
+      setShowAdd(false);
+      setMsg(`Added "${newName.trim()}" to ${addStatus}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create plan card.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function deleteCard(card: KanbanCard) {
+    if (!canDelete) return;
+    setBusyId(card.entity_id);
+    setError(null);
+    setMsg(null);
+    try {
+      const data = await apiFetch<V10Workbook>(
+        `/api/v1/v10/universe/${encodeURIComponent(card.entity_id)}?active_fy=${encodeURIComponent(activeFy)}`,
+        { method: "DELETE" }
+      );
+      onWorkbookUpdated(data);
+      setSelectedId(null);
+      setMsg(`Removed ${card.entity_id} from the plan.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Cannot delete: linked audit engagement exists.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            placeholder="Search entity or ID…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="h-8 w-52 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs focus:border-slate-400 focus:bg-white focus:outline-none"
+          />
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            {["ALL", ...wb.quarter_options].map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => setQtrFilter(q)}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                  qtrFilter === q ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {q === "ALL" ? "All" : q}
+              </button>
+            ))}
+          </div>
+          <select
+            value={ratingFilter}
+            onChange={(e) => setRatingFilter(e.target.value)}
+            className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2 text-[11px] font-semibold text-slate-700"
+          >
+            <option value="ALL">All Ratings</option>
+            {["EH", "VH", "H", "M", "L"].map((r) => (
+              <option key={r} value={r}>{r}</option>
+            ))}
+          </select>
+        </div>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              setAddStatus("Planned");
+              setShowAdd(true);
+            }}
+            className="h-8 rounded-lg bg-[#0F172A] px-3 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            + Add Card
+          </button>
+        )}
+      </div>
+
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800">{error}</div>}
+      {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">{msg}</div>}
+
+      {/* 4-Column Trello Kanban Board */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+        {COLUMNS.map((col) => {
+          const colCards = cards.filter((c) => c.status === col);
+          const meta = COLUMN_META[col];
+          const isOver = dropTarget === col;
+          return (
+            <div
+              key={col}
+              onDragOver={(e) => {
+                if (readOnly) return;
+                e.preventDefault();
+                setDropTarget(col);
+              }}
+              onDragLeave={() => setDropTarget(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDropTarget(null);
+                const id = e.dataTransfer.getData("text/plain") || draggedId;
+                setDraggedId(null);
+                if (id) {
+                  const found = cards.find((c) => c.entity_id === id);
+                  if (found && found.status !== col) moveCard(id, col);
+                }
+              }}
+              className={`flex min-h-[380px] flex-col rounded-xl border border-t-2 ${meta.accent} ${
+                isOver ? "border-sky-400 bg-sky-50/50" : "border-slate-200 " + meta.bg
+              } p-2.5 transition-colors`}
+            >
+              {/* Column Header */}
+              <div className="mb-2.5 flex items-center justify-between px-1">
+                <div className="flex items-center gap-2">
+                  <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
+                  <h3 className="text-xs font-semibold text-slate-800">{col}</h3>
+                  <span className="rounded-full bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200">
+                    {colCards.length}
+                  </span>
+                </div>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    title={`Add card to ${col}`}
+                    onClick={() => {
+                      setAddStatus(col);
+                      setShowAdd(true);
+                    }}
+                    className="rounded px-1.5 py-0.5 text-xs font-semibold text-slate-500 hover:bg-white hover:text-slate-900"
+                  >
+                    +
+                  </button>
+                )}
+              </div>
+
+              {/* Cards */}
+              <div className="flex-1 space-y-2 overflow-y-auto">
+                {colCards.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-slate-200 bg-white/50 px-3 py-6 text-center text-[11px] text-slate-400">
+                    Drop a card here
+                  </div>
+                ) : (
+                  colCards.map((card) => (
+                    <div
+                      key={card.entity_id}
+                      draggable={!readOnly}
+                      onDragStart={(e) => {
+                        setDraggedId(card.entity_id);
+                        e.dataTransfer.setData("text/plain", card.entity_id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggedId(null);
+                        setDropTarget(null);
+                      }}
+                      onClick={() => openCard(card)}
+                      className={`cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm transition hover:border-slate-300 ${
+                        busyId === card.entity_id ? "opacity-50" : ""
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-[13px] font-semibold text-slate-900">
+                            {card.entity_name}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                            {card.display_id}
+                          </div>
+                        </div>
+                        <span className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[11px] font-semibold ${ratingBadgeClass(card.composite_rating)}`}>
+                          {card.composite_rating}
+                        </span>
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
+                          {card.quarter}
+                        </span>
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">
+                          {card.cycle_months}m
+                        </span>
+                        {card.escalated && (
+                          <span className="rounded border border-red-200 bg-red-50 px-1.5 py-0.5 font-semibold text-red-700">
+                            {card.matrix_cell}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                        <span className="font-mono tabular-nums">
+                          {card.review_period && card.review_period !== "—"
+                            ? formatCompactDateRange(card.review_period)
+                            : formatFyLong(activeFy)}
+                        </span>
+                        <Link
+                          href="/audits"
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-semibold text-[#0F172A] hover:underline"
+                        >
+                          {card.is_launched ? "Open →" : "Launch →"}
+                        </Link>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Add Card Modal */}
+      {showAdd && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4">
+          <form onSubmit={createCard} className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
+            <h3 className="text-sm font-bold text-slate-900">Add Audit Plan Card</h3>
+            <p className="mt-0.5 text-xs text-slate-500">Creates a live entity and schedules it for {formatFyLong(activeFy)}.</p>
+            <div className="mt-4 space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">Entity / Audit Name</label>
+                <input
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="e.g., UPI Reconciliation Controls"
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Quarter</label>
+                  <select value={newQtr} onChange={(e) => setNewQtr(e.target.value)} className="h-9 w-full rounded-lg border border-slate-200 px-2">
+                    {wb.quarter_options.map((q) => (
+                      <option key={q} value={q}>{q}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Column</label>
+                  <select value={addStatus} onChange={(e) => setAddStatus(e.target.value as ColumnStatus)} className="h-9 w-full rounded-lg border border-slate-200 px-2">
+                    {COLUMNS.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setShowAdd(false)} className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                Cancel
+              </button>
+              <button type="submit" disabled={busyId === "__new__"} className="h-8 rounded-lg bg-[#0F172A] px-3.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50">
+                {busyId === "__new__" ? "Adding…" : "Add Card"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Card Edit / Inspect Slide-Over */}
+      {selectedCard && (
+        <div className="fixed inset-0 z-50 flex justify-end">
+          <div className="fixed inset-0 bg-slate-900/25" onClick={() => setSelectedId(null)} />
+          <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <div className="font-mono text-[11px] font-semibold text-slate-500">{selectedCard.entity_id}</div>
+                <h3 className="mt-0.5 text-sm font-bold text-slate-900">{selectedCard.entity_name}</h3>
+              </div>
+              <button type="button" onClick={() => setSelectedId(null)} className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">
+                Close
+              </button>
+            </div>
+
+            <form onSubmit={saveCardEdit} className="mt-4 flex-1 space-y-4 overflow-y-auto text-xs">
+              <div className="flex flex-wrap gap-2">
+                <span className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${ratingBadgeClass(selectedCard.composite_rating)}`}>
+                  {selectedCard.composite_rating} · {selectedCard.matrix_cell}
+                </span>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                  {selectedCard.cycle_months}m Cycle
+                </span>
+              </div>
+
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="text-[11px] font-semibold uppercase text-slate-500">Review Period ({formatFyLong(activeFy)})</div>
+                <div className="mt-1 font-mono text-xs font-medium text-slate-800">
+                  {selectedCard.review_period !== "—" ? formatCleanDateRange(selectedCard.review_period) : "Not scheduled"}
+                </div>
+              </div>
+
+              {selectedCard.is_launched && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] text-sky-900">
+                  Linked live engagement: <strong className="font-mono">{selectedCard.display_id}</strong>. Finalized/active audit status stays synced automatically from <strong>Audits</strong>.
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700">Entity Name</label>
+                <input
+                  disabled={readOnly}
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Quarter</label>
+                  <select disabled={readOnly} value={editQtr} onChange={(e) => setEditQtr(e.target.value)} className="h-9 w-full rounded-lg border border-slate-200 px-2 disabled:bg-slate-50">
+                    {wb.quarter_options.map((q) => (
+                      <option key={q} value={q}>{q}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700">Status Column</label>
+                  <select disabled={readOnly} value={editStatus} onChange={(e) => setEditStatus(e.target.value as ColumnStatus)} className="h-9 w-full rounded-lg border border-slate-200 px-2 disabled:bg-slate-50">
+                    {COLUMNS.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {!readOnly && (
+                <div className="flex items-center justify-between border-t border-slate-100 pt-4">
+                  {canDelete ? (
+                    <button
+                      type="button"
+                      disabled={busyId === selectedCard.entity_id}
+                      onClick={() => deleteCard(selectedCard)}
+                      className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  ) : <span />}
+                  <div className="flex gap-2">
+                    <Link href="/audits" className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                      {selectedCard.is_launched ? "Open Audit →" : "Launch →"}
+                    </Link>
+                    <button
+                      type="submit"
+                      disabled={busyId === selectedCard.entity_id}
+                      className="rounded-lg bg-[#0F172A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}

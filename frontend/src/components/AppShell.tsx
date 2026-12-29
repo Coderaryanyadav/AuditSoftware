@@ -50,7 +50,8 @@ const MODULE_ROUTES: Record<string, string> = {
 
 // Role-scoped core navigation enforcing Chinese Wall & least-privilege UX
 const NAV_ITEMS: NavItem[] = [
-  { href: "/risk-assessment/universe", label: "Audit Universe", group: "WORKSPACE", matchPrefixes: ["/risk-assessment/universe", "/universe-methodology", "/universe-plan", "/period-ledger"], icon: "M3 5h18M3 10h18M3 15h18M3 20h18M9 5v15M15 5v15", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/risk-assessment/universe", label: "Audit Universe", group: "WORKSPACE", matchPrefixes: ["/risk-assessment/universe", "/universe-methodology"], icon: "M3 5h18M3 10h18M3 15h18M3 20h18M9 5v15M15 5v15", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
+  { href: "/audit-plan", label: "Audit Plan", group: "WORKSPACE", matchPrefixes: ["/audit-plan", "/universe-plan", "/period-ledger"], icon: "M4 5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5zm6 0a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5zm6 0a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V5z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/", label: "Dashboard", group: "WORKSPACE", matchPrefixes: ["/"], icon: "M3 12l9-9 9 9M5 10v10a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V10", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },
   { href: "/governance", label: "Board Report", group: "WORKSPACE", matchPrefixes: ["/governance"], icon: "M3 3v18h18M7 16v-4m4 4V8m4 8v-6", allowedRoles: ["HIA_CAE", "Audit_Manager", "ACB_Board_ReadOnly"] },
   { href: "/entities", label: "Planning", group: "AUDIT LIFECYCLE", matchPrefixes: ["/planning", "/entities", "/methodology", "/risk-assessment"], icon: "M8 2v4m8-4v4M3 10h18M5 6h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z", allowedRoles: ["HIA_CAE", "Audit_Manager", "Auditor", "ACB_Board_ReadOnly"] },

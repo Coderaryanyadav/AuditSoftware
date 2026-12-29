@@ -81,7 +81,9 @@ export default function AuditUniversePage() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const v = new URLSearchParams(window.location.search).get("view");
-      if (v === "rules" || v === "plan" || v === "ledger") setView(v);
+      if (v === "rules") setView("rules");
+      else if (v === "plan") { window.location.replace("/audit-plan"); return; }
+      else if (v === "ledger") { window.location.replace("/audit-plan?view=ledger"); return; }
     }
     const target = globalFyToV10(financialYear);
     setActiveFy(target);
@@ -206,8 +208,6 @@ export default function AuditUniversePage() {
   const tabs: { key: UniverseView; label: string; count?: number }[] = [
     { key: "universe", label: "Audit Universe", count: wb?.methodology.summary.total_entities },
     { key: "rules", label: "Thresholds & Rules" },
-    { key: "plan", label: "Annual Audit Plan", count: wb?.annual_plan.total_due },
-    { key: "ledger", label: "12-Year Ledger" },
   ];
 
   return (
@@ -850,8 +850,8 @@ export default function AuditUniversePage() {
         readOnly={readOnly}
         onClose={() => setInspectId(null)}
         onScoreChange={(r, key, val) => patchRow(r, { [key]: val })}
-        onOpenLedger={() => setView("ledger")}
-        onOpenPlan={() => setView("plan")}
+        onOpenLedger={() => { window.location.href = "/audit-plan?view=ledger"; }}
+        onOpenPlan={() => { window.location.href = "/audit-plan"; }}
       />
     </AppShell>
   );
