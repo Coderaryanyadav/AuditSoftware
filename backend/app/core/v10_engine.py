@@ -146,8 +146,8 @@ def entity_id_for(discovery_fy: str, seq: int) -> str:
 
 
 def projected_plan_id_for(active_fy: str, seq: int) -> str:
-    """Return a non-colliding projected plan ID (`PLN-YYYY-#########`) until a real `AUD` row exists in PostgreSQL."""
-    return f"PLN-{fy_start_year(active_fy):04d}-{seq:09d}"
+    """Return a non-colliding projected plan ID (`PLN-YYZZ-#########`) matching `ENT` sequence parity."""
+    return f"PLN-{fy_code(fy_start_year(active_fy))}-{seq:09d}"
 
 
 def edate(d: date, months: int) -> date:

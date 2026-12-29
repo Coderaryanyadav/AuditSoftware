@@ -134,14 +134,14 @@ export interface V10Workbook {
   };
 }
 
-/** Convert "FY 2627" -> "FY 2026–27" (en-dash, unambiguous 4-digit start year). */
+/** Option A (Excel v10-FINAL standard): normalize any FY string to "FY 2627". */
 export function formatFyLong(fy: string): string {
   const s = (fy || "").trim().toUpperCase();
   const m = /^FY\s*(\d{2})(\d{2})$/.exec(s);
-  if (m) return `FY 20${m[1]}–${m[2]}`;
-  const m2 = /^FY\s*(\d{4})[-–](\d{2})$/.exec(s);
-  if (m2) return `FY ${m2[1]}–${m2[2]}`;
-  return s || "FY 2026–27";
+  if (m) return `FY ${m[1]}${m[2]}`;
+  const m2 = /^FY\s*\d{2}(\d{2})[-–](\d{2})$/.exec(s);
+  if (m2) return `FY ${m2[1]}${m2[2]}`;
+  return s || "FY 2627";
 }
 
 /** Convert global store "FY 2026-27" -> backend API "FY 2627". */
