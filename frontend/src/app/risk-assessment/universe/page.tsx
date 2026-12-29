@@ -716,7 +716,7 @@ export default function AuditUniversePage() {
                         <th
                           key={p.param_number}
                           title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
-                          className="min-w-[92px] cursor-help border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
+                          className="min-w-[92px] cursor-default border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
                         >
                           <div className="text-slate-800">P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
                           <div className="font-mono text-[11px] font-medium text-emerald-700">{p.weight_pct} · [1–3]</div>
@@ -734,7 +734,7 @@ export default function AuditUniversePage() {
                         <th
                           key={p.param_number}
                           title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
-                          className="min-w-[92px] cursor-help border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
+                          className="min-w-[92px] cursor-default border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
                         >
                           <div className="text-slate-800">P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
                           <div className="font-mono text-[11px] font-medium text-blue-700">{p.weight_pct} · [1–3]</div>
