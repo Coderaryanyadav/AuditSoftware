@@ -47,20 +47,20 @@ MATRIX_GRID_ROWS: list[dict[str, Any]] = [
 
 TABLE_1A: list[dict[str, Any]] = [
     {
-        "param_number": 8,
-        "parameter": "Volume of business and complexity of activities",
-        "weight_pct": "35%",
-        "score_1": "Low volume, limited activities and no critical system dependencies",
-        "score_2": "Moderate volume, multiple activities and moderate system dependencies",
-        "score_3": "High volume, complex activities or critical dependencies involving CBS, UPI, IMPS, digital banking etc.",
-    },
-    {
         "param_number": 2,
         "parameter": "Proposed changes in business lines / focus",
         "weight_pct": "25%",
         "score_1": "No significant changes planned",
         "score_2": "Limited changes to existing products/services or moderate expansion",
         "score_3": "New business lines, significant product launches, major technology-enabled expansion or strategic transformation",
+    },
+    {
+        "param_number": 3,
+        "parameter": "Significant change in management / key personnel",
+        "weight_pct": "15%",
+        "score_1": "Stable management and key personnel; no significant vacancies",
+        "score_2": "Limited changes in key personnel or manageable resource gaps",
+        "score_3": "Significant management turnover, critical vacancies, loss of key specialists or major organisational restructuring",
     },
     {
         "param_number": 6,
@@ -71,12 +71,12 @@ TABLE_1A: list[dict[str, Any]] = [
         "score_3": "Significant industry disruption, emerging cyber threats, material regulatory changes or substantial external dependencies",
     },
     {
-        "param_number": 3,
-        "parameter": "Significant change in management / key personnel",
-        "weight_pct": "15%",
-        "score_1": "Stable management and key personnel; no significant vacancies",
-        "score_2": "Limited changes in key personnel or manageable resource gaps",
-        "score_3": "Significant management turnover, critical vacancies, loss of key specialists or major organisational restructuring",
+        "param_number": 8,
+        "parameter": "Volume of business and complexity of activities",
+        "weight_pct": "35%",
+        "score_1": "Low volume, limited activities and no critical system dependencies",
+        "score_2": "Moderate volume, multiple activities and moderate system dependencies",
+        "score_3": "High volume, complex activities or critical dependencies involving CBS, UPI, IMPS, digital banking etc.",
     },
     {
         "param_number": 9,
@@ -597,6 +597,8 @@ def compute_v10_workbook(
             "disable_date": disable_iso,
             "disable_reason": raw.get("disable_reason"),
             "is_sunset": is_sunset_in_active_fy,
+            "lifecycle_status": "Sunset / Excluded" if is_sunset_in_active_fy else ("Future (Post Plan FY)" if disc_year > active_year else "Active"),
+            "eligible_for_plan": (not is_sunset_in_active_fy) and disc_year <= active_year,
         })
 
         cell_statuses = {
