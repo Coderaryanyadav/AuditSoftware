@@ -16,8 +16,10 @@ jobs:
           python-version: "3.12"
       - name: Run ruff security rules (Bandit)
         run: |
-          pip install ruff
+          pip install ruff pip-audit
           ruff check --select S backend/app/
+      - name: Python dependency audit (advisory)
+        run: pip-audit -r backend/requirements.txt || true
 
   frontend-audit:
     runs-on: ubuntu-latest

@@ -1,5 +1,7 @@
 "use client";
 
+import { useState } from "react";
+
 const MATRIX_CONFIG: { key: string; title: string; bg: string; text: string }[] = [
   { key: "A", title: "High", bg: "bg-amber-50 border border-amber-200", text: "text-amber-800" },
   { key: "B", title: "Very High", bg: "bg-rose-50 border border-rose-200", text: "text-rose-700" },
@@ -31,6 +33,16 @@ function KpiCard({ title, value, sub, badge, badgeTone }: { title: string; value
 
 
 export function TabD1({ data }: { data: Record<string, unknown> }) {
+  const [selectedObs, setSelectedObs] = useState<{
+    display_id: string;
+    audit_display_id: string;
+    title: string;
+    owner: string;
+    severity: string;
+    days_open: number;
+    overdue_bucket: string;
+    due_date: string | null;
+  } | null>(null);
   const high = Number(data.high_count ?? 0);
   const med = Number(data.medium_count ?? 0);
   const low = Number(data.low_count ?? 0);
@@ -132,7 +144,11 @@ export function TabD1({ data }: { data: Record<string, unknown> }) {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {((data.tracker as { display_id: string; audit_display_id: string; title: string; owner: string; severity: string; days_open: number; overdue_bucket: string; due_date: string | null }[]) ?? []).map((row) => (
-                <tr key={row.display_id} className="hover:bg-slate-50">
+                <tr
+                  key={row.display_id}
+                  onClick={() => setSelectedObs(row)}
+                  className="cursor-pointer hover:bg-slate-50"
+                >
                   <td className="py-2 pr-3 font-mono text-[11px] font-semibold text-[#0F2540]">{row.display_id}</td>
                   <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">{row.audit_display_id}</td>
                   <td className="py-2 pr-3 max-w-xs truncate text-slate-800">{row.title}</td>
@@ -154,6 +170,61 @@ export function TabD1({ data }: { data: Record<string, unknown> }) {
           </table>
         </div>
       </div>
+
+      {selectedObs && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          onClick={() => setSelectedObs(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-5 shadow-xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-mono text-xs font-bold text-[#0F2540]">{selectedObs.display_id}</div>
+                <h4 className="mt-0.5 text-sm font-bold text-slate-900">{selectedObs.title}</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedObs(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+              <div>
+                <div className="text-[11px] font-semibold text-slate-500">Audit ID</div>
+                <div className="font-mono text-slate-900">{selectedObs.audit_display_id}</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-slate-500">Severity</div>
+                <div className="font-mono font-bold text-slate-900">{selectedObs.severity}</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-slate-500">Owner</div>
+                <div className="font-medium text-slate-900">{selectedObs.owner}</div>
+              </div>
+              <div>
+                <div className="text-[11px] font-semibold text-slate-500">Aging / Target Date</div>
+                <div className="font-mono text-slate-900">
+                  {selectedObs.days_open}d · {selectedObs.overdue_bucket} · {selectedObs.due_date ?? "—"}
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedObs(null)}
+                className="h-8 rounded-lg bg-[#0F2540] px-3 text-xs font-semibold text-white hover:bg-[#1E324B]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -306,6 +377,7 @@ export function TabD3({ data }: { data: Record<string, unknown> }) {
           </table>
         </div>
       </div>
+
     </div>
   );
 }
@@ -420,6 +492,7 @@ export function TabD5({ data }: { data: Record<string, unknown> }) {
           </table>
         </div>
       </div>
+
     </div>
   );
 }
