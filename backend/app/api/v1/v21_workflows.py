@@ -453,7 +453,7 @@ async def list_kra_scorecards(
 # ---------------------------------------------------------------------------
 @router.post("/zero-stall/run")
 async def run_zero_stall_sweep(
-    request: Request,
+    request: Request | None = None,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
@@ -489,8 +489,8 @@ async def run_zero_stall_sweep(
             action_type="DEEMED_OWNERSHIP",
             record_id=knf.display_id,
             new_value_json={"status": knf.status, "fallback_spoc": knf.primary_spoc_email},
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent"),
+            ip_address=request.client.host if (request and request.client) else None,
+            user_agent=request.headers.get("user-agent") if request else "pramaan-worker",
         )
 
     # (b) 48-Hr Wrong-Tagging auto-revert to Dept Head
@@ -518,8 +518,8 @@ async def run_zero_stall_sweep(
             action_type="AUTO_REVERT",
             record_id=knf.display_id,
             new_value_json={"status": knf.status, "reverted_to": knf.dept_head_email},
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent"),
+            ip_address=request.client.host if (request and request.client) else None,
+            user_agent=request.headers.get("user-agent") if request else "pramaan-worker",
         )
 
     # (c) Day-5 Deemed OBS Acceptance + Fallback ACT-001 spawn
@@ -572,8 +572,8 @@ async def run_zero_stall_sweep(
             action_type="DEEMED_OWNERSHIP",
             record_id=obs.display_id,
             new_value_json={"ownership_status": "OPEN_DEEMED_ACCEPTED"},
-            ip_address=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent"),
+            ip_address=request.client.host if (request and request.client) else None,
+            user_agent=request.headers.get("user-agent") if request else "pramaan-worker",
         )
 
     await session.commit()
