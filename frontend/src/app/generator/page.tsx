@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { ModuleIntro } from "@/components/ModuleIntro";
-import { V13GeneratorPanel } from "@/features/audit-plan/V13GeneratorPanel";
+import { PlanGeneratorPanel } from "@/features/audit-plan/PlanGeneratorPanel";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { formatFyLong, globalFyToV10, saveV10Fy, v10FyToGlobal } from "@/lib/v10";
 import { useAuthStore } from "@/store/authStore";
@@ -78,7 +78,7 @@ export default function GeneratorPage() {
             Loading live Generator metrics from PostgreSQL…
           </div>
         ) : wb ? (
-          <V13GeneratorPanel
+          <PlanGeneratorPanel
             wb={wb}
             activeFy={activeFy}
             onFyChange={onFyChange}

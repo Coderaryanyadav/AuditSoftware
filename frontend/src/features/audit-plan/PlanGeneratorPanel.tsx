@@ -5,7 +5,7 @@ import { LayoutGrid } from "@/components/LayoutGrid";
 import { apiFetch } from "@/lib/api";
 import { formatFyLong, type V10Workbook } from "@/lib/v10";
 
-interface V13GeneratorPanelProps {
+interface PlanGeneratorPanelProps {
   wb: V10Workbook;
   activeFy: string;
   onFyChange: (fy: string) => void;
@@ -49,13 +49,13 @@ const TIER_META: Record<string, { label: string; cells: string; badge: string; b
   },
 };
 
-export function V13GeneratorPanel({
+export function PlanGeneratorPanel({
   wb,
   activeFy,
   onFyChange,
   onNavigateView,
   onWorkbookUpdated,
-}: V13GeneratorPanelProps) {
+}: PlanGeneratorPanelProps) {
   const ehCycle = wb.methodology?.matrix_cells?.C?.cycle_months ?? 12;
   const vhCycle = wb.methodology?.matrix_cells?.B?.cycle_months ?? 12;
   const [savingCycle, setSavingCycle] = useState(false);
