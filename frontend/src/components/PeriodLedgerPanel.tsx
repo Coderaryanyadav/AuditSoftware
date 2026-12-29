@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { isReadOnlyRole } from "@/lib/rbac";
 import {
@@ -33,8 +33,20 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeColRef = useRef<HTMLTableCellElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const ent = new URLSearchParams(window.location.search).get("entity");
+    if (!ent) return;
+    setHighlightId(ent);
+    const el = document.getElementById(`ledger-row-${ent}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    const t = window.setTimeout(() => setHighlightId(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [wb.ledger.rows.length]);
 
   async function onStatusChange(row: V10LedgerRow, nextStatus: string, targetFy: string = activeFy) {
     if (readOnly) return;
@@ -144,7 +156,13 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
               wb.ledger.rows.map((row) => {
                 const isBusy = busyId === row.entity_id;
                 return (
-                  <tr key={row.entity_id} className={`group transition-colors hover:bg-slate-50 ${isBusy ? "opacity-60" : ""}`}>
+                  <tr
+                    key={row.entity_id}
+                    id={`ledger-row-${row.entity_id}`}
+                    className={`group transition-colors hover:bg-slate-50 ${isBusy ? "opacity-60" : ""} ${
+                      highlightId === row.entity_id ? "bg-amber-50/70 ring-2 ring-inset ring-amber-400" : ""
+                    }`}
+                  >
                     <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-4 py-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.04)] group-hover:bg-slate-50">
                       <div className="truncate text-[13px] font-medium text-slate-900">{row.entity_name}</div>
                       <div className="mt-0.5 font-mono text-[11px] text-slate-500">{row.entity_id}</div>
@@ -210,12 +228,19 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                               <select
                                 aria-label={`Update status for ${row.entity_id} ${fy}`}
                                 value={isCompleted ? "Completed" : isDeferred ? "Deferred" : isInProgress ? "In Progress" : "Planned"}
-                                onChange={(e) => onStatusChange(row, e.target.value, fy)}
+                                onChange={(e) => {
+                                  if (e.target.value === "__RESET__") {
+                                    onStatusChange(row, "Planned", fy);
+                                  } else {
+                                    onStatusChange(row, e.target.value, fy);
+                                  }
+                                }}
                                 className={`h-6 w-[108px] rounded border px-1 text-[11px] font-semibold focus:outline-none ${cellClass}`}
                               >
                                 {wb.status_options.map((st) => (
                                   <option key={st} value={st}>{st}</option>
                                 ))}
+                                <option value="__RESET__">↺ Reset to Auto</option>
                               </select>
                               <span className="font-mono text-[10px] tabular-nums text-slate-500 whitespace-nowrap">
                                 {formatCompactDateRange(val)}
