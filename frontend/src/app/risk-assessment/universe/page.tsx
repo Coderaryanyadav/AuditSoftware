@@ -659,7 +659,9 @@ export default function AuditUniversePage() {
                                   setEditingId(row.entity_id);
                                   setEditingName(row.entity_name);
                                 }}
-                                className={`truncate text-[13px] font-medium text-slate-900 ${editMode ? "hover:underline" : ""}`}
+                                className={`truncate text-[13px] font-medium ${
+                                  row.disable_date ? "line-through text-slate-500" : "text-slate-900"
+                                } ${editMode ? "hover:underline" : ""}`}
                               >
                                 {row.entity_name}
                               </div>
@@ -866,7 +868,7 @@ export default function AuditUniversePage() {
                                   )}
                                 </div>
                               ) : row.disable_date ? (
-                                <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                                <span className="inline-flex items-center rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-700 whitespace-nowrap">
                                   Sunset {row.disable_date}
                                 </span>
                               ) : (
