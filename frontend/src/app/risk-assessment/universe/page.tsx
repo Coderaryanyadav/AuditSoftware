@@ -254,18 +254,6 @@ export default function AuditUniversePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {wb && (
-              <select
-                aria-label="Active Financial Year"
-                value={activeFy}
-                onChange={(e) => onFyChange(e.target.value)}
-                className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs font-semibold text-slate-800 focus:border-slate-400 focus:bg-white focus:outline-none"
-              >
-                {fyOptions.map((fy) => (
-                  <option key={fy} value={fy}>{formatFyLong(fy)}</option>
-                ))}
-              </select>
-            )}
             {view === "universe" && wb && (
               <button
                 type="button"
@@ -562,7 +550,7 @@ export default function AuditUniversePage() {
                     </th>
                   )}
                   {showDetail && (
-                    <th colSpan={editMode && canDelete ? 7 : 6} className="border-r border-t-2 border-slate-200 border-t-slate-700 px-2 py-2 text-center text-slate-700">
+                    <th colSpan={editMode && canDelete ? 8 : 7} className="border-r border-t-2 border-slate-200 border-t-slate-700 px-2 py-2 text-center text-slate-700">
                       4. Matrix Cell, Escalation &amp; Execution Triggers
                     </th>
                   )}
@@ -618,6 +606,7 @@ export default function AuditUniversePage() {
                       <th className="w-20 px-1.5 py-2 text-center">Next Qtr</th>
                       <th className="min-w-[260px] px-3 py-2 text-left">Sampling &amp; Man-Day Rule</th>
                       <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Disc. FY</th>
+                      <th className="min-w-[140px] border-r border-slate-200 px-2 py-2 text-center">Disable Date</th>
                       {editMode && canDelete && (
                         <th className="w-20 border-r border-slate-200 px-1.5 py-2 text-center">Delete</th>
                       )}
@@ -852,6 +841,37 @@ export default function AuditUniversePage() {
                               ) : (
                                 <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap">
                                   {formatFyLong(row.discovery_fy)}
+                                </span>
+                              )}
+                            </td>
+                            <td className="border-r border-slate-200 px-2 py-2 text-center" onClick={(e) => e.stopPropagation()}>
+                              {editMode && !readOnly ? (
+                                <div className="flex items-center justify-center gap-1">
+                                  <input
+                                    type="date"
+                                    aria-label={`Disable date for ${row.entity_name}`}
+                                    value={row.disable_date ?? ""}
+                                    onChange={(e) => patchRow(row, { disable_date: e.target.value })}
+                                    className="h-7 rounded-md border border-slate-300 bg-white px-1 font-mono text-[11px]"
+                                  />
+                                  {row.disable_date && (
+                                    <button
+                                      type="button"
+                                      title="Re-enable entity"
+                                      onClick={() => patchRow(row, { disable_date: "" })}
+                                      className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </div>
+                              ) : row.disable_date ? (
+                                <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600 whitespace-nowrap">
+                                  Sunset {row.disable_date}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                                  Active
                                 </span>
                               )}
                             </td>
