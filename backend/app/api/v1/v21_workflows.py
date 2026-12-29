@@ -453,7 +453,7 @@ async def list_kra_scorecards(
 # ---------------------------------------------------------------------------
 @router.post("/zero-stall/run")
 async def run_zero_stall_sweep(
-    request: Request | None = None,
+    request: Request,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):

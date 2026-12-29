@@ -39,6 +39,10 @@ async def ensure_future_partitions() -> None:
 
 async def run_zero_stall_cycle() -> dict[str, int]:
     """Execute the 4-hourly Zero-Stall sweep (Hour-73 KNF, 48h revert, Day-5 deemed OBS)."""
+    class _DummyReq:
+        client = None
+        headers: dict[str, str] = {"user-agent": "pramaan-worker"}
+
     system_principal = Principal(
         session_id=0,
         email="system-worker@pramaan.local",
@@ -51,7 +55,7 @@ async def run_zero_stall_cycle() -> dict[str, int]:
     )
     async with AsyncSessionLocal() as session:
         res = await v21_workflows.run_zero_stall_sweep(
-            request=None,
+            request=_DummyReq(),  # type: ignore[arg-type]
             principal=system_principal,
             session=session,
         )
