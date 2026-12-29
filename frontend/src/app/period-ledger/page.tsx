@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { ModuleIntro } from "@/components/ModuleIntro";
 import { PeriodLedgerPanel } from "@/components/PeriodLedgerPanel";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { formatFyLong, globalFyToV10, saveV10Fy, v10FyToGlobal } from "@/lib/v10";
@@ -68,6 +69,16 @@ export default function PeriodLedgerPage() {
             )}
           </div>
         </div>
+
+        <ModuleIntro
+          title="12-Year Coverage Tracker"
+          description="Edit status inline across any FY column or reset manual overrides back to auto."
+          links={[
+            { href: "/generator", label: "Generator" },
+            { href: "/risk-assessment/universe", label: "Audit Universe" },
+            { href: "/audit-plan", label: "Audit Plan" },
+          ]}
+        />
 
         {error && (
           <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">

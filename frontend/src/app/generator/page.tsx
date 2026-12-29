@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
+import { ModuleIntro } from "@/components/ModuleIntro";
 import { V13GeneratorPanel } from "@/features/audit-plan/V13GeneratorPanel";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { formatFyLong, globalFyToV10, saveV10Fy, v10FyToGlobal } from "@/lib/v10";
@@ -55,6 +56,16 @@ export default function GeneratorPage() {
             ))}
           </select>
         </div>
+
+        <ModuleIntro
+          title="RBIA Command Center"
+          description="Live FY controls, configurable EH/VH cycles, quarterly workload & risk distribution."
+          links={[
+            { href: "/risk-assessment/universe", label: "Audit Universe" },
+            { href: "/audit-plan", label: "Audit Plan" },
+            { href: "/period-ledger", label: "12-Year Ledger" },
+          ]}
+        />
 
         {error && (
           <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
