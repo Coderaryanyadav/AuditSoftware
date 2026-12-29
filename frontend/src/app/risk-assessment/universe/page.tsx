@@ -682,32 +682,32 @@ export default function AuditUniversePage() {
           {/* Institutional Neutral Data Grid (Zero Rainbow Headers) */}
           <div className="max-h-[calc(100vh-240px)] w-full max-w-full overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
             <table className="min-w-max border-collapse text-xs">
-              <thead className="sticky top-0 z-20">
-                <tr className="border-b border-slate-700 text-[11px] font-bold uppercase tracking-wide text-white">
-                  <th className="sticky left-0 z-30 border-r border-slate-500 bg-[#1B365D] px-4 py-2 text-left">
-                    1. Auditable Entity, Discovery FY &amp; Executive Summary
+              <thead className="sticky top-0 z-20 bg-white">
+                <tr className="border-b border-slate-200 bg-[#F8FAFC] text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                  <th className="sticky left-0 z-30 border-b-2 border-r-2 border-b-slate-800 border-r-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-left text-slate-900">
+                    1. Auditable Entity, Discovery FY &amp; Summary
                   </th>
                   {showInh && (
-                    <th colSpan={inhParams.length + 4} className="border-r border-slate-500 bg-[#1E4E3D] px-2 py-2 text-center">
+                    <th colSpan={inhParams.length + 4} className="border-b-2 border-r-2 border-b-emerald-600 border-r-slate-200 bg-emerald-50/40 px-3 py-2.5 text-center text-emerald-900">
                       2. Inherent Risk Assessment (RBI Para 22 Parameters)
                     </th>
                   )}
                   {showCtl && (
-                    <th colSpan={ctlParams.length + 4} className="border-r border-slate-500 bg-[#1A365D] px-2 py-2 text-center">
+                    <th colSpan={ctlParams.length + 4} className="border-b-2 border-r-2 border-b-blue-600 border-r-slate-200 bg-sky-50/40 px-3 py-2.5 text-center text-blue-900">
                       3. Control Risk Assessment (RBI Para 22 Parameters)
                     </th>
                   )}
                   {showDetail && (
-                    <th colSpan={editMode && canDelete ? 8 : 7} className="border-r border-slate-500 bg-[#4A2545] px-2 py-2 text-center">
+                    <th colSpan={editMode && canDelete ? 8 : 7} className="border-b-2 border-r-2 border-b-slate-600 border-r-slate-200 bg-slate-100/70 px-3 py-2.5 text-center text-slate-800">
                       4. Matrix Cell, Escalation &amp; Execution Triggers
                     </th>
                   )}
-                  <th className="sticky right-0 z-30 border-l border-slate-500 bg-[#1B365D] px-3 py-2 text-center">
+                  <th className="sticky right-0 z-30 border-b-2 border-l border-b-slate-900 border-l-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-center text-slate-900">
                     Composite
                   </th>
                 </tr>
-                <tr className="border-b border-slate-300 text-[11px] font-semibold text-white">
-                  <th className="sticky left-0 z-30 min-w-[260px] border-r border-slate-500 bg-[#1B365D] px-4 py-2 text-left shadow-[2px_0_6px_-2px_rgba(15,23,42,0.18)]">
+                <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-600">
+                  <th className="sticky left-0 z-30 min-w-[270px] border-r-2 border-slate-200 bg-white px-4 py-2.5 text-left shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
                     Auditable Entity (Type Here) / Entity ID
                   </th>
                   {showInh && (
@@ -716,16 +716,16 @@ export default function AuditUniversePage() {
                         <th
                           key={p.param_number}
                           title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
-                          className="min-w-[92px] cursor-help border-r border-emerald-900/50 bg-[#1E4E3D] px-1.5 py-2 text-center leading-tight"
+                          className="min-w-[92px] cursor-help border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
                         >
-                          <div>P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
-                          <div className="font-mono text-[11px] opacity-85">(Wt: {p.weight_pct}) [1-3]</div>
+                          <div className="text-slate-800">P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
+                          <div className="font-mono text-[11px] font-medium text-emerald-700">{p.weight_pct} · [1–3]</div>
                         </th>
                       ))}
-                      <th className="min-w-[78px] border-r border-emerald-900/50 bg-[#1E4E3D] px-1.5 py-2 text-center leading-tight">Inherent Risk<br />Score (1.00-3.00)</th>
-                      <th className="min-w-[68px] border-r border-emerald-900/50 bg-[#1E4E3D] px-1 py-2 text-center leading-tight">Inherent Risk<br />Rating (H/M/L)</th>
-                      <th className="min-w-[70px] border-r border-emerald-900/50 bg-[#1E4E3D] px-1 py-2 text-center leading-tight">Prior Year<br />Inherent Score</th>
-                      <th className="min-w-[82px] border-r border-slate-500 bg-[#1E4E3D] px-1.5 py-2 text-center leading-tight">Inherent Risk<br />Trend</th>
+                      <th className="min-w-[82px] border-r border-slate-100 bg-emerald-50/50 px-2 py-2.5 text-center leading-snug text-emerald-950">Inherent<br />Score</th>
+                      <th className="min-w-[72px] border-r border-slate-100 bg-emerald-50/50 px-1.5 py-2.5 text-center leading-snug text-emerald-950">Inherent<br />Rating</th>
+                      <th className="min-w-[72px] border-r border-slate-100 px-1.5 py-2.5 text-center leading-snug">Prior Yr<br />Inherent</th>
+                      <th className="min-w-[88px] border-r-2 border-slate-200 px-2 py-2.5 text-center leading-snug">Inherent<br />Trend</th>
                     </>
                   )}
                   {showCtl && (
@@ -734,33 +734,33 @@ export default function AuditUniversePage() {
                         <th
                           key={p.param_number}
                           title={`P${p.param_number}: ${p.parameter}\n1: ${p.score_1}\n2: ${p.score_2}\n3: ${p.score_3}`}
-                          className="min-w-[92px] cursor-help border-r border-blue-950/60 bg-[#1A365D] px-1.5 py-2 text-center leading-tight"
+                          className="min-w-[92px] cursor-help border-r border-slate-100 bg-white px-2 py-2.5 text-center leading-snug"
                         >
-                          <div>P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
-                          <div className="font-mono text-[11px] opacity-85">(Wt: {p.weight_pct}) [1-3]</div>
+                          <div className="text-slate-800">P{p.param_number}: {p.parameter.split(" ").slice(0, 2).join(" ")}</div>
+                          <div className="font-mono text-[11px] font-medium text-blue-700">{p.weight_pct} · [1–3]</div>
                         </th>
                       ))}
-                      <th className="min-w-[78px] border-r border-blue-950/60 bg-[#1A365D] px-1.5 py-2 text-center leading-tight">Control Risk<br />Score (1.00-3.00)</th>
-                      <th className="min-w-[68px] border-r border-blue-950/60 bg-[#1A365D] px-1 py-2 text-center leading-tight">Control Risk<br />Rating (H/M/L)</th>
-                      <th className="min-w-[70px] border-r border-blue-950/60 bg-[#1A365D] px-1 py-2 text-center leading-tight">Prior Year<br />Control Score</th>
-                      <th className="min-w-[82px] border-r border-slate-500 bg-[#1A365D] px-1.5 py-2 text-center leading-tight">Control Risk<br />Trend</th>
+                      <th className="min-w-[82px] border-r border-slate-100 bg-sky-50/50 px-2 py-2.5 text-center leading-snug text-blue-950">Control<br />Score</th>
+                      <th className="min-w-[72px] border-r border-slate-100 bg-sky-50/50 px-1.5 py-2.5 text-center leading-snug text-blue-950">Control<br />Rating</th>
+                      <th className="min-w-[72px] border-r border-slate-100 px-1.5 py-2.5 text-center leading-snug">Prior Yr<br />Control</th>
+                      <th className="min-w-[88px] border-r-2 border-slate-200 px-2 py-2.5 text-center leading-snug">Control<br />Trend</th>
                     </>
                   )}
                   {showDetail && (
                     <>
-                      <th className="w-20 border-r border-purple-950/60 bg-[#4A2545] px-1.5 py-2 text-center leading-tight">Matrix Cell<br />(A to I)</th>
-                      <th className="min-w-[190px] border-r border-purple-950/60 bg-[#4A2545] px-2.5 py-2 text-left leading-tight">RBI Cell C Urgency<br />Escalation</th>
-                      <th className="w-24 border-r border-purple-950/60 bg-[#4A2545] px-1.5 py-2 text-center leading-tight">Last / Target Qtr<br />(Input Q1-Q4)</th>
-                      <th className="w-24 border-r border-purple-950/60 bg-[#4A2545] px-1.5 py-2 text-center leading-tight">Next Scheduled Qtr<br />(Roll-Forward)</th>
-                      <th className="min-w-[260px] border-r border-purple-950/60 bg-[#4A2545] px-3 py-2 text-left leading-tight">Sampling &amp; Man-Day<br />Execution Rule</th>
-                      <th className="w-24 border-r border-purple-950/60 bg-[#4A2545] px-1.5 py-2 text-center leading-tight">Discovery FY<br />(Auto/Select)</th>
-                      <th className="min-w-[140px] border-r border-slate-500 bg-[#4A2545] px-2 py-2 text-center leading-tight">Disable Date<br />(Sunset)</th>
+                      <th className="w-20 border-r border-slate-100 px-2 py-2.5 text-center leading-snug">Matrix<br />Cell</th>
+                      <th className="min-w-[195px] border-r border-slate-100 px-3 py-2.5 text-left leading-snug">RBI Cell C Urgency<br />Escalation</th>
+                      <th className="w-24 border-r border-slate-100 px-2 py-2.5 text-center leading-snug">Target Qtr<br />(Q1–Q4)</th>
+                      <th className="w-24 border-r border-slate-100 px-2 py-2.5 text-center leading-snug">Next Qtr<br />(Roll-Fwd)</th>
+                      <th className="min-w-[260px] border-r border-slate-100 px-3 py-2.5 text-left leading-snug">Sampling &amp; Man-Day<br />Execution Rule</th>
+                      <th className="w-24 border-r border-slate-100 px-2 py-2.5 text-center leading-snug">Start<br />Date</th>
+                      <th className="min-w-[140px] border-r-2 border-slate-200 px-2 py-2.5 text-center leading-snug">Disable Date<br />(Sunset)</th>
                       {editMode && canDelete && (
-                        <th className="w-20 border-r border-slate-500 bg-[#4A2545] px-1.5 py-2 text-center">Delete</th>
+                        <th className="w-20 border-r border-slate-200 px-2 py-2.5 text-center">Delete</th>
                       )}
                     </>
                   )}
-                  <th className="sticky right-0 z-30 min-w-[146px] border-l border-slate-500 bg-[#1B365D] px-3 py-2 text-center leading-tight shadow-[-4px_0_8px_-2px_rgba(15,23,42,0.18)]">
+                  <th className="sticky right-0 z-30 min-w-[146px] border-l border-slate-200 bg-white px-3 py-2.5 text-center leading-snug shadow-[-4px_0_8px_-2px_rgba(15,23,42,0.06)]">
                     Composite Risk<br />Rating &amp; Cycle
                   </th>
                 </tr>
