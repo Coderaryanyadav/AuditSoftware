@@ -52,13 +52,16 @@ def seq_from_display_id(display_id: str) -> int:
 
 
 def fy_label_from_display_id(display_id: str | None) -> str | None:
-    """Convert 'AUD-2026-000000001' -> 'FY 2627'."""
+    """Convert 'AUD-2627-000000001' or legacy 'AUD-2026-000000001' -> 'FY 2627'."""
     if not display_id:
         return None
     parts = display_id.strip().split("-")
     if len(parts) >= 2 and len(parts[1]) == 4 and parts[1].isdigit():
-        y = int(parts[1])
-        return f"FY {y % 100:02d}{(y + 1) % 100:02d}"
+        mid = parts[1]
+        if mid.startswith("20"):
+            y = int(mid)
+            return f"FY {y % 100:02d}{(y + 1) % 100:02d}"
+        return f"FY {mid}"
     return None
 
 

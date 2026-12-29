@@ -617,9 +617,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               onChange={(e) => setFinancialYear(e.target.value)}
               className="hidden h-8 rounded-lg border border-[#E5E9F0] bg-white px-2.5 font-mono text-[11px] font-medium text-slate-700 focus:outline-none md:block"
             >
-              <option value="FY 2026-27">FY 2026-27</option>
-              <option value="FY 2025-26">FY 2025-26</option>
-              <option value="FY 2027-28">FY 2027-28</option>
+              <option value="FY 2026-27">FY 2627</option>
+              <option value="FY 2025-26">FY 2526</option>
+              <option value="FY 2027-28">FY 2728</option>
             </select>
 
             <span className="hidden rounded-lg border border-[#E5E9F0] bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#0F172A] sm:inline-block">
