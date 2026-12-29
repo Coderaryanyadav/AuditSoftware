@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import { isReadOnlyRole } from "@/lib/rbac";
 import {
   formatCleanDateRange,
   formatCompactDateRange,
@@ -46,8 +45,10 @@ interface KanbanCard {
 
 export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const { role } = useAuthStore();
-  const readOnly = isReadOnlyRole(role);
-  const canDelete = role === "HIA_CAE" || role === "Audit_Manager";
+  // Only HIA_CAE can modify, drag-drop, add, edit, or delete Audit Plan cards
+  const canManagePlan = role === "HIA_CAE";
+  const readOnly = !canManagePlan;
+  const canDelete = canManagePlan;
 
   const [viewMode, setViewMode] = useState<"board" | "table">("board");
   const [qtrFilter, setQtrFilter] = useState("ALL");
@@ -93,7 +94,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
         const status: ColumnStatus = COLUMNS.includes(rawStatus as ColumnStatus)
           ? (rawStatus as ColumnStatus)
           : "Planned";
-        const auditId = plan?.audit_id ?? u.entity_id;
+        const auditId = u.audit_id || plan?.audit_id || u.entity_id;
         return {
           entity_id: u.entity_id,
           entity_name: u.entity_name,
@@ -365,15 +366,20 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
               onDragOver={(e) => {
                 if (readOnly) return;
                 e.preventDefault();
-                setDropTarget(col);
+                e.dataTransfer.dropEffect = "move";
+                if (dropTarget !== col) setDropTarget(col);
               }}
-              onDragLeave={() => setDropTarget(null)}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setDropTarget(null);
+                }
+              }}
               onDrop={(e) => {
                 e.preventDefault();
                 setDropTarget(null);
                 const id = e.dataTransfer.getData("text/plain") || draggedId;
                 setDraggedId(null);
-                if (id) {
+                if (id && canManagePlan) {
                   const found = cards.find((c) => c.entity_id === id);
                   if (found && found.status !== col) moveCard(id, col);
                 }
@@ -424,11 +430,11 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                   colCards.map((card) => (
                     <div
                       key={card.entity_id}
-                      draggable={!readOnly && !card.is_launched}
-                      title={card.is_launched ? "Status synced from live Audits engagement" : undefined}
+                      draggable={canManagePlan}
                       onDragStart={(e) => {
-                        if (card.is_launched) { e.preventDefault(); return; }
+                        if (!canManagePlan) { e.preventDefault(); return; }
                         setDraggedId(card.entity_id);
+                        e.dataTransfer.effectAllowed = "move";
                         e.dataTransfer.setData("text/plain", card.entity_id);
                       }}
                       onDragEnd={() => {

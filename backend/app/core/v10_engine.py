@@ -591,6 +591,7 @@ def compute_v10_workbook(
             "next_qtr": next_qtr,
             "sampling_rule": sampling_rule,
             "aap_seq": aap_seq,
+            "audit_id": str(raw["audit_id"]).strip().upper() if raw.get("audit_id") else None,
             "execution_status": exec_status,
             "active_fy_period": active_cell,
             "disable_date": disable_iso,

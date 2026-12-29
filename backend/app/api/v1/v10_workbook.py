@@ -247,6 +247,8 @@ async def update_v10_entity(
             raise HTTPException(status_code=422, detail=f"Invalid target_qtr '{q}'.")
         custom["v10_target_qtr"] = q
     if "execution_status" in data and data["execution_status"]:
+        if principal.role != "HIA_CAE":
+            raise HTTPException(status_code=403, detail="Only HIA_CAE can change Audit Plan status.")
         st = str(data["execution_status"]).strip()
         if st not in LEDGER_STATUS_OPTIONS:
             raise HTTPException(status_code=422, detail=f"Invalid execution_status '{st}'.")
@@ -466,6 +468,8 @@ async def update_v10_ledger_status(
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
 ):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE can modify the Audit Plan or Ledger status.")
     st = payload.execution_status.strip()
     if st not in LEDGER_STATUS_OPTIONS:
         raise HTTPException(status_code=422, detail=f"Status must be one of {LEDGER_STATUS_OPTIONS}.")

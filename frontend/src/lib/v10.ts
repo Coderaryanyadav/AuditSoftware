@@ -31,6 +31,7 @@ export interface V10UniverseRow {
   next_qtr: string;
   sampling_rule: string;
   aap_seq: number | null;
+  audit_id?: string | null;
   execution_status: string;
   active_fy_period: string;
   disable_date?: string | null;

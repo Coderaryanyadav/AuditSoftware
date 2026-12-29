@@ -5,7 +5,6 @@ import { AppShell } from "@/components/AppShell";
 import { PeriodLedgerPanel } from "@/components/PeriodLedgerPanel";
 import { AuditPlanBoard } from "@/features/audit-plan/AuditPlanBoard";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
-import { isReadOnlyRole } from "@/lib/rbac";
 import { formatFyLong, globalFyToV10, saveV10Fy, v10FyToGlobal } from "@/lib/v10";
 import { useAuthStore } from "@/store/authStore";
 
@@ -13,7 +12,8 @@ type PlanView = "board" | "ledger";
 
 export default function AuditPlanPage() {
   const { role, financialYear, setFinancialYear } = useAuthStore();
-  const readOnly = isReadOnlyRole(role);
+  const canManagePlan = role === "HIA_CAE";
+  const readOnly = !canManagePlan;
 
   const [view, setView] = useState<PlanView>("board");
   const [ledgerEditMode, setLedgerEditMode] = useState(false);
@@ -95,7 +95,11 @@ export default function AuditPlanPage() {
               Annual Audit Plan
               {wb && (
                 <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
-                  {wb.annual_plan.total_due}
+                  {wb.universe.filter((u) => {
+                    if (u.is_sunset) return false;
+                    const lr = wb.ledger.rows.find((r) => r.entity_id === u.entity_id);
+                    return (lr?.cells[activeFy] ?? u.active_fy_period) !== "—" || u.execution_status !== "Planned";
+                  }).length}
                 </span>
               )}
             </button>
