@@ -487,7 +487,7 @@ async def update_v10_ledger_status(
         raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
 
     fy_upper = active_fy.strip().upper()
-    # Guard: live PostgreSQL `audits` rows are authoritative — return 409 instead of silent no-op
+    # Sync live PostgreSQL `audits` row directly when HIA_CAE drags a card
     from app.services.v10_service import fy_label_from_display_id
     ent_audits = (
         await session.execute(
@@ -496,12 +496,12 @@ async def update_v10_ledger_status(
     ).scalars().all()
     for aud in ent_audits:
         if fy_label_from_display_id(aud.display_id) == fy_upper:
-            derived = "Completed" if aud.status == "FINALIZED" else "In Progress"
-            if st != derived:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"{target_id} is linked to live audit {aud.display_id.strip()} ({aud.status}). Update its status inside Audits instead.",
-                )
+            if st == "Completed":
+                aud.status = "FINALIZED"
+            elif st == "In Progress" and aud.status == "FINALIZED":
+                aud.status = "FIELDWORK"
+            elif st == "Planned" and aud.status != "SCOPING":
+                aud.status = "SCOPING"
             break
 
     await upsert_schedule_override(
