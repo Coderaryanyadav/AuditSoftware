@@ -99,7 +99,7 @@ export default function PlanningPage() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5E9F0] bg-white px-5 py-4 shadow-sm">
         <div>
           <h1 className="text-base font-semibold text-[#0F172A]">
-            Risk Exposure Matrix (A–I) &amp; Annual Audit Plan <span className="font-mono text-sm font-medium text-slate-500">( PLN-YYYY-000000001 )</span>
+            Risk Exposure Matrix (A–I) &amp; Annual Audit Plan <span className="font-mono text-sm font-medium text-slate-500">( AUD-YYZZ-000000001 )</span>
           </h1>
           <p className="mt-0.5 text-xs text-slate-500">Inherent × Control Risk matrix • Rising B/F auto-escalated to Cell C • 12m Q1–Q4 tiering • 36m ceiling alerts.</p>
         </div>
