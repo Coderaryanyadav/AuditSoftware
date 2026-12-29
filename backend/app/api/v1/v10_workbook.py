@@ -205,9 +205,9 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
     audits = (
         await session.execute(select(Audit).order_by(Audit.entity_id, desc(Audit.id)))
     ).scalars().all()
-    latest_audit_by_entity: dict[int, Audit] = {}
+    audits_by_entity: dict[int, list[Audit]] = {}
     for aud in audits:
-        latest_audit_by_entity.setdefault(aud.entity_id, aud)
+        audits_by_entity.setdefault(aud.entity_id, []).append(aud)
 
     plans = (
         await session.execute(
@@ -223,12 +223,16 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
         ent_eras = eras_by_entity.get(ent.id, [])
         latest_era = ent_eras[0] if ent_eras else None
         prior_era = ent_eras[1] if len(ent_eras) > 1 else None
-        latest_audit = latest_audit_by_entity.get(ent.id)
+        ent_audits = audits_by_entity.get(ent.id, [])
+        active_fy_audit = next(
+            (a for a in ent_audits if _fy_label_from_display_id(a.display_id) == fy),
+            None,
+        )
         latest_plan = latest_plan_by_entity.get(ent.id)
 
         scores = _extract_scores(ent, latest_era)
         disc_fy = _discovery_fy_from_entity(ent, latest_era)
-        exec_status = _status_from_db(ent, latest_audit, fy)
+        exec_status = _status_from_db(ent, active_fy_audit, fy)
 
         custom = ent.custom_data or {}
         custom_prior_inh = custom.get("v10_prior_inh")
@@ -253,7 +257,7 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
         if qtr not in QUARTER_OPTIONS:
             qtr = "Q1"
 
-        # Build full per-FY status map so Completed & Deferred persist when switching Active FY
+        # Build full per-FY status map so Completed, In Progress & Deferred persist across ALL FYs
         status_by_fy: dict[str, str] = {}
         raw_by_fy = custom.get("v10_status_by_fy")
         if isinstance(raw_by_fy, dict):
@@ -261,12 +265,12 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
                 vs = str(v or "").strip()
                 if k in FY_OPTIONS and vs in LEDGER_STATUS_OPTIONS:
                     status_by_fy[k] = vs
-        if latest_audit is not None:
-            aud_fy = _fy_label_from_display_id(latest_audit.display_id)
+        for aud in ent_audits:
+            aud_fy = _fy_label_from_display_id(aud.display_id)
             if aud_fy in FY_OPTIONS and aud_fy not in status_by_fy:
-                if latest_audit.status == "FINALIZED":
+                if aud.status == "FINALIZED":
                     status_by_fy[aud_fy] = "Completed"
-                elif latest_audit.status in ("SCOPING", "FIELDWORK", "REPORTING"):
+                elif aud.status in ("SCOPING", "FIELDWORK", "REPORTING"):
                     status_by_fy[aud_fy] = "In Progress"
 
         rows.append({
@@ -289,7 +293,7 @@ async def _build_live_workbook(session: AsyncSession, active_fy: str) -> dict[st
             "target_qtr": qtr,
             "execution_status": exec_status,
             "status_by_fy": status_by_fy,
-            "audit_id": latest_audit.display_id.strip() if (latest_audit and _fy_label_from_display_id(latest_audit.display_id) == fy) else None,
+            "audit_id": active_fy_audit.display_id.strip() if active_fy_audit else None,
         })
 
     return compute_v10_workbook(rows, active_fy=fy, config=cfg)

@@ -574,6 +574,14 @@ def compute_v10_workbook(
             "active_fy_period": active_cell,
         })
 
+        cell_statuses = {
+            fy_lbl: (
+                status_by_fy.get(fy_lbl)
+                if (status_by_fy and fy_lbl in status_by_fy)
+                else (exec_status if fy_lbl == active_fy else "Planned")
+            )
+            for fy_lbl in FY_OPTIONS
+        }
         ledger_out.append({
             "seq": seq,
             "entity_id": ent_id,
@@ -582,6 +590,7 @@ def compute_v10_workbook(
             "cycle_months": cycle_months,
             "cycle_qtr": f"{cycle_months}M | {next_qtr}",
             "cells": ledger_cells,
+            "cell_statuses": cell_statuses,
             "execution_status": exec_status,
         })
 

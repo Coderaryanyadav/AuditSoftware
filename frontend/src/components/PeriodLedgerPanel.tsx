@@ -71,8 +71,9 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
           <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-slate-600">
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Active FY</span>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Completed</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-sky-500" /> In Progress</span>
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-400" /> Planned</span>
-            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" /> Carried Fwd</span>
+            <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" /> Deferred / Carried</span>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -153,8 +154,27 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                     {fyOptions.map((fy) => {
                       const val = row.cells[fy] ?? "—";
                       const isActive = fy === activeFy;
-                      const isCompleted = val.startsWith("Completed");
+                      const cellStatus = row.cell_statuses?.[fy] ?? (isActive ? row.execution_status : "Planned");
+                      const isCompleted = val.startsWith("Completed") || cellStatus === "Completed";
                       const isCarried = val.startsWith("CARRIED FORWARD");
+                      const isInProgress = !isCompleted && !isCarried && cellStatus === "In Progress";
+                      const isDeferred = !isCompleted && !isCarried && cellStatus === "Deferred";
+                      const cellClass = isCompleted
+                        ? "border-emerald-200/80 bg-emerald-50/80 text-emerald-800"
+                        : isCarried || isDeferred
+                          ? "border-amber-200 bg-amber-50 text-amber-900"
+                          : isInProgress
+                            ? "border-sky-200 bg-sky-50 text-sky-800"
+                            : "border-slate-200/80 bg-slate-50/70 text-slate-700";
+                      const label = isCompleted
+                        ? "✓ Completed"
+                        : isCarried
+                          ? "↻ Carried Fwd"
+                          : isDeferred
+                            ? "⏸ Deferred"
+                            : isInProgress
+                              ? "◐ In Progress"
+                              : "● Planned";
                       return (
                         <td
                           key={fy}
@@ -166,16 +186,10 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                             <span className="text-slate-300">—</span>
                           ) : (
                             <div
-                              className={`mx-auto inline-flex flex-col items-center rounded-md border px-2 py-1 ${
-                                isCompleted
-                                  ? "border-emerald-200/80 bg-emerald-50/80 text-emerald-800"
-                                  : isCarried
-                                    ? "border-amber-200 bg-amber-50 text-amber-900"
-                                    : "border-slate-200/80 bg-slate-50/70 text-slate-700"
-                              }`}
+                              className={`mx-auto inline-flex flex-col items-center rounded-md border px-2 py-1 ${cellClass}`}
                             >
-                              <span className="text-[10.5px] font-semibold leading-tight whitespace-nowrap">
-                                {isCompleted ? "✓ Completed" : isCarried ? "↻ Carried Fwd" : "● Planned"}
+                              <span className="text-[11px] font-semibold leading-tight whitespace-nowrap">
+                                {label}
                               </span>
                               <span className="mt-0.5 font-mono text-[11px] tabular-nums opacity-80 whitespace-nowrap">
                                 {formatCompactDateRange(val)}

@@ -81,6 +81,7 @@ export interface V10LedgerRow {
   cycle_months: number;
   cycle_qtr: string;
   cells: Record<string, string>;
+  cell_statuses?: Record<string, string>;
   execution_status: string;
 }
 
