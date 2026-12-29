@@ -595,30 +595,30 @@ export default function AuditUniversePage() {
             )}
           </div>
 
-          {/* RA Sheet-Tab Switcher (mirrors RA2627 / RA2728 workbook tabs) */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            <span className="shrink-0 pr-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              RA Sheet:
-            </span>
-            {(wb?.fy_options ?? ["FY 2627", "FY 2728"]).map((fy) => {
-              const digits = fy.replace(/[^0-9]/g, "");
-              const raLabel = digits.length >= 4 ? `RA${digits.slice(-4)}` : fy;
-              const isActive = fy === activeFy;
-              return (
-                <button
-                  key={fy}
-                  type="button"
-                  onClick={() => onFyChange(fy)}
-                  className={`shrink-0 rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
-                    isActive
-                      ? "bg-teal-700 text-white shadow-sm"
-                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  {raLabel}
-                </button>
-              );
-            })}
+          {/* RA Sheet Selector Dropdown (mirrors RA2627 / RA2728 workbook tabs) */}
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="ra-sheet-select"
+              className="text-[11px] font-semibold uppercase tracking-wide text-slate-500"
+            >
+              RA Sheet
+            </label>
+            <select
+              id="ra-sheet-select"
+              value={activeFy}
+              onChange={(e) => onFyChange(e.target.value)}
+              className="h-8 rounded-lg border border-teal-700/30 bg-teal-50/70 px-2.5 font-mono text-xs font-bold text-teal-900 focus:border-teal-700 focus:outline-none"
+            >
+              {(wb?.fy_options ?? ["FY 2627", "FY 2728"]).map((fy) => {
+                const digits = fy.replace(/[^0-9]/g, "");
+                const raLabel = digits.length >= 4 ? `RA${digits.slice(-4)}` : fy;
+                return (
+                  <option key={fy} value={fy}>
+                    {raLabel} ({formatFyLong(fy)})
+                  </option>
+                );
+              })}
+            </select>
           </div>
 
           {editMode && !readOnly && (
