@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { apiFetch } from "@/lib/api";
 import { formatFyLong, type V10Workbook } from "@/lib/v10";
 
 interface V13GeneratorPanelProps {
@@ -8,6 +9,7 @@ interface V13GeneratorPanelProps {
   activeFy: string;
   onFyChange: (fy: string) => void;
   onNavigateView: (view: "board" | "ledger") => void;
+  onWorkbookUpdated?: (next: V10Workbook) => void;
 }
 
 const EH_CYCLE_OPTIONS = [12, 6, 3] as const;
@@ -51,9 +53,34 @@ export function V13GeneratorPanel({
   activeFy,
   onFyChange,
   onNavigateView,
+  onWorkbookUpdated,
 }: V13GeneratorPanelProps) {
-  const [ehCycle, setEhCycle] = useState<number>(12);
-  const [vhCycle, setVhCycle] = useState<number>(12);
+  const ehCycle = wb.methodology?.matrix_cells?.C?.cycle_months ?? 12;
+  const vhCycle = wb.methodology?.matrix_cells?.B?.cycle_months ?? 12;
+  const [savingCycle, setSavingCycle] = useState(false);
+
+  async function savePolicyCycle(tier: "EH" | "VH", months: number) {
+    setSavingCycle(true);
+    try {
+      const cells = { ...(wb.methodology?.matrix_cells ?? {}) };
+      if (tier === "EH" && cells.C) {
+        cells.C = { ...cells.C, cycle_months: months };
+      } else if (tier === "VH") {
+        if (cells.B) cells.B = { ...cells.B, cycle_months: months };
+        if (cells.F) cells.F = { ...cells.F, cycle_months: months };
+      }
+      const next = await apiFetch<V10Workbook>("/api/v1/v10/methodology", {
+        method: "PUT",
+        body: JSON.stringify({
+          active_fy: activeFy,
+          matrix_cells: cells,
+        }),
+      });
+      if (onWorkbookUpdated) onWorkbookUpdated(next);
+    } finally {
+      setSavingCycle(false);
+    }
+  }
 
   const fyStartYear = wb.active_start_year || 2026;
   const fyStartStr = `01-Apr-${fyStartYear}`;
@@ -131,7 +158,7 @@ export function V13GeneratorPanel({
       tier: "EH",
       cycle: ehCycle,
       options: EH_CYCLE_OPTIONS,
-      onChange: setEhCycle,
+      onChange: (m: number) => savePolicyCycle("EH", m),
       rowsText:
         ehCycle === 12
           ? "1 Row (Annual)"
@@ -143,7 +170,7 @@ export function V13GeneratorPanel({
       tier: "VH",
       cycle: vhCycle,
       options: VH_CYCLE_OPTIONS,
-      onChange: setVhCycle,
+      onChange: (m: number) => savePolicyCycle("VH", m),
       rowsText:
         vhCycle === 12
           ? "1 Row (Annual)"
@@ -309,9 +336,10 @@ export function V13GeneratorPanel({
                     <td className="px-3 py-1.5 text-center">
                       {row.options && row.onChange ? (
                         <select
+                          disabled={savingCycle}
                           value={row.cycle}
                           onChange={(e) => row.onChange!(Number(e.target.value))}
-                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-xs font-semibold text-slate-900"
+                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-xs font-semibold text-slate-900 disabled:opacity-50"
                         >
                           {row.options.map((opt) => (
                             <option key={opt} value={opt}>

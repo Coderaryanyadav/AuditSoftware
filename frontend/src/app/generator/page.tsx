@@ -12,7 +12,7 @@ export default function GeneratorPage() {
   const router = useRouter();
   const { financialYear, setFinancialYear } = useAuthStore();
   const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
-  const { wb, loading, error, load } = useV10Workbook(activeFy);
+  const { wb, setWb, loading, error, load } = useV10Workbook(activeFy);
 
   const refresh = useCallback(async (fy: string) => {
     const data = await load(fy);
@@ -74,6 +74,7 @@ export default function GeneratorPage() {
             onNavigateView={(next) =>
               router.push(next === "ledger" ? "/period-ledger" : "/audit-plan")
             }
+            onWorkbookUpdated={setWb}
           />
         ) : null}
       </div>
