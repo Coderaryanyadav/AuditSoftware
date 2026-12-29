@@ -22,6 +22,7 @@ from app.core.upload_guard import validate_upload
 from app.models.foundation import MagicLink
 from app.models.modules import AuditChecklist, AuditIndent, MasterCause, MasterControl, MasterRisk
 from app.models.rbia import AnnualAuditPlan, Audit, AuditEntity, AuditScopeRisk, Observation
+from app.services.execution_service import list_audit_engagements
 
 settings = get_settings()
 router = APIRouter(prefix="/audits", tags=["execution"])
@@ -85,24 +86,7 @@ async def list_audits(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    audits = (await session.execute(select(Audit).order_by(Audit.id.desc()))).scalars().all()
-    entities = {e.id: e.entity_name for e in (await session.execute(select(AuditEntity))).scalars().all()}
-    return [
-        {
-            "id": a.id,
-            "display_id": a.display_id,
-            "entity_id": a.entity_id,
-            "entity_name": entities.get(a.entity_id, ""),
-            "audit_title": a.audit_title,
-            "composite_risk_rating": a.composite_risk_rating,
-            "mandatory_100_pct_testing": a.mandatory_100_pct_testing,
-            "audit_spoc_email": a.audit_spoc_email,
-            "status": a.status,
-            "control_health_score": str(a.control_health_score) if a.control_health_score is not None else None,
-            "report_rating": a.report_rating,
-        }
-        for a in audits
-    ]
+    return await list_audit_engagements(session)
 
 
 @router.post("", status_code=201)

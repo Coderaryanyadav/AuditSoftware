@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { AiCitationDrawer } from "@/features/ai/AiCitationDrawer";
 import { apiFetch } from "@/lib/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
@@ -719,31 +720,7 @@ export default function AiAssistantPage() {
         </div>
 
         {/* Slide-Over Source Citation Drawer */}
-        {drawerSource && (
-          <aside role="dialog" aria-modal="true" aria-label="Source Citation Details" className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-[#E5E9F0] bg-white p-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
-              <div>
-                <div className="font-mono text-[11px] font-bold text-[#0F2540]">
-                  [{drawerSource.citation_num ?? "?"}] {drawerSource.source_ref}
-                </div>
-                <div className="mt-0.5 text-xs text-slate-500">{drawerSource.origin || drawerSource.source_type}</div>
-              </div>
-              <button type="button" onClick={() => setDrawerSource(null)} className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50">Close</button>
-            </div>
-            <div className="mt-4 flex-1 overflow-y-auto space-y-3">
-              <div className="flex items-center gap-2">
-                <span className="rounded bg-[#0F2540] px-2 py-0.5 font-mono text-[11px] font-semibold text-white">{drawerSource.source_type}</span>
-                {drawerSource.relevance_pct !== undefined && (
-                  <span className="rounded bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700">{drawerSource.relevance_pct}% match</span>
-                )}
-              </div>
-              <h4 className="text-sm font-bold text-[#0F172A]">{drawerSource.title}</h4>
-              <div className="rounded-xl border-l-4 border-sky-400 bg-sky-50/50 p-3.5 text-xs leading-relaxed text-slate-800">
-                {drawerSource.excerpt}
-              </div>
-            </div>
-          </aside>
-        )}
+        <AiCitationDrawer source={drawerSource} onClose={() => setDrawerSource(null)} />
       </div>
     </AppShell>
   );
