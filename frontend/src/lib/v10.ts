@@ -177,9 +177,17 @@ export function formatFyLong(fy: string): string {
 /** Convert global store "FY 2026-27" -> backend API "FY 2627". */
 export function globalFyToV10(globalFy: string): string {
   const m = /^FY\s*(\d{4})[-–](\d{2})$/.exec((globalFy || "").trim().toUpperCase());
-  if (m) return `FY ${m[1].slice(2)}${m[2]}`;
-  const m2 = /^FY\s*\d{4}$/.exec((globalFy || "").trim().toUpperCase());
-  if (m2) return globalFy.trim().toUpperCase();
+  if (m) {
+    const startYear = Number(m[1]);
+    if (startYear < 2026) return "FY 2627";
+    return `FY ${m[1].slice(2)}${m[2]}`;
+  }
+  const m2 = /^FY\s*(\d{4})$/.exec((globalFy || "").trim().toUpperCase());
+  if (m2) {
+    const code = Number(m2[1]);
+    if (code < 2627) return "FY 2627";
+    return `FY ${m2[1]}`;
+  }
   return "FY 2627";
 }
 

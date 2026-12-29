@@ -621,7 +621,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               className="hidden h-8 rounded-lg border border-[#E5E9F0] bg-white px-2.5 font-mono text-[11px] font-medium text-slate-700 focus:outline-none md:block"
             >
               <option value="FY 2026-27">FY 2627</option>
-              <option value="FY 2025-26">FY 2526</option>
+              
               <option value="FY 2027-28">FY 2728</option>
             </select>
 
