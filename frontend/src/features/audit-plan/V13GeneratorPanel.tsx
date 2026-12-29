@@ -94,49 +94,31 @@ export function V13GeneratorPanel({
   }, [wb.universe.length, activeEntities, sunsetCount, planRows]);
 
   const quarterlyRows = useMemo(() => {
-    const windows: Record<string, string> = {
-      Q1: "Apr – Jun",
-      Q2: "Jul – Sep",
-      Q3: "Oct – Dec",
-      Q4: "Jan – Mar",
-    };
-    const total = planRows.length;
-    return (["Q1", "Q2", "Q3", "Q4"] as const).map((q) => {
-      const qRows = planRows.filter((r) => r.scheduled_quarter === q);
-      const priority = qRows.filter(
-        (r) => r.composite_rating === "EH" || r.composite_rating === "VH"
-      ).length;
-      const standard = qRows.length - priority;
-      return {
-        q,
-        window: windows[q],
-        priority,
-        standard,
-        total: qRows.length,
-        pct: total ? ((qRows.length / total) * 100).toFixed(1) : "0.0",
-      };
-    });
-  }, [planRows]);
+    if (wb.v13_kpis?.quarterly_breakdown?.length) {
+      return wb.v13_kpis.quarterly_breakdown.map((row) => ({
+        q: row.quarter,
+        window: row.calendar_window,
+        priority: row.priority_count,
+        standard: row.standard_count,
+        total: row.total,
+        pct: row.pct_of_plan.toFixed(1),
+      }));
+    }
+    return [];
+  }, [wb.v13_kpis?.quarterly_breakdown]);
 
   const riskDistRows = useMemo(() => {
-    const totalActive = activeEntities.length;
-    return (["EH", "VH", "H", "M", "L"] as const).map((tier) => {
-      const tierEntities = activeEntities.filter((u) => u.composite_rating === tier);
-      const due = planRows.filter((r) => r.composite_rating === tier).length;
-      const yoyInc = tierEntities.filter(
-        (u) =>
-          u.inherent_trend.includes("Increasing") ||
-          u.control_trend.includes("Increasing")
-      ).length;
-      return {
-        tier,
-        active: tierEntities.length,
-        pct: totalActive ? ((tierEntities.length / totalActive) * 100).toFixed(1) : "0.0",
-        due,
-        yoyInc,
-      };
-    });
-  }, [activeEntities, planRows]);
+    if (wb.v13_kpis?.risk_distribution?.length) {
+      return wb.v13_kpis.risk_distribution.map((row) => ({
+        tier: row.rating,
+        active: row.active_entities,
+        pct: row.pct_universe.toFixed(1),
+        due: row.audits_due,
+        yoyInc: row.yoy_increasing,
+      }));
+    }
+    return [];
+  }, [wb.v13_kpis?.risk_distribution]);
 
   const maxRiskCount = Math.max(
     1,

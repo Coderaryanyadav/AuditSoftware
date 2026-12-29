@@ -103,6 +103,7 @@ export interface V10Workbook {
     selected_fy: string;
     ra_tab: string;
     prior_ra_tab: string;
+    next_ra_tab?: string;
     fy_start: string;
     fy_end: string;
     master_entities: number;
@@ -112,6 +113,21 @@ export interface V10Workbook {
     cell_c_eh: number;
     completed_in_fy: number;
     deferred_carried_forward: number;
+    quarterly_breakdown?: {
+      quarter: string;
+      calendar_window: string;
+      priority_count: number;
+      standard_count: number;
+      total: number;
+      pct_of_plan: number;
+    }[];
+    risk_distribution?: {
+      rating: string;
+      active_entities: number;
+      pct_universe: number;
+      audits_due: number;
+      yoy_increasing: number;
+    }[];
   };
   rating_labels: Record<string, string>;
   matrix_grid: { row_label: string; keys: string[] }[];
