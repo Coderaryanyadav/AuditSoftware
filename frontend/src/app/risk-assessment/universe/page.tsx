@@ -680,7 +680,7 @@ export default function AuditUniversePage() {
           )}
 
           {/* Institutional Neutral Data Grid (Zero Rainbow Headers) */}
-          <div className="max-h-[calc(100vh-240px)] w-full max-w-full overflow-auto rounded-xl border border-slate-200 bg-white">
+          <div className="max-h-[calc(100vh-240px)] w-full max-w-full overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm">
             <table className="min-w-max border-collapse text-xs">
               <thead className="sticky top-0 z-20">
                 <tr className="border-b border-slate-700 text-[11px] font-bold uppercase tracking-wide text-white">
@@ -780,10 +780,18 @@ export default function AuditUniversePage() {
                       <tr
                         key={row.entity_id}
                         onClick={() => { if (!editMode) setInspectId(row.entity_id); }}
-                        className={`group transition-colors hover:bg-slate-50 ${!editMode ? "cursor-pointer" : ""} ${isBusy ? "opacity-60" : ""}`}
+                        className={`group transition-colors ${
+                          row.disable_date
+                            ? "bg-rose-50/35 hover:bg-rose-50/60"
+                            : "even:bg-slate-50/35 hover:bg-sky-50/40"
+                        } ${!editMode ? "cursor-pointer" : ""} ${isBusy ? "opacity-60" : ""}`}
                       >
                         {/* Sticky Left Stacked Identity */}
-                        <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-4 py-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.04)] group-hover:bg-slate-50">
+                        <td className={`sticky left-0 z-10 border-r-2 border-slate-200 px-4 py-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)] ${
+                          row.disable_date
+                            ? "bg-rose-50/50 group-hover:bg-rose-50/80"
+                            : "bg-white group-even:bg-slate-50/60 group-hover:bg-sky-50/50"
+                        }`}>
                           {isEditingName ? (
                             <input
                               autoFocus
@@ -842,10 +850,10 @@ export default function AuditUniversePage() {
                                 </td>
                               );
                             })}
-                            <td className="bg-slate-50/70 px-1.5 py-2 text-center font-mono text-xs font-semibold tabular-nums text-slate-900">
+                            <td className="bg-emerald-50/45 px-1.5 py-2 text-center font-mono text-xs font-bold tabular-nums text-emerald-950">
                               {row.inherent_score}
                             </td>
-                            <td className="bg-slate-50/70 px-1 py-2 text-center">
+                            <td className="bg-emerald-50/45 px-1 py-2 text-center">
                               <RiskRatingBadge code={row.inherent_rating} />
                             </td>
                             <td className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
@@ -901,10 +909,10 @@ export default function AuditUniversePage() {
                                 </td>
                               );
                             })}
-                            <td className="bg-slate-50/70 px-1.5 py-2 text-center font-mono text-xs font-semibold tabular-nums text-slate-900">
+                            <td className="bg-sky-50/50 px-1.5 py-2 text-center font-mono text-xs font-bold tabular-nums text-slate-900">
                               {row.control_score}
                             </td>
-                            <td className="bg-slate-50/70 px-1 py-2 text-center">
+                            <td className="bg-sky-50/50 px-1 py-2 text-center">
                               <RiskRatingBadge code={row.control_rating} />
                             </td>
                             <td className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
