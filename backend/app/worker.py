@@ -10,10 +10,10 @@ import logging
 
 from sqlalchemy import text
 
-from app.api.deps import Principal
-from app.api.v1 import automation, v21_workflows
+from app.api.v1 import automation
 from app.core.database import AsyncSessionLocal
 from app.core.time_utils import utc_now
+from app.services.zero_stall_service import execute_zero_stall_sweep
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("pramaan.worker")
@@ -39,25 +39,12 @@ async def ensure_future_partitions() -> None:
 
 async def run_zero_stall_cycle() -> dict[str, int]:
     """Execute the 4-hourly Zero-Stall sweep (Hour-73 KNF, 48h revert, Day-5 deemed OBS)."""
-    class _DummyReq:
-        client = None
-        headers: dict[str, str] = {"user-agent": "pramaan-worker"}
-
-    system_principal = Principal(
-        session_id=0,
-        email="system-worker@pramaan.local",
-        role="HIA_CAE",
-        session_tier="PORTAL",
-        is_audit_function=True,
-        scoped_target_module=None,
-        scoped_target_record_id=None,
-        expires_at_utc=utc_now(),
-    )
     async with AsyncSessionLocal() as session:
-        res = await v21_workflows.run_zero_stall_sweep(
-            request=_DummyReq(),  # type: ignore[arg-type]
-            principal=system_principal,
-            session=session,
+        res = await execute_zero_stall_sweep(
+            session,
+            actor_email="system-worker@pramaan.local",
+            actor_role="HIA_CAE",
+            user_agent="pramaan-worker",
         )
     logger.info("Zero-Stall sweep completed: %s", res)
     return res
