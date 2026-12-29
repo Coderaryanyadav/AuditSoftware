@@ -468,7 +468,76 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
         </section>
       </div>
 
-      {/* Compact Footer Callout (replaces redundant Table 3) */}
+      {/* TABLE 3: Audit Sampling, Man-Day Multipliers & Escalation Rules */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="flex items-center justify-between border-b border-slate-200 bg-[#0F1E33] px-4 py-2 text-xs font-bold tracking-wide text-white">
+          <span>TABLE 3: AUDIT SAMPLING, MAN-DAY MULTIPLIERS &amp; ESCALATION RULES</span>
+          <span className="font-mono text-[11px] font-normal text-slate-300">Live from Policy Config</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+              <tr className="border-b border-slate-200">
+                <th className="px-3 py-2 text-center">Rating</th>
+                <th className="px-3 py-2 text-left">Matrix Cells</th>
+                <th className="px-3 py-2 text-center">Active Policy Cycle</th>
+                <th className="px-3 py-2 text-center">Configurable Options (Generator)</th>
+                <th className="px-3 py-2 text-left">Sampling &amp; Man-Day Execution Rule</th>
+                <th className="px-3 py-2 text-left">Governance Escalation</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {[
+                { code: "EH", cells: "Cell C", cycle: `${matrixCells.C?.cycle_months ?? 12} Months`, opts: "12M / 6M / 3M", rule: "100% Testing | 1.50x Base Man-Days", esc: "Immediate ACB Escalation & Top Mgmt Monitoring" },
+                { code: "VH", cells: "Cell B, Cell F", cycle: `${matrixCells.B?.cycle_months ?? 12} Months`, opts: "12M / 9M / 6M", rule: "25% Sample (Min 30, Max 100) | 1.25x Base Man-Days", esc: "Escalated to Cell C Urgency if YoY Risk Increasing" },
+                { code: "H", cells: "Cell A, Cell E, Cell I", cycle: `${matrixCells.A?.cycle_months ?? 12} Months`, opts: "Fixed (12 Months)", rule: "15% Sample (Min 25, Max 60) | 1.00x Base Man-Days", esc: "Standard Matrix Treatment" },
+                { code: "M", cells: "Cell D, Cell H", cycle: `${matrixCells.D?.cycle_months ?? 24} Months`, opts: "Fixed (24 Months)", rule: "10% Sample (Min 15, Max 40) | 0.85x Base Man-Days", esc: "Standard Matrix Treatment" },
+                { code: "L", cells: "Cell G", cycle: `${matrixCells.G?.cycle_months ?? 36} Months`, opts: "Fixed (36 Months)", rule: "5% Sample + Surprise Check | 0.70x Base Man-Days", esc: "Standard Matrix Treatment" },
+              ].map((row) => (
+                <tr key={row.code}>
+                  <td className="px-3 py-2 text-center"><RiskRatingBadge code={row.code} /></td>
+                  <td className="px-3 py-2 font-mono text-slate-700">{row.cells}</td>
+                  <td className="px-3 py-2 text-center font-mono font-semibold text-slate-900">{row.cycle}</td>
+                  <td className="px-3 py-2 text-center font-mono text-slate-600">{row.opts}</td>
+                  <td className="px-3 py-2 text-slate-800">{row.rule}</td>
+                  <td className="px-3 py-2 text-slate-600">{row.esc}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Master Dropdown Validation Lists (Reference) */}
+      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-slate-700">
+          Master Dropdown Validation Lists (Live System Constants)
+        </div>
+        <div className="grid grid-cols-2 gap-4 p-4 text-xs sm:grid-cols-3 lg:grid-cols-5">
+          <div>
+            <div className="mb-1 font-semibold text-slate-800">Scores</div>
+            <div className="font-mono text-slate-600">{wb.score_options.join(" · ")}</div>
+          </div>
+          <div>
+            <div className="mb-1 font-semibold text-slate-800">Quarters</div>
+            <div className="font-mono text-slate-600">{wb.quarter_options.join(" · ")}</div>
+          </div>
+          <div>
+            <div className="mb-1 font-semibold text-slate-800">Ledger Status</div>
+            <div className="text-slate-600">{wb.status_options.join(" · ")}</div>
+          </div>
+          <div>
+            <div className="mb-1 font-semibold text-slate-800">EH / VH Cycles</div>
+            <div className="font-mono text-slate-600">EH: 12M/6M/3M · VH: 12M/9M/6M</div>
+          </div>
+          <div>
+            <div className="mb-1 font-semibold text-slate-800">FY Range ({wb.fy_options.length}Y)</div>
+            <div className="font-mono text-slate-600">{formatFyLong(wb.fy_options[0])} → {formatFyLong(wb.fy_options[wb.fy_options.length - 1])}</div>
+          </div>
+        </div>
+      </section>
+
+      {/* Compact Footer Callout */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
         <span>
           <strong className="text-slate-900">Active Plan {formatFyLong(activeFy)}:</strong>{" "}
