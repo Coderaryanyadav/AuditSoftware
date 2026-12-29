@@ -62,8 +62,22 @@ export default function AuditUniversePage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [newName, setNewName] = useState("");
+  const [newEntryDate, setNewEntryDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [newDiscFy, setNewDiscFy] = useState("");
   const [newQtr, setNewQtr] = useState("");
+
+  function onEntryDateChange(dateStr: string) {
+    setNewEntryDate(dateStr);
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+    if (!m) return;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const fyStart = month >= 4 ? year : year - 1;
+    const fyLabel = `FY ${String(fyStart % 100).padStart(2, "0")}${String((fyStart + 1) % 100).padStart(2, "0")}`;
+    const qtr = month >= 4 && month <= 6 ? "Q1" : month >= 7 && month <= 9 ? "Q2" : month >= 10 && month <= 12 ? "Q3" : "Q4";
+    if (fyOptions.includes(fyLabel)) setNewDiscFy(fyLabel);
+    setNewQtr(qtr);
+  }
   const [showAdd, setShowAdd] = useState(false);
 
   // Child panel edit-mode hooks (header contextual CTAs)
@@ -532,6 +546,15 @@ export default function AuditUniversePage() {
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="Enter entity name"
                   className="h-8 w-72 rounded-lg border border-slate-200 bg-white px-2.5 text-xs focus:border-slate-500 focus:outline-none"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-slate-600">Entry Date</span>
+                <input
+                  type="date"
+                  value={newEntryDate}
+                  onChange={(e) => onEntryDateChange(e.target.value)}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs focus:border-slate-500 focus:outline-none"
                 />
               </label>
               <label className="flex flex-col gap-1">
