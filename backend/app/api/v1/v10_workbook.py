@@ -42,6 +42,7 @@ from app.services.v10_service import (
     discovery_fy_from_entity,
     era_payload_from_scores,
     extract_scores,
+    fy_label_from_display_id,
     save_config_to_pg,
     seq_from_display_id,
     upsert_schedule_override,
@@ -491,7 +492,6 @@ async def update_v10_ledger_status(
 
     fy_upper = active_fy.strip().upper()
     # Sync live PostgreSQL `audits` row directly when HIA_CAE drags a card
-    from app.services.v10_service import fy_label_from_display_id
     ent_audits = (
         await session.execute(
             select(Audit).where(Audit.entity_id == entity.id).order_by(desc(Audit.id))
