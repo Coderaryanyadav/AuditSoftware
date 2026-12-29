@@ -51,6 +51,69 @@ def lifecycle_status_for_fy(
     return "Active", True
 
 
+def next_fy_ra_tab_name(fy_start_year: int) -> str:
+    """Return next financial year RA sheet name (e.g. 2027 -> 'RA2829')."""
+    ny = fy_start_year + 1
+    return f"RA{ny % 100:02d}{(ny + 1) % 100:02d}"
+
+
+def quarterly_workload_breakdown(
+    annual_plan_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Mirror Generator Section 4: Quarterly Audit Workload Breakdown."""
+    windows = {
+        "Q1": "Apr – Jun",
+        "Q2": "Jul – Sep",
+        "Q3": "Oct – Dec",
+        "Q4": "Jan – Mar",
+    }
+    total = len(annual_plan_rows)
+    out: list[dict[str, Any]] = []
+    for q in ("Q1", "Q2", "Q3", "Q4"):
+        q_rows = [r for r in annual_plan_rows if str(r.get("scheduled_quarter", "")).upper() == q]
+        priority = sum(1 for r in q_rows if r.get("composite_rating") in ("EH", "VH"))
+        standard = len(q_rows) - priority
+        pct = round((len(q_rows) / total) * 100, 1) if total else 0.0
+        out.append({
+            "quarter": q,
+            "calendar_window": windows[q],
+            "priority_count": priority,
+            "standard_count": standard,
+            "total": len(q_rows),
+            "pct_of_plan": pct,
+        })
+    return out
+
+
+def risk_distribution_summary(
+    universe_rows: list[dict[str, Any]],
+    annual_plan_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Mirror Generator Section 5: Risk Distribution Summary."""
+    active_rows = [r for r in universe_rows if not r.get("is_sunset")]
+    total_active = len(active_rows)
+    tiers = ("EH", "VH", "H", "M", "L")
+    out: list[dict[str, Any]] = []
+    for tier in tiers:
+        tier_active = [r for r in active_rows if r.get("composite_rating") == tier]
+        audits_due = sum(1 for r in annual_plan_rows if r.get("composite_rating") == tier)
+        yoy_inc = sum(
+            1
+            for r in tier_active
+            if "Increasing" in str(r.get("inherent_trend", ""))
+            or "Increasing" in str(r.get("control_trend", ""))
+        )
+        pct = round((len(tier_active) / total_active) * 100, 1) if total_active else 0.0
+        out.append({
+            "rating": tier,
+            "active_entities": len(tier_active),
+            "pct_universe": pct,
+            "audits_due": audits_due,
+            "yoy_increasing": yoy_inc,
+        })
+    return out
+
+
 def compute_generator_kpis(
     universe_rows: list[dict[str, Any]],
     annual_plan_rows: list[dict[str, Any]],
@@ -71,6 +134,7 @@ def compute_generator_kpis(
         "selected_fy": fy_label,
         "ra_tab": ra_tab_name(fy_label),
         "prior_ra_tab": prior_ra_tab_name(fy_start_year),
+        "next_ra_tab": next_fy_ra_tab_name(fy_start_year),
         "fy_start": fy_start.isoformat(),
         "fy_end": fy_end.isoformat(),
         "master_entities": total,
@@ -80,4 +144,6 @@ def compute_generator_kpis(
         "cell_c_eh": cell_c_eh,
         "completed_in_fy": completed,
         "deferred_carried_forward": deferred,
+        "quarterly_breakdown": quarterly_workload_breakdown(annual_plan_rows),
+        "risk_distribution": risk_distribution_summary(universe_rows, annual_plan_rows),
     }

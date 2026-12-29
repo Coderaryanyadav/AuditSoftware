@@ -4,12 +4,13 @@ import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { PeriodLedgerPanel } from "@/components/PeriodLedgerPanel";
 import { AuditPlanBoard } from "@/features/audit-plan/AuditPlanBoard";
+import { V13GeneratorPanel } from "@/features/audit-plan/V13GeneratorPanel";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { apiFetch } from "@/lib/api";
 import { formatFyLong, globalFyToV10, saveV10Fy, v10FyToGlobal } from "@/lib/v10";
 import { useAuthStore } from "@/store/authStore";
 
-type PlanView = "board" | "ledger";
+type PlanView = "generator" | "board" | "ledger";
 
 export default function AuditPlanPage() {
   const { role, financialYear, setFinancialYear } = useAuthStore();
@@ -31,7 +32,7 @@ export default function AuditPlanPage() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const v = new URLSearchParams(window.location.search).get("view");
-      if (v === "ledger") setView("ledger");
+      if (v === "ledger" || v === "generator" || v === "board") setView(v);
     }
     const target = globalFyToV10(financialYear);
     setActiveFy(target);
@@ -113,6 +114,17 @@ export default function AuditPlanPage() {
           <div className="flex items-center gap-5 border-t border-slate-100 text-xs">
             <button
               type="button"
+              onClick={() => setView("generator")}
+              className={`border-b-2 py-2 font-semibold transition-colors ${
+                view === "generator"
+                  ? "border-[#0F172A] text-[#0F172A]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              Generator
+            </button>
+            <button
+              type="button"
               onClick={() => setView("board")}
               className={`border-b-2 py-2 font-semibold transition-colors ${
                 view === "board"
@@ -126,22 +138,7 @@ export default function AuditPlanPage() {
                   {wb.universe.filter((u) => {
                     if (u.is_sunset) return false;
                     const lr = wb.ledger.rows.find((r) => r.entity_id === u.entity_id);
-                    async function onFreezeSnapshot() {
-    if (!canManagePlan) return;
-    setFreezing(true);
-    setSnapshotMsg(null);
-    try {
-      const res = await apiFetch<{ snapshot_hash: string; total_entities: number; annual_plan_due: number }>(
-        `/api/v1/v10/plan/snapshot?active_fy=${encodeURIComponent(activeFy)}`,
-        { method: "POST" }
-      );
-      setSnapshotMsg(`Sealed ${formatFyLong(activeFy)} snapshot (SHA-256: ${res.snapshot_hash.slice(0, 12)}…) · ${res.total_entities} entities, ${res.annual_plan_due} due.`);
-    } finally {
-      setFreezing(false);
-    }
-  }
-
-  return (lr?.cells[activeFy] ?? u.active_fy_period) !== "—" || u.execution_status !== "Planned";
+                    return (lr?.cells[activeFy] ?? u.active_fy_period) !== "—" || u.execution_status !== "Planned";
                   }).length}
                 </span>
               )}
@@ -160,7 +157,7 @@ export default function AuditPlanPage() {
           </div>
         </div>
 
-        {wb?.v13_kpis && (
+        {view !== "generator" && wb?.v13_kpis && (
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
             <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Master Entities</div>
@@ -211,7 +208,14 @@ export default function AuditPlanPage() {
             Loading live Audit Plan from PostgreSQL…
           </div>
         ) : wb ? (
-          view === "board" ? (
+          view === "generator" ? (
+            <V13GeneratorPanel
+              wb={wb}
+              activeFy={activeFy}
+              onFyChange={onFyChange}
+              onNavigateView={(next) => setView(next)}
+            />
+          ) : view === "board" ? (
             <AuditPlanBoard wb={wb} activeFy={activeFy} onWorkbookUpdated={setWb} />
           ) : (
             <PeriodLedgerPanel
