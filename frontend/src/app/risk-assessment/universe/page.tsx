@@ -580,45 +580,38 @@ export default function AuditUniversePage() {
               )}
             </div>
 
-            {!readOnly && (
-              <button
-                type="button"
-                onClick={() => { setEditMode((v) => !v); setEditingId(null); }}
-                className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
-                  editMode
-                    ? "bg-amber-600 text-white hover:bg-amber-700"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
+            <div className="flex items-center gap-2">
+              <select
+                id="ra-sheet-select"
+                aria-label="RA Sheet"
+                value={activeFy}
+                onChange={(e) => onFyChange(e.target.value)}
+                className="h-8 rounded-lg border border-teal-700/30 bg-teal-50/70 px-2.5 font-mono text-xs font-bold text-teal-900 focus:border-teal-700 focus:outline-none"
               >
-                {editMode ? "Done Editing" : "Edit Universe"}
-              </button>
-            )}
-          </div>
-
-          {/* RA Sheet Selector Dropdown (mirrors RA2627 / RA2728 workbook tabs) */}
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="ra-sheet-select"
-              className="text-[11px] font-semibold uppercase tracking-wide text-slate-500"
-            >
-              RA Sheet
-            </label>
-            <select
-              id="ra-sheet-select"
-              value={activeFy}
-              onChange={(e) => onFyChange(e.target.value)}
-              className="h-8 rounded-lg border border-teal-700/30 bg-teal-50/70 px-2.5 font-mono text-xs font-bold text-teal-900 focus:border-teal-700 focus:outline-none"
-            >
-              {(wb?.fy_options ?? ["FY 2627", "FY 2728"]).map((fy) => {
-                const digits = fy.replace(/[^0-9]/g, "");
-                const raLabel = digits.length >= 4 ? `RA${digits.slice(-4)}` : fy;
-                return (
-                  <option key={fy} value={fy}>
-                    {raLabel} ({formatFyLong(fy)})
-                  </option>
-                );
-              })}
-            </select>
+                {(wb?.fy_options ?? ["FY 2627", "FY 2728"]).map((fy) => {
+                  const digits = fy.replace(/[^0-9]/g, "");
+                  const raLabel = digits.length >= 4 ? `RA${digits.slice(-4)}` : fy;
+                  return (
+                    <option key={fy} value={fy}>
+                      {raLabel} ({formatFyLong(fy)})
+                    </option>
+                  );
+                })}
+              </select>
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => { setEditMode((v) => !v); setEditingId(null); }}
+                  className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
+                    editMode
+                      ? "bg-amber-600 text-white hover:bg-amber-700"
+                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  }`}
+                >
+                  {editMode ? "Done Editing" : "Edit Universe"}
+                </button>
+              )}
+            </div>
           </div>
 
           {editMode && !readOnly && (
