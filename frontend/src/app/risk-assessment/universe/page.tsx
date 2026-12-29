@@ -552,18 +552,18 @@ export default function AuditUniversePage() {
                     Entity
                   </th>
                   {showInh && (
-                    <th colSpan={inhParams.length + 3} className="border-r border-t-2 border-slate-200 border-t-emerald-600 px-2 py-2 text-center text-emerald-800">
-                      Inherent Risk (Para 22)
+                    <th colSpan={inhParams.length + 4} className="border-r border-t-2 border-slate-200 border-t-emerald-600 px-2 py-2 text-center text-emerald-800">
+                      2. Inherent Risk Assessment (RBI Para 22 Parameters)
                     </th>
                   )}
                   {showCtl && (
-                    <th colSpan={ctlParams.length + 3} className="border-r border-t-2 border-slate-200 border-t-blue-600 px-2 py-2 text-center text-blue-800">
-                      Control Risk (Para 22)
+                    <th colSpan={ctlParams.length + 4} className="border-r border-t-2 border-slate-200 border-t-blue-600 px-2 py-2 text-center text-blue-800">
+                      3. Control Risk Assessment (RBI Para 22 Parameters)
                     </th>
                   )}
                   {showDetail && (
-                    <th colSpan={editMode && canDelete ? 5 : 4} className="border-r border-t-2 border-slate-200 border-t-slate-700 px-2 py-2 text-center text-slate-700">
-                      Assessment &amp; Treatment
+                    <th colSpan={editMode && canDelete ? 7 : 6} className="border-r border-t-2 border-slate-200 border-t-slate-700 px-2 py-2 text-center text-slate-700">
+                      4. Matrix Cell, Escalation &amp; Execution Triggers
                     </th>
                   )}
                   <th className="sticky right-0 z-30 border-l border-t-2 border-slate-200 border-t-slate-900 bg-[#F8FAFC] px-3 py-2 text-center text-slate-800">
@@ -587,6 +587,7 @@ export default function AuditUniversePage() {
                         </th>
                       ))}
                       <th className="w-16 bg-slate-50/80 px-1.5 py-2 text-center">Score</th>
+                      <th className="w-14 bg-slate-50/80 px-1 py-2 text-center">Rating</th>
                       <th className="w-14 px-1 py-2 text-center">Prior</th>
                       <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Trend</th>
                     </>
@@ -604,6 +605,7 @@ export default function AuditUniversePage() {
                         </th>
                       ))}
                       <th className="w-16 bg-slate-50/80 px-1.5 py-2 text-center">Score</th>
+                      <th className="w-14 bg-slate-50/80 px-1 py-2 text-center">Rating</th>
                       <th className="w-14 px-1 py-2 text-center">Prior</th>
                       <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Trend</th>
                     </>
@@ -611,9 +613,11 @@ export default function AuditUniversePage() {
                   {showDetail && (
                     <>
                       <th className="w-20 px-1.5 py-2 text-center">Cell</th>
-                      <th className="w-20 px-1.5 py-2 text-center">Qtr</th>
-                      <th className="min-w-[205px] px-3 py-2 text-left">Sampling Rule</th>
-                      <th className="w-20 border-r border-slate-200 px-1.5 py-2 text-center">Disc. FY</th>
+                      <th className="min-w-[190px] px-2.5 py-2 text-left">RBI Cell C Escalation</th>
+                      <th className="w-20 px-1.5 py-2 text-center">Target Qtr</th>
+                      <th className="w-20 px-1.5 py-2 text-center">Next Qtr</th>
+                      <th className="min-w-[260px] px-3 py-2 text-left">Sampling &amp; Man-Day Rule</th>
+                      <th className="w-24 border-r border-slate-200 px-1.5 py-2 text-center">Disc. FY</th>
                       {editMode && canDelete && (
                         <th className="w-20 border-r border-slate-200 px-1.5 py-2 text-center">Delete</th>
                       )}
@@ -702,6 +706,9 @@ export default function AuditUniversePage() {
                             <td className="bg-slate-50/70 px-1.5 py-2 text-center font-mono text-xs font-semibold tabular-nums text-slate-900">
                               {row.inherent_score}
                             </td>
+                            <td className="bg-slate-50/70 px-1 py-2 text-center">
+                              <RiskRatingBadge code={row.inherent_rating} />
+                            </td>
                             <td className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
                               {editMode ? (
                                 <input
@@ -758,6 +765,9 @@ export default function AuditUniversePage() {
                             <td className="bg-slate-50/70 px-1.5 py-2 text-center font-mono text-xs font-semibold tabular-nums text-slate-900">
                               {row.control_score}
                             </td>
+                            <td className="bg-slate-50/70 px-1 py-2 text-center">
+                              <RiskRatingBadge code={row.control_rating} />
+                            </td>
                             <td className="px-1 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
                               {editMode ? (
                                 <input
@@ -794,6 +804,15 @@ export default function AuditUniversePage() {
                             <td className="px-1.5 py-2 text-center font-mono text-xs font-semibold text-slate-700">
                               {row.matrix_cell}
                             </td>
+                            <td className="px-2.5 py-2 text-[11px] font-medium text-slate-700 whitespace-nowrap">
+                              {row.escalated ? (
+                                <span className="inline-flex rounded border border-red-200 bg-red-50 px-1.5 py-0.5 font-semibold text-red-700">
+                                  {row.escalation_label}
+                                </span>
+                              ) : (
+                                <span className="text-slate-500">{row.escalation_label}</span>
+                              )}
+                            </td>
                             <td className="px-1.5 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
                               {editMode ? (
                                 <select
@@ -811,7 +830,12 @@ export default function AuditUniversePage() {
                                 </span>
                               )}
                             </td>
-                            <td className="px-3 py-2 font-mono text-[11px] text-slate-600">
+                            <td className="px-1.5 py-2 text-center">
+                              <span className="rounded-md bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
+                                {row.next_qtr}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                               {row.sampling_rule}
                             </td>
                             <td className="border-r border-slate-200 px-1.5 py-2 text-center" onClick={(e) => editMode && e.stopPropagation()}>
