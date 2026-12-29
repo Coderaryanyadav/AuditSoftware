@@ -339,13 +339,22 @@ export default function AuditUniversePage() {
             {view === "universe" && wb && (
               <>
                 {!readOnly && (
-                  <button
-                    type="button"
-                    onClick={() => setShowImport((v) => !v)}
-                    className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    {showImport ? "Close Import" : "Import CSV"}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={downloadTemplateCsv}
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Template CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowImport((v) => !v)}
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {showImport ? "Close Import" : "Import CSV"}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
