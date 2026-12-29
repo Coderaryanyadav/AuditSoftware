@@ -57,7 +57,16 @@ export function TabD1({ data }: { data: Record<string, unknown> }) {
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
-        <KpiCard title="Total Open Observations" value={total} sub="Active pending resolution" />
+        <KpiCard
+          title="Total Open Observations"
+          value={total}
+          sub="Active pending resolution"
+          badge={(() => {
+            const d = Number(data.qoq_open_delta ?? 0);
+            return d > 0 ? `↑ +${d} QoQ` : d < 0 ? `↓ ${d} QoQ` : "→ 0 QoQ";
+          })()}
+          badgeTone={Number(data.qoq_open_delta ?? 0) > 0 ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}
+        />
         <div className="rounded-xl border border-[#E5E9F0] bg-white p-4 shadow-sm">
           <div className="text-xs font-medium text-slate-600">Open by Severity (H / M / L)</div>
           <div className="mt-2.5 flex flex-wrap gap-2 font-mono text-xs font-bold tabular-nums">

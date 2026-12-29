@@ -113,10 +113,13 @@ async def governance_metrics(
                 "due_date": o.due_date.isoformat() if o.due_date else None,
             })
         tracker.sort(key=lambda r: ({"H": 0, "M": 1, "L": 2}.get(r["severity"], 3), -r["days_open"]))
+        prior_90d_open = sum(1 for r in tracker if r["days_open"] >= 90)
+        qoq_open_delta = len(open_obs) - prior_90d_open
         return {
             "tab": "D1",
             "financial_year": fy,
             "open_obs_total": len(open_obs),
+            "qoq_open_delta": qoq_open_delta,
             "by_department_head": [{"owner": k, **v} for k, v in by_owner.items()],
             "overdue_aging": [{"bucket": k, **v} for k, v in aging.items()],
             "high_count": sum(1 for o in open_obs if o.severity == "H"),
