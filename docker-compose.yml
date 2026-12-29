@@ -78,7 +78,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - rbia_uploads:/app/uploads
-      - ./RBI:/app/RBI:ro
+      - "./AuditSoftwareManual/0 - RBI:/app/RBI:ro"
     networks:
       - app_net
       - db_net

@@ -11,6 +11,7 @@ import {
   ScoreChip,
   TrendBadge,
 } from "@/components/universe/UniversePrimitives";
+import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { apiFetch } from "@/lib/api";
 import { isReadOnlyRole } from "@/lib/rbac";
 import {
@@ -37,11 +38,16 @@ export default function AuditUniversePage() {
   const [colGroup, setColGroup] = useState<ColGroup>("all");
   const [editMode, setEditMode] = useState(false);
   const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
-  const [wb, setWb] = useState<V10Workbook | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    wb,
+    setWb,
+    loading,
+    error,
+    setError,
+    load: loadCached,
+  } = useV10Workbook(activeFy);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   // Filters
   const [searchQ, setSearchQ] = useState("");
@@ -64,21 +70,13 @@ export default function AuditUniversePage() {
   const [ledgerEditMode, setLedgerEditMode] = useState(false);
 
   const load = useCallback(async (fy: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const qs = fy ? `?active_fy=${encodeURIComponent(fy)}` : "";
-      const data = await apiFetch<V10Workbook>(`/api/v1/v10/workbook${qs}`);
-      setWb(data);
+    const data = await loadCached(fy);
+    if (data) {
       setActiveFy(data.active_fy);
       setNewDiscFy((cur) => cur || data.active_fy);
       setNewQtr((cur) => cur || (data.quarter_options[0] ?? ""));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load Audit Universe.");
-    } finally {
-      setLoading(false);
     }
-  }, []);
+  }, [loadCached]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {

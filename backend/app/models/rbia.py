@@ -284,3 +284,35 @@ class DashboardLayout(Base):
     is_official_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     layout_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     updated_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class V10MethodologyConfig(Base):
+    """Single-source-of-truth PostgreSQL store for dynamic v10 thresholds, weights, cutoffs, and matrix."""
+
+    __tablename__ = "v10_methodology_configs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    config_key: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    config_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    updated_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    updated_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class AuditScheduleOverride(Base):
+    """Normalized per-FY scheduling override (e.g., Deferred / manual override) replacing JSONB custom_data maps."""
+
+    __tablename__ = "audit_schedule_overrides"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('Planned','In Progress','Completed','Deferred')",
+            name="ck_schedule_override_status",
+        ),
+        UniqueConstraint("entity_id", "financial_year", name="uq_schedule_override_ent_fy"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    entity_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("audit_entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    financial_year: Mapped[str] = mapped_column(String(10), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    updated_by_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    updated_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

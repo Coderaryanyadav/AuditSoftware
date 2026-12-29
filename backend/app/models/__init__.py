@@ -27,6 +27,7 @@ from app.models.rbia import (
     AnnualAuditPlan,
     Audit,
     AuditEntity,
+    AuditScheduleOverride,
     AuditScopeRisk,
     CustomFieldDefinition,
     DashboardLayout,
@@ -35,6 +36,7 @@ from app.models.rbia import (
     Observation,
     RbiaMethodology,
     RbiPara22Catalog,
+    V10MethodologyConfig,
 )
 from app.models.v21 import BlockerShift, KickoffNomination, KraScorecard
 
@@ -52,6 +54,7 @@ __all__ = [
     "AuditEntity",
     "AuditIndent",
     "AuditLog",
+    "AuditScheduleOverride",
     "AuditScopeRisk",
     "AuthSession",
     "ControlStandardMapping",
@@ -76,4 +79,5 @@ __all__ = [
     "RegulatoryIngestion",
     "StandardClause",
     "User",
+    "V10MethodologyConfig",
 ]
