@@ -6,10 +6,13 @@ import type { V10Workbook } from "@/lib/v10";
 
 const _cache = new Map<string, { data: V10Workbook; fetchedAt: number }>();
 const _listeners = new Set<(fy: string, data: V10Workbook) => void>();
-const STALE_MS = 15_000;
+// Always refetch fresh data from PostgreSQL when switching across screens
+const STALE_MS = 0;
 
 export function setCachedV10Workbook(data: V10Workbook): void {
   const key = data.active_fy;
+  // Clear stale entries for other FYs so cross-year edits never show outdated cache
+  _cache.clear();
   _cache.set(key, { data, fetchedAt: Date.now() });
   _listeners.forEach((fn) => fn(key, data));
 }
