@@ -190,12 +190,14 @@ export default function AuditUniversePage() {
 
   const filteredUniverse = useMemo(() => {
     const q = searchQ.trim().toLowerCase();
-    return (wb?.universe ?? []).filter((r) => {
-      if (q && !r.entity_name.toLowerCase().includes(q) && !r.entity_id.toLowerCase().includes(q)) return false;
-      if (ratingFilter !== "ALL" && r.composite_rating !== ratingFilter) return false;
-      if (cycleFilter !== "ALL" && String(r.cycle_months) !== cycleFilter) return false;
-      return true;
-    });
+    return (wb?.universe ?? [])
+      .filter((r) => {
+        if (q && !r.entity_name.toLowerCase().includes(q) && !r.entity_id.toLowerCase().includes(q)) return false;
+        if (ratingFilter !== "ALL" && r.composite_rating !== ratingFilter) return false;
+        if (cycleFilter !== "ALL" && String(r.cycle_months) !== cycleFilter) return false;
+        return true;
+      })
+      .sort((a, b) => Number(Boolean(a.disable_date)) - Number(Boolean(b.disable_date)));
   }, [wb, searchQ, ratingFilter, cycleFilter]);
 
   const inspectRow = useMemo(
