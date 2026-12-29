@@ -101,7 +101,23 @@ async def launch_audit(
     ent = (await session.execute(select(AuditEntity).where(AuditEntity.id == payload.entity_id))).scalar_one_or_none()
     if not ent:
         raise HTTPException(status_code=404, detail="Entity not found.")
-    did = await generate_display_id(session, "AUD", year=utc_now().year)
+    # Mirror entity sequence & FY code (e.g., ENT-2627-000000011 in FY 2728 -> AUD-2728-000000011)
+    ref_date = payload.start_date or utc_now().date()
+    fy_start = ref_date.year if ref_date.month >= 4 else ref_date.year - 1
+    fy_code = f"{fy_start % 100:02d}{(fy_start + 1) % 100:02d}"
+    try:
+        ent_seq = int(ent.display_id.strip().split("-")[-1])
+    except (ValueError, IndexError):
+        ent_seq = 0
+    did: str
+    if ent_seq > 0:
+        candidate = f"AUD-{fy_code}-{ent_seq:09d}"
+        exists = (
+            await session.execute(select(Audit.id).where(Audit.display_id == candidate))
+        ).scalar_one_or_none()
+        did = candidate if exists is None else await generate_display_id(session, "AUD", year=int(fy_code))
+    else:
+        did = await generate_display_id(session, "AUD", year=int(fy_code))
     mandatory_100 = False
     comp_rating = None
     if payload.plan_id:
