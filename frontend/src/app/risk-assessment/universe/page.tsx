@@ -786,11 +786,11 @@ export default function AuditUniversePage() {
                             : "even:bg-slate-50/35 hover:bg-sky-50/40"
                         } ${!editMode ? "cursor-pointer" : ""} ${isBusy ? "opacity-60" : ""}`}
                       >
-                        {/* Sticky Left Stacked Identity */}
-                        <td className={`sticky left-0 z-10 border-r-2 border-slate-200 px-4 py-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)] ${
+                        {/* Sticky Left Stacked Identity (100% opaque — zero bleed-through on horizontal scroll) */}
+                        <td className={`sticky left-0 z-10 border-r-2 border-slate-200 px-4 py-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.08)] ${
                           row.disable_date
-                            ? "bg-rose-50/50 group-hover:bg-rose-50/80"
-                            : "bg-white group-even:bg-slate-50/60 group-hover:bg-sky-50/50"
+                            ? "bg-[#FFF1F2] group-hover:bg-[#FFE4E6]"
+                            : "bg-white group-even:bg-[#F8FAFC] group-hover:bg-[#F0F9FF]"
                         }`}>
                           {isEditingName ? (
                             <input
