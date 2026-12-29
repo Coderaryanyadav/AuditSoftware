@@ -181,10 +181,23 @@ export default function GovernancePortalPage() {
               <div
                 key={w.i}
                 draggable
-                onDragStart={() => setDragIdx(idx)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={() => onWidgetDrop(idx)}
-                className="flex cursor-grab items-center justify-between rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 active:cursor-grabbing"
+                onDragStart={(e) => {
+                  setDragIdx(idx);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", String(idx));
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  onWidgetDrop(idx);
+                }}
+                onDragEnd={() => setDragIdx(null)}
+                className={`flex cursor-grab items-center justify-between rounded-lg border px-3 py-2 text-xs font-medium text-slate-800 active:cursor-grabbing ${
+                  dragIdx === idx ? "border-sky-500 bg-sky-50 opacity-70" : "border-slate-300 bg-slate-50"
+                }`}
               >
                 <span>{idx + 1}. {w.title}</span>
                 <span className="font-mono text-[11px] text-slate-500">{w.w}×{w.h}</span>
