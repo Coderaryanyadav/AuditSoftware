@@ -32,7 +32,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0025_excel_v10_naming"
+EXPECTED_ALEMBIC_HEAD = "0026_drop_unused_optional_tables"
 
 
 @asynccontextmanager
