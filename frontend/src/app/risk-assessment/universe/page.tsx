@@ -726,7 +726,7 @@ export default function AuditUniversePage() {
                   </th>
                 </tr>
                 <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-600">
-                  <th className="sticky left-0 z-30 min-w-[270px] border-r-2 border-slate-200 bg-white px-4 py-2.5 text-left shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
+                  <th className="sticky left-0 z-30 min-w-[240px] border-r-2 border-slate-200 bg-white px-4 py-2.5 text-left shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
                     Auditable Entity (Type Here) / Entity ID
                   </th>
                   {showInh && (
@@ -753,7 +753,7 @@ export default function AuditUniversePage() {
                       <th className="min-w-[82px] border-r border-slate-100 bg-emerald-50/50 px-2 py-2.5 text-center leading-snug text-emerald-950">Inherent<br />Score</th>
                       <th className="min-w-[72px] border-r border-slate-100 bg-emerald-50/50 px-1.5 py-2.5 text-center leading-snug text-emerald-950">Inherent<br />Rating</th>
                       <th className="min-w-[72px] border-r border-slate-100 px-1.5 py-2.5 text-center leading-snug">Prior Yr<br />Inherent</th>
-                      <th className="min-w-[88px] border-r-2 border-slate-200 px-2 py-2.5 text-center leading-snug">Inherent<br />Trend</th>
+                      <th className="min-w-[96px] border-r-2 border-slate-200 px-2 py-2.5 text-center leading-snug">Inherent<br />Trend</th>
                     </>
                   )}
                   {showCtl && (

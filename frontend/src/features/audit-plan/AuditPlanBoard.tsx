@@ -519,6 +519,8 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                       <Link href="/audits" className="text-[11px] font-semibold text-[#0F172A] hover:underline">
                         Open →
                       </Link>
+                    ) : card.status === "Completed" ? (
+                      <span className="text-[11px] font-semibold text-emerald-700">Done</span>
                     ) : canManagePlan ? (
                       <button
                         type="button"
