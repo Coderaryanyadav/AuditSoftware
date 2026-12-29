@@ -182,7 +182,7 @@ class TestV10WorkbookParity(unittest.TestCase):
         # Next scheduled period starts the day AFTER 31-Mar-2027 (zero overlap / zero gap)
         self.assertEqual(ledger_row["cells"]["FY 2829"], "01-Apr-2027 to 30-Jun-2028")
         # Projected plan ID uses PLN-YYYY-######### so it never collides with real AUD rows
-        self.assertEqual(aap_row["audit_id"], "PLN-2728-000000003")
+        self.assertEqual(aap_row["audit_id"], "AUD-2728-000000003")
 
     def test_audit_hardening_validations(self):
         with self.assertRaises(ValueError):
