@@ -557,30 +557,12 @@ export default function AuditUniversePage() {
                   className="h-8 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs focus:border-slate-500 focus:outline-none"
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-slate-600">Discovery FY</span>
-                <select
-                  value={newDiscFy}
-                  onChange={(e) => setNewDiscFy(e.target.value)}
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs"
-                >
-                  {fyOptions.map((fy) => (
-                    <option key={fy} value={fy}>{formatFyLong(fy)}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-slate-600">Target Quarter</span>
-                <select
-                  value={newQtr}
-                  onChange={(e) => setNewQtr(e.target.value)}
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 font-mono text-xs"
-                >
-                  {quarterOptions.map((q) => (
-                    <option key={q} value={q}>{q}</option>
-                  ))}
-                </select>
-              </label>
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-slate-600">Auto FY &amp; Quarter</span>
+                <div className="flex h-8 items-center rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs font-semibold text-slate-800">
+                  {formatFyLong(newDiscFy || activeFy)} · {newQtr || "Q1"}
+                </div>
+              </div>
               <button
                 type="submit"
                 className="h-8 rounded-lg bg-[#0F1E33] px-4 text-xs font-medium text-white hover:bg-slate-800"
