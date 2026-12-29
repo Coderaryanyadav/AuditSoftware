@@ -50,7 +50,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const readOnly = !canManagePlan;
   const canDelete = canManagePlan;
 
-  const [viewMode, setViewMode] = useState<"board" | "table">("board");
+  const [viewMode, setViewMode] = useState<"board" | "table" | "calendar">("board");
   const [qtrFilter, setQtrFilter] = useState("ALL");
   const [ratingFilter, setRatingFilter] = useState("ALL");
   const [search, setSearch] = useState("");
@@ -359,7 +359,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
             Export CSV
           </button>
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-            {(["board", "table"] as const).map((m) => (
+            {(["board", "table", "calendar"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
@@ -424,7 +424,50 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
       </div>
 
       {/* Board (Trello Kanban) or Table View */}
-      {viewMode === "table" ? (
+      {viewMode === "calendar" ? (
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {(["Q1", "Q2", "Q3", "Q4"] as const).map((q) => {
+            const months: Record<string, string> = {
+              Q1: "Apr · May · Jun",
+              Q2: "Jul · Aug · Sep",
+              Q3: "Oct · Nov · Dec",
+              Q4: "Jan · Feb · Mar",
+            };
+            const qCards = cards.filter((c) => c.quarter === q);
+            return (
+              <section key={q} className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <header className="flex items-center justify-between border-b border-slate-200 bg-[#0F1E33] px-3.5 py-2 text-xs text-white">
+                  <span className="font-mono font-bold">{q}</span>
+                  <span className="text-[11px] text-slate-300">{months[q]}</span>
+                  <span className="rounded-full bg-white/15 px-2 py-0.5 font-mono text-[11px] font-semibold">
+                    {qCards.length}
+                  </span>
+                </header>
+                <div className="divide-y divide-slate-100 p-2">
+                  {qCards.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-slate-400">No audits scheduled</div>
+                  ) : (
+                    qCards.map((c) => (
+                      <div key={c.entity_id} className="p-2.5 text-xs hover:bg-slate-50 rounded-lg">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-medium text-slate-900">{c.entity_name}</span>
+                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                            {c.composite_rating}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-slate-500">
+                          <span>{c.display_id}</span>
+                          <span>{c.status}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : viewMode === "table" ? (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
           <table className="min-w-full border-collapse text-xs">
             <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-slate-600">
