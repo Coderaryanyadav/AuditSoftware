@@ -23,7 +23,7 @@ async def sync_ids() -> None:
             await session.execute(
                 text(
                     """
-                    SELECT a.id, a.display_id AS aud_id, e.display_id AS ent_id, e.name
+                    SELECT a.id, a.display_id AS aud_id, e.display_id AS ent_id, e.entity_name AS name
                     FROM audits a
                     JOIN audit_entities e ON e.id = a.entity_id
                     ORDER BY e.display_id, a.id
