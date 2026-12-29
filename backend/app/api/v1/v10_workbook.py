@@ -659,6 +659,113 @@ async def import_v10_csv(
     return wb
 
 
+@router.get("/universe/{entity_id}/suggestions")
+async def get_entity_score_suggestions(
+    entity_id: str,
+    session: AsyncSession = Depends(get_db),
+    _principal: Principal = Depends(require_audit_function),
+):
+    """Continuous risk monitoring: compute recommended P1 (open OBS) & P7 (months elapsed)."""
+    from app.core.time_utils import ist_today
+    from app.models.rbia import Observation
+
+    target_id = entity_id.strip().upper()
+    entity = (
+        await session.execute(select(AuditEntity).where(AuditEntity.display_id == target_id))
+    ).scalar_one_or_none()
+    if entity is None:
+        raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found.")
+
+    # P7: Time elapsed since last closed audit
+    today = ist_today()
+    if entity.last_closed_audit_date is None:
+        p7_rec, p7_reason = 3, "Never audited (Day-1 default)"
+    else:
+        months = (today.year - entity.last_closed_audit_date.year) * 12 + (today.month - entity.last_closed_audit_date.month)
+        if months <= 12:
+            p7_rec, p7_reason = 1, f"{months} months since last audit (≤12m)"
+        elif months <= 24:
+            p7_rec, p7_reason = 2, f"{months} months since last audit (13–24m)"
+        else:
+            p7_rec, p7_reason = 3, f"{months} months since last audit (>24m)"
+
+    # P1: Previous internal audit reports & open high/repeat observations
+    aud_ids = (
+        await session.execute(select(Audit.id).where(Audit.entity_id == entity.id))
+    ).scalars().all()
+    open_high = 0
+    repeat_cnt = 0
+    if aud_ids:
+        obs_rows = (
+            await session.execute(
+                select(Observation).where(
+                    Observation.audit_id.in_(aud_ids),
+                    Observation.status != "VERIFIED_CLOSED",
+                )
+            )
+        ).scalars().all()
+        open_high = sum(1 for o in obs_rows if o.severity == "H")
+        repeat_cnt = sum(1 for o in obs_rows if o.is_repeat_finding)
+
+    if repeat_cnt > 0 or open_high >= 3:
+        p1_rec, p1_reason = 3, f"{open_high} open High OBS, {repeat_cnt} repeat"
+    elif open_high >= 1:
+        p1_rec, p1_reason = 2, f"{open_high} open High OBS within review window"
+    else:
+        p1_rec, p1_reason = 1, "Zero open High or repeat observations"
+
+    return {
+        "entity_id": target_id,
+        "p1": {"suggested": p1_rec, "reason": p1_reason},
+        "p7": {"suggested": p7_rec, "reason": p7_reason},
+    }
+
+
+@router.post("/plan/snapshot")
+async def freeze_fy_plan_snapshot(
+    active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    """Seal an immutable SHA-256 snapshot receipt of the FY Audit Plan into WORM audit_logs."""
+    import hashlib
+    import json
+
+    from app.core.audit_logger import write_audit_log
+
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE can freeze an official FY snapshot.")
+
+    wb = await build_live_workbook(session, active_fy)
+    digest_payload = json.dumps(
+        {
+            "fy": active_fy,
+            "total_entities": wb["methodology"]["summary"]["total_entities"],
+            "rating_counts": wb["methodology"]["summary"]["rating_counts"],
+            "annual_plan_due": wb["annual_plan"]["total_due"],
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    snapshot_hash = hashlib.sha256(digest_payload).hexdigest()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="PLN",
+        action_type="FREEZE_SNAPSHOT",
+        record_id=active_fy,
+        audit_id_context=f"{active_fy}:{snapshot_hash[:12]}",
+    )
+    await session.commit()
+    return {
+        "active_fy": active_fy,
+        "snapshot_hash": snapshot_hash,
+        "frozen_by": principal.email,
+        "total_entities": wb["methodology"]["summary"]["total_entities"],
+        "annual_plan_due": wb["annual_plan"]["total_due"],
+    }
+
+
 @router.delete("/universe/{entity_id}")
 async def delete_v10_entity(
     entity_id: str,

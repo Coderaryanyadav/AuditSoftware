@@ -240,19 +240,27 @@ export function EntityDetailDrawer({
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-white px-5 py-3">
-          <button
-            type="button"
-            onClick={() => { onClose(); onOpenLedger(); }}
-            className="text-xs font-medium text-slate-700 hover:text-slate-900 hover:underline"
-          >
-            View in 12-Year Ledger →
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => { onClose(); onOpenLedger(); }}
+              className="text-xs font-medium text-slate-700 hover:text-slate-900 hover:underline"
+            >
+              12-Year Ledger →
+            </button>
+            <a
+              href={`/intelligence?entity=${encodeURIComponent(row.entity_id)}`}
+              className="text-xs font-medium text-sky-700 hover:text-sky-900 hover:underline"
+            >
+              Trace Graph →
+            </a>
+          </div>
           <button
             type="button"
             onClick={() => { onClose(); onOpenPlan(); }}
             className="rounded-md border border-slate-200 bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
           >
-            View in Annual Plan →
+            Annual Plan →
           </button>
         </div>
       </aside>

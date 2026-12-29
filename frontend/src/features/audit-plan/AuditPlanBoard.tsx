@@ -356,6 +356,39 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
       {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800">{error}</div>}
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">{msg}</div>}
 
+      {/* Q1–Q4 Auditor Capacity & Man-Day Load Bar */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {wb.quarter_options.map((q) => {
+          const qCards = allCards.filter((c) => c.quarter === q);
+          const qMd = qCards.reduce((sum, c) => {
+            const m = c.composite_rating === "EH" ? 1.5 : c.composite_rating === "VH" ? 1.25 : c.composite_rating === "H" ? 1.0 : c.composite_rating === "M" ? 0.85 : 0.7;
+            return sum + m;
+          }, 0);
+          return (
+            <button
+              key={q}
+              type="button"
+              onClick={() => setQtrFilter(qtrFilter === q ? "ALL" : q)}
+              className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${
+                qtrFilter === q
+                  ? "border-slate-900 bg-slate-900 text-white"
+                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+              }`}
+            >
+              <div>
+                <div className="font-mono font-bold">{q}</div>
+                <div className={`text-[11px] ${qtrFilter === q ? "text-slate-300" : "text-slate-500"}`}>
+                  {qCards.length} audit{qCards.length === 1 ? "" : "s"}
+                </div>
+              </div>
+              <div className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${qtrFilter === q ? "bg-white/15 text-white" : "bg-slate-100 text-slate-700"}`}>
+                {qMd.toFixed(1)}× MD
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Board (Trello Kanban) or Table View */}
       {viewMode === "table" ? (
         <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -724,6 +757,9 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                     </button>
                   ) : <span />}
                   <div className="flex gap-2">
+                    <Link href={`/intelligence?entity=${encodeURIComponent(selectedCard.entity_id)}`} className="rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100">
+                      Graph →
+                    </Link>
                     <Link href={`/risk-assessment/universe?entity=${encodeURIComponent(selectedCard.entity_id)}`} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
                       Scoring →
                     </Link>

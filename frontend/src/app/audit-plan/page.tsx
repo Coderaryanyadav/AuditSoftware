@@ -5,6 +5,7 @@ import { AppShell } from "@/components/AppShell";
 import { PeriodLedgerPanel } from "@/components/PeriodLedgerPanel";
 import { AuditPlanBoard } from "@/features/audit-plan/AuditPlanBoard";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
+import { apiFetch } from "@/lib/api";
 import { formatFyLong, globalFyToV10, saveV10Fy, v10FyToGlobal } from "@/lib/v10";
 import { useAuthStore } from "@/store/authStore";
 
@@ -17,6 +18,8 @@ export default function AuditPlanPage() {
 
   const [view, setView] = useState<PlanView>("board");
   const [ledgerEditMode, setLedgerEditMode] = useState(false);
+  const [freezing, setFreezing] = useState(false);
+  const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
   const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
   const { wb, setWb, loading, error, load } = useV10Workbook(activeFy);
 
@@ -42,6 +45,21 @@ export default function AuditPlanPage() {
     load(nextFy, true);
   }
 
+  async function onFreezeSnapshot() {
+    if (!canManagePlan) return;
+    setFreezing(true);
+    setSnapshotMsg(null);
+    try {
+      const res = await apiFetch<{ snapshot_hash: string; total_entities: number; annual_plan_due: number }>(
+        `/api/v1/v10/plan/snapshot?active_fy=${encodeURIComponent(activeFy)}`,
+        { method: "POST" }
+      );
+      setSnapshotMsg(`Sealed ${formatFyLong(activeFy)} snapshot (SHA-256: ${res.snapshot_hash.slice(0, 12)}…) · ${res.total_entities} entities, ${res.annual_plan_due} due.`);
+    } finally {
+      setFreezing(false);
+    }
+  }
+
   return (
     <AppShell>
       <div className="space-y-3">
@@ -65,6 +83,16 @@ export default function AuditPlanPage() {
                   <option key={fy} value={fy}>{formatFyLong(fy)}</option>
                 ))}
               </select>
+              {canManagePlan && (
+                <button
+                  type="button"
+                  disabled={freezing}
+                  onClick={onFreezeSnapshot}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {freezing ? "Freezing…" : "Freeze FY Snapshot"}
+                </button>
+              )}
               {view === "ledger" && !readOnly && (
                 <button
                   type="button"
@@ -98,7 +126,22 @@ export default function AuditPlanPage() {
                   {wb.universe.filter((u) => {
                     if (u.is_sunset) return false;
                     const lr = wb.ledger.rows.find((r) => r.entity_id === u.entity_id);
-                    return (lr?.cells[activeFy] ?? u.active_fy_period) !== "—" || u.execution_status !== "Planned";
+                    async function onFreezeSnapshot() {
+    if (!canManagePlan) return;
+    setFreezing(true);
+    setSnapshotMsg(null);
+    try {
+      const res = await apiFetch<{ snapshot_hash: string; total_entities: number; annual_plan_due: number }>(
+        `/api/v1/v10/plan/snapshot?active_fy=${encodeURIComponent(activeFy)}`,
+        { method: "POST" }
+      );
+      setSnapshotMsg(`Sealed ${formatFyLong(activeFy)} snapshot (SHA-256: ${res.snapshot_hash.slice(0, 12)}…) · ${res.total_entities} entities, ${res.annual_plan_due} due.`);
+    } finally {
+      setFreezing(false);
+    }
+  }
+
+  return (lr?.cells[activeFy] ?? u.active_fy_period) !== "—" || u.execution_status !== "Planned";
                   }).length}
                 </span>
               )}
@@ -117,6 +160,11 @@ export default function AuditPlanPage() {
           </div>
         </div>
 
+        {snapshotMsg && (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 font-mono text-xs text-emerald-800">
+            {snapshotMsg}
+          </div>
+        )}
         {error && (
           <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
             {error}
