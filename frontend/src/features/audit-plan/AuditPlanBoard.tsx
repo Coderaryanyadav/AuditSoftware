@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { LaunchAuditModal } from "@/features/audit-plan/LaunchAuditModal";
 import { apiFetch } from "@/lib/api";
 import {
   formatCleanDateRange,
@@ -893,67 +894,18 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
         </div>
       )}
       {launchCard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <form
-            onSubmit={onConfirmLaunch}
-            className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl space-y-3"
-          >
-            <div className="flex items-start justify-between">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">Launch Live Audit</h2>
-                <p className="mt-0.5 font-mono text-[11px] text-slate-500">
-                  {launchCard.display_id} · {launchCard.entity_id} · {formatFyLong(activeFy)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLaunchCard(null)}
-                className="text-slate-400 hover:text-slate-700"
-              >
-                ✕
-              </button>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
-              <div className="font-semibold text-slate-900">{launchCard.entity_name}</div>
-              <div className="text-slate-600">
-                Rating: <span className="font-mono font-bold">{launchCard.composite_rating}</span>
-                {launchCard.composite_rating === "EH" && (
-                  <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
-                    100% Testing · Cell C
-                  </span>
-                )}
-              </div>
-            </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Audit SPOC Email
-              </label>
-              <input
-                type="email"
-                required
-                value={launchEmail}
-                onChange={(e) => setLaunchEmail(e.target.value)}
-                className="h-9 w-full rounded-lg border border-slate-300 px-3 text-xs text-slate-900 focus:border-[#0F172A] focus:outline-none"
-              />
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setLaunchCard(null)}
-                className="h-8 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={launchBusy}
-                className="h-8 rounded-lg bg-[#0F172A] px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {launchBusy ? "Launching…" : "Confirm Launch"}
-              </button>
-            </div>
-          </form>
-        </div>
+        <LaunchAuditModal
+          displayId={launchCard.display_id}
+          entityId={launchCard.entity_id}
+          entityName={launchCard.entity_name}
+          compositeRating={launchCard.composite_rating}
+          activeFy={activeFy}
+          email={launchEmail}
+          busy={launchBusy}
+          onEmailChange={setLaunchEmail}
+          onClose={() => setLaunchCard(null)}
+          onSubmit={onConfirmLaunch}
+        />
       )}
     </div>
   );
