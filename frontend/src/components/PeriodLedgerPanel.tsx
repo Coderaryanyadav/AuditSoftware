@@ -23,6 +23,7 @@ function statusPillStyle(status: string): string {
   if (status === "Completed") return "border-emerald-200 bg-emerald-50 text-emerald-700";
   if (status === "In Progress") return "border-sky-200 bg-sky-50 text-sky-700";
   if (status === "Deferred") return "border-amber-200 bg-amber-50 text-amber-800";
+  if (status === "Sunset") return "border-slate-300 bg-slate-100 text-slate-500";
   return "border-slate-200 bg-slate-50 text-slate-700";
 }
 
@@ -183,7 +184,13 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                           }`}
                         >
                           {val === "—" ? (
-                            <span className="text-slate-300">—</span>
+                            cellStatus === "Sunset" ? (
+                              <span className="inline-block rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-400">
+                                Sunset
+                              </span>
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )
                           ) : (
                             <div
                               className={`mx-auto inline-flex flex-col items-center rounded-md border px-2 py-1 ${cellClass}`}
@@ -200,7 +207,14 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                       );
                     })}
                     <td className="sticky right-0 z-10 w-[140px] border-l border-slate-200 bg-white px-2.5 py-2 text-center shadow-[-4px_0_8px_rgba(0,0,0,0.04)] group-hover:bg-slate-50">
-                      {editMode && !readOnly ? (
+                      {row.is_sunset ? (
+                        <span
+                          title={row.disable_date ? `Sunset since ${row.disable_date}` : "Sunset"}
+                          className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusPillStyle("Sunset")}`}
+                        >
+                          Sunset
+                        </span>
+                      ) : editMode && !readOnly ? (
                         <select
                           value={row.execution_status}
                           onChange={(e) => onStatusChange(row, e.target.value)}

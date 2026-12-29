@@ -5,6 +5,7 @@ resolution to `app.services.v10_service` (zero local JSON files).
 """
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -67,6 +68,8 @@ class UniverseUpdatePayload(BaseModel):
     prior_ctl: str | None = None
     target_qtr: str | None = None
     execution_status: str | None = None
+    disable_date: str | None = None
+    disable_reason: str | None = None
 
 
 class UniverseCreatePayload(BaseModel):
@@ -250,6 +253,21 @@ async def update_v10_entity(
         await upsert_schedule_override(
             session, entity.id, active_fy, st, updated_by_email=principal.email
         )
+    if "disable_date" in data:
+        raw_dd = str(data["disable_date"] or "").strip()
+        if raw_dd == "":
+            entity.disable_date = None
+            entity.disable_reason = None
+        else:
+            try:
+                entity.disable_date = date.fromisoformat(raw_dd[:10])
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="disable_date must be YYYY-MM-DD (or empty to re-enable).",
+                ) from exc
+    if "disable_reason" in data:
+        entity.disable_reason = str(data["disable_reason"] or "").strip() or None
     if "prior_inh" in data:
         val = str(data["prior_inh"] or "").strip()
         if val == "":

@@ -373,6 +373,7 @@ def compute_ledger_row(
     *,
     status_by_fy: dict[str, str] | None = None,
     is_baseline: bool | None = None,
+    disable_date: date | None = None,
 ) -> dict[str, str]:
     """Compute all 12 FY cells (FY 2627..FY 3738) preserving Completed & Deferred gap-free across ALL FYs."""
     by_fy: dict[str, str] = {k: str(v).strip() for k, v in (status_by_fy or {}).items()}
@@ -387,6 +388,13 @@ def compute_ledger_row(
     last_carried_end: date | None = None
 
     for fy_label, y in zip(FY_OPTIONS, FY_START_YEARS, strict=True):
+        # Sunset rule: FYs starting strictly after disable_date show no future scheduled audit
+        if disable_date is not None and date(y, 4, 1) > disable_date:
+            cells[fy_label] = "—"
+            prev_cell = "—"
+            prev_fy_status = "Planned"
+            continue
+
         base = compute_base_ledger_period(discovery_year, cycle_months, qtr, y, is_baseline=is_baseline)
         this_status = by_fy.get(fy_label, "Planned")
 
@@ -497,6 +505,18 @@ def compute_v10_workbook(
 
         status_by_fy = raw.get("status_by_fy") if isinstance(raw.get("status_by_fy"), dict) else None
         is_baseline = raw.get("is_baseline") if isinstance(raw.get("is_baseline"), bool) else None
+        raw_disable = raw.get("disable_date")
+        disable_dt: date | None = None
+        if isinstance(raw_disable, date):
+            disable_dt = raw_disable
+        elif isinstance(raw_disable, str) and raw_disable.strip():
+            try:
+                disable_dt = date.fromisoformat(raw_disable.strip()[:10])
+            except ValueError:
+                disable_dt = None
+        disable_iso = disable_dt.isoformat() if disable_dt else None
+        is_sunset_in_active_fy = disable_dt is not None and date(active_year, 4, 1) > disable_dt
+
         ledger_cells = compute_ledger_row(
             disc_year,
             cycle_months,
@@ -505,9 +525,10 @@ def compute_v10_workbook(
             exec_status,
             status_by_fy=status_by_fy,
             is_baseline=is_baseline,
+            disable_date=disable_dt,
         )
         active_cell = ledger_cells[active_fy]
-        is_due = active_cell != "—" and not active_cell.startswith("Completed")
+        is_due = (not is_sunset_in_active_fy) and active_cell != "—" and not active_cell.startswith("Completed")
 
         aap_seq: int | None = None
         if is_due:
@@ -572,13 +593,20 @@ def compute_v10_workbook(
             "aap_seq": aap_seq,
             "execution_status": exec_status,
             "active_fy_period": active_cell,
+            "disable_date": disable_iso,
+            "disable_reason": raw.get("disable_reason"),
+            "is_sunset": is_sunset_in_active_fy,
         })
 
         cell_statuses = {
             fy_lbl: (
-                status_by_fy.get(fy_lbl)
-                if (status_by_fy and fy_lbl in status_by_fy)
-                else (exec_status if fy_lbl == active_fy else "Planned")
+                "Sunset"
+                if (disable_dt is not None and date(fy_start_year(fy_lbl), 4, 1) > disable_dt)
+                else (
+                    status_by_fy.get(fy_lbl)
+                    if (status_by_fy and fy_lbl in status_by_fy)
+                    else (exec_status if fy_lbl == active_fy else "Planned")
+                )
             )
             for fy_lbl in FY_OPTIONS
         }
@@ -591,7 +619,9 @@ def compute_v10_workbook(
             "cycle_qtr": f"{cycle_months}M | {next_qtr}",
             "cells": ledger_cells,
             "cell_statuses": cell_statuses,
-            "execution_status": exec_status,
+            "execution_status": "Sunset" if is_sunset_in_active_fy else exec_status,
+            "disable_date": disable_iso,
+            "is_sunset": is_sunset_in_active_fy,
         })
 
     return {

@@ -33,6 +33,9 @@ export interface V10UniverseRow {
   aap_seq: number | null;
   execution_status: string;
   active_fy_period: string;
+  disable_date?: string | null;
+  disable_reason?: string | null;
+  is_sunset?: boolean;
 }
 
 export interface V10TableParam {
@@ -83,6 +86,8 @@ export interface V10LedgerRow {
   cells: Record<string, string>;
   cell_statuses?: Record<string, string>;
   execution_status: string;
+  disable_date?: string | null;
+  is_sunset?: boolean;
 }
 
 export interface V10Workbook {

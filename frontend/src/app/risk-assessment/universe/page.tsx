@@ -220,12 +220,12 @@ export default function AuditUniversePage() {
       const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
       return `"${safe.replace(/"/g, '""')}"`;
     };
-    const headers = ["Entity ID", "Entity Name", "Discovery FY", "Rating", "Cycle (M)", "Inherent Score", "Control Score", "Matrix Cell", "Target Qtr", "Execution Status"];
+    const headers = ["Entity ID", "Entity Name", "Discovery FY", "Rating", "Cycle (M)", "Inherent Score", "Control Score", "Matrix Cell", "Target Qtr", "Execution Status", "Disable Date"];
     const lines = [
       headers.map(esc).join(","),
       ...filteredUniverse.map((r) => [
         r.entity_id, r.entity_name, r.discovery_fy, r.composite_rating, r.cycle_months,
-        r.inherent_score, r.control_score, r.matrix_cell, r.target_qtr, r.execution_status,
+        r.inherent_score, r.control_score, r.matrix_cell, r.target_qtr, r.execution_status, r.disable_date ?? "Active",
       ].map(esc).join(",")),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -886,6 +886,7 @@ export default function AuditUniversePage() {
         readOnly={readOnly}
         onClose={() => setInspectId(null)}
         onScoreChange={(r, key, val) => patchRow(r, { [key]: val })}
+        onDisableDateChange={(r, dateStr) => patchRow(r, { disable_date: dateStr })}
         onOpenLedger={() => { window.location.href = "/audit-plan?view=ledger"; }}
         onOpenPlan={() => { window.location.href = "/audit-plan"; }}
       />

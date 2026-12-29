@@ -74,6 +74,7 @@ interface DrawerProps {
   readOnly: boolean;
   onClose: () => void;
   onScoreChange: (row: V10UniverseRow, paramKey: string, val: number) => void;
+  onDisableDateChange?: (row: V10UniverseRow, dateStr: string) => void;
   onOpenLedger: () => void;
   onOpenPlan: () => void;
 }
@@ -87,6 +88,7 @@ export function EntityDetailDrawer({
   readOnly,
   onClose,
   onScoreChange,
+  onDisableDateChange,
   onOpenLedger,
   onOpenPlan,
 }: DrawerProps) {
@@ -189,6 +191,50 @@ export function EntityDetailDrawer({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
+          {/* Lifecycle / Sunset (Disable Date) */}
+          <div className="rounded-lg border border-slate-200 bg-white p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  Lifecycle Status
+                </div>
+                <div className="mt-1 flex items-center gap-2">
+                  {row.disable_date ? (
+                    <span className="inline-flex items-center rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                      Sunset ({row.disable_date})
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                      Active
+                    </span>
+                  )}
+                </div>
+              </div>
+              {!readOnly && onDisableDateChange && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    aria-label="Disable date"
+                    value={row.disable_date ?? ""}
+                    onChange={(e) => onDisableDateChange(row, e.target.value)}
+                    className="h-8 rounded-md border border-slate-200 bg-slate-50 px-2 font-mono text-[11px] text-slate-800"
+                  />
+                  {row.disable_date && (
+                    <button
+                      type="button"
+                      onClick={() => onDisableDateChange(row, "")}
+                      className="h-8 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      Re-enable
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              Blank = Active. Setting a disable date keeps all audits on or before that date intact and excludes future FYs from the Annual Audit Plan.
+            </p>
+          </div>
           {renderGroup("Inherent Risk (Para 22)", "border-emerald-600", row.inherent_score, row.inherent_rating, inhParams)}
           {renderGroup("Control Risk (Para 22)", "border-blue-600", row.control_score, row.control_rating, ctlParams)}
         </div>

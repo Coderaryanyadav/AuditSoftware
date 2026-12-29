@@ -66,6 +66,8 @@ class AuditEntity(Base):
     is_new_business_line: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_outsourced: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     last_closed_audit_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    disable_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    disable_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     custom_data: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 

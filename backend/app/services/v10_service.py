@@ -352,6 +352,8 @@ async def build_live_workbook(session: AsyncSession, active_fy: str) -> dict[str
             "execution_status": exec_status,
             "status_by_fy": status_by_fy,
             "audit_id": active_fy_audit.display_id.strip() if active_fy_audit else None,
+            "disable_date": ent.disable_date.isoformat() if ent.disable_date else None,
+            "disable_reason": ent.disable_reason,
         })
 
     return compute_v10_workbook(rows, active_fy=fy, config=cfg)

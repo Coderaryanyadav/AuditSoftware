@@ -81,6 +81,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
     const q = search.trim().toLowerCase();
     return wb.universe
       .filter((u) => {
+        if (u.is_sunset) return false;
         const ledgerRow = wb.ledger.rows.find((lr) => lr.entity_id === u.entity_id);
         const period = ledgerRow?.cells[activeFy] ?? u.active_fy_period;
         // Include entities scheduled in activeFy OR already marked Completed/Deferred/In Progress

@@ -32,7 +32,7 @@ from app.core.time_utils import utc_now
 
 settings = get_settings()
 logger = logging.getLogger("sfb_rbia.main")
-EXPECTED_ALEMBIC_HEAD = "0023_v10_pg_single_source"
+EXPECTED_ALEMBIC_HEAD = "0024_entity_disable_date"
 
 
 @asynccontextmanager
