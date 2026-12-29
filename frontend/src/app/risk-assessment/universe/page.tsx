@@ -57,6 +57,18 @@ export default function AuditUniversePage() {
 
   // Slide-over inspection drawer
   const [inspectId, setInspectId] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const ent = new URLSearchParams(window.location.search).get("entity");
+    if (!ent) return;
+    setHighlightId(ent);
+    const el = document.getElementById(`universe-row-${ent}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    const t = window.setTimeout(() => setHighlightId(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [wb?.universe.length]);
 
   // Inline rename / add form
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -815,11 +827,14 @@ export default function AuditUniversePage() {
                     return (
                       <tr
                         key={row.entity_id}
+                        id={`universe-row-${row.entity_id}`}
                         onClick={() => { if (!editMode) setInspectId(row.entity_id); }}
                         className={`group transition-colors ${
-                          row.disable_date
-                            ? "bg-rose-50/35 hover:bg-rose-50/60"
-                            : "even:bg-slate-50/35 hover:bg-sky-50/40"
+                          highlightId === row.entity_id
+                            ? "bg-amber-50/70 ring-2 ring-inset ring-amber-400"
+                            : row.disable_date
+                              ? "bg-rose-50/35 hover:bg-rose-50/60"
+                              : "even:bg-slate-50/35 hover:bg-sky-50/40"
                         } ${!editMode ? "cursor-pointer" : ""} ${isBusy ? "opacity-60" : ""}`}
                       >
                         {/* Sticky Left Stacked Identity (100% opaque — zero bleed-through on horizontal scroll) */}
