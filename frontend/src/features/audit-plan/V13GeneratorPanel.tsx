@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { LayoutGrid } from "@/components/LayoutGrid";
 import { apiFetch } from "@/lib/api";
 import { formatFyLong, type V10Workbook } from "@/lib/v10";
 
@@ -183,9 +184,8 @@ export function V13GeneratorPanel({
     { tier: "L", cycle: 36, rowsText: "1 Row (Every 3 FYs)" },
   ];
 
-  return (
+  const row1 = (
     <div className="space-y-4">
-      {/* Row 1: Section 1 & Section 2 */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* Section 1: Annual Audit Plan Generator & RA Roll-Forward Controls */}
         <section className="rounded-xl border border-slate-200 bg-white xl:col-span-6 overflow-hidden">
@@ -530,5 +530,15 @@ export function V13GeneratorPanel({
         </section>
       </div>
     </div>
+  );
+
+  return (
+    <LayoutGrid
+      storageKey="pramaan_layout_generator"
+      className="space-y-4"
+      items={[
+        { id: "controls_kpis", title: "Controls & Executive KPIs (1–2)", span: "full", content: row1 },
+      ]}
+    />
   );
 }
