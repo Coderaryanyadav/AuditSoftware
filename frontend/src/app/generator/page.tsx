@@ -72,7 +72,7 @@ export default function GeneratorPage() {
             activeFy={activeFy}
             onFyChange={onFyChange}
             onNavigateView={(next) =>
-              router.push(next === "ledger" ? "/audit-plan?view=ledger" : "/audit-plan")
+              router.push(next === "ledger" ? "/period-ledger" : "/audit-plan")
             }
           />
         ) : null}
