@@ -66,17 +66,22 @@ export default function AuditUniversePage() {
   const [newDiscFy, setNewDiscFy] = useState("");
   const [newQtr, setNewQtr] = useState("");
 
-  function onEntryDateChange(dateStr: string) {
-    setNewEntryDate(dateStr);
+  function deriveFyAndQtr(dateStr: string): { fy: string; qtr: string } {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-    if (!m) return;
+    if (!m) return { fy: activeFy, qtr: "Q1" };
     const year = Number(m[1]);
     const month = Number(m[2]);
     const fyStart = month >= 4 ? year : year - 1;
-    const fyLabel = `FY ${String(fyStart % 100).padStart(2, "0")}${String((fyStart + 1) % 100).padStart(2, "0")}`;
+    const fy = `FY ${String(fyStart % 100).padStart(2, "0")}${String((fyStart + 1) % 100).padStart(2, "0")}`;
     const qtr = month >= 4 && month <= 6 ? "Q1" : month >= 7 && month <= 9 ? "Q2" : month >= 10 && month <= 12 ? "Q3" : "Q4";
-    if (fyOptions.includes(fyLabel)) setNewDiscFy(fyLabel);
-    setNewQtr(qtr);
+    return { fy, qtr };
+  }
+
+  function onEntryDateChange(dateStr: string) {
+    setNewEntryDate(dateStr);
+    const derived = deriveFyAndQtr(dateStr);
+    setNewDiscFy(derived.fy);
+    setNewQtr(derived.qtr);
   }
   const [showAdd, setShowAdd] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -650,7 +655,10 @@ export default function AuditUniversePage() {
               <div className="flex flex-col gap-1">
                 <span className="text-[11px] font-medium text-slate-600">Auto FY &amp; Quarter</span>
                 <div className="flex h-8 items-center rounded-lg border border-slate-200 bg-slate-50 px-3 font-mono text-xs font-semibold text-slate-800">
-                  {formatFyLong(newDiscFy || activeFy)} · {newQtr || "Q1"}
+                  {(() => {
+                    const d = deriveFyAndQtr(newEntryDate);
+                    return `${formatFyLong(d.fy)} · ${d.qtr}`;
+                  })()}
                 </div>
               </div>
               <button
