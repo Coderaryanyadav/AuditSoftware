@@ -160,6 +160,41 @@ export default function AuditPlanPage() {
           </div>
         </div>
 
+        {wb?.v13_kpis && (
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
+            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Master Entities</div>
+              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">{wb.v13_kpis.master_entities}</div>
+              <div className="text-[11px] text-emerald-700">{wb.v13_kpis.active_entities} active</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Scheduled Due</div>
+              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">{wb.v13_kpis.scheduled_audits_due}</div>
+              <div className="text-[11px] text-slate-500">{wb.v13_kpis.ra_tab}</div>
+            </div>
+            <div className="rounded-xl border border-red-200 bg-red-50/40 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-red-700">Cell C (EH)</div>
+              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-red-700">{wb.v13_kpis.cell_c_eh}</div>
+              <div className="text-[11px] text-red-600">ACB Escalations</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Sunset Excluded</div>
+              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-700">{wb.v13_kpis.sunset_excluded}</div>
+              <div className="text-[11px] text-slate-500">Before {wb.v13_kpis.fy_start}</div>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Completed</div>
+              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-emerald-800">{wb.v13_kpis.completed_in_fy}</div>
+              <div className="text-[11px] text-emerald-700">In {formatFyLong(activeFy)}</div>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/40 px-3.5 py-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">Deferred</div>
+              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-amber-800">{wb.v13_kpis.deferred_carried_forward}</div>
+              <div className="text-[11px] text-amber-700">Carried Forward</div>
+            </div>
+          </div>
+        )}
+
         {snapshotMsg && (
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 font-mono text-xs text-emerald-800">
             {snapshotMsg}

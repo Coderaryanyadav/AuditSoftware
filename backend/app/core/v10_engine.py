@@ -625,6 +625,8 @@ def compute_v10_workbook(
             "is_sunset": is_sunset_in_active_fy,
         })
 
+    from app.core.v13_engine import compute_generator_kpis
+
     return {
         "active_fy": active_fy,
         "active_start_year": active_year,
@@ -633,6 +635,7 @@ def compute_v10_workbook(
         "quarter_options": list(QUARTER_OPTIONS),
         "status_options": list(LEDGER_STATUS_OPTIONS),
         "cycle_options": list(CYCLE_OPTIONS),
+        "v13_kpis": compute_generator_kpis(universe_out, annual_plan_out, active_fy, active_year),
         "rating_labels": RATING_LABELS,
         "matrix_grid": MATRIX_GRID_ROWS,
         "universe": universe_out,

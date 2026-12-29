@@ -99,6 +99,20 @@ export interface V10Workbook {
   quarter_options: string[];
   status_options: string[];
   cycle_options: number[];
+  v13_kpis?: {
+    selected_fy: string;
+    ra_tab: string;
+    prior_ra_tab: string;
+    fy_start: string;
+    fy_end: string;
+    master_entities: number;
+    active_entities: number;
+    sunset_excluded: number;
+    scheduled_audits_due: number;
+    cell_c_eh: number;
+    completed_in_fy: number;
+    deferred_carried_forward: number;
+  };
   rating_labels: Record<string, string>;
   matrix_grid: { row_label: string; keys: string[] }[];
   universe: V10UniverseRow[];
