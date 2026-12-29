@@ -103,6 +103,7 @@ const QUICK_CREATE_LINKS: { href: string; label: string; desc: string; allowedRo
 
 const PAGE_TITLES: Record<string, string> = {
   "/": "Dashboard",
+  "/generator": "RBIA Plan Generator",
   "/governance": "Board Report",
   "/entities": "Planning · Entities",
   "/methodology": "Planning · Methodology",

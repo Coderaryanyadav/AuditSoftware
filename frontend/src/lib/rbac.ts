@@ -39,6 +39,7 @@ export const ROLE_MODE_LABEL: Record<AppRole, string> = {
 const ROLE_ALLOWED_PREFIXES: Record<AppRole, readonly string[]> = {
   HIA_CAE: [
     "/",
+    "/generator",
     "/governance",
     "/planning",
     "/entities",
@@ -59,6 +60,7 @@ const ROLE_ALLOWED_PREFIXES: Record<AppRole, readonly string[]> = {
   ],
   Audit_Manager: [
     "/",
+    "/generator",
     "/governance",
     "/planning",
     "/entities",
@@ -78,6 +80,7 @@ const ROLE_ALLOWED_PREFIXES: Record<AppRole, readonly string[]> = {
   ],
   Auditor: [
     "/",
+    "/generator",
     "/planning",
     "/entities",
     "/methodology",
@@ -95,6 +98,7 @@ const ROLE_ALLOWED_PREFIXES: Record<AppRole, readonly string[]> = {
   ],
   ACB_Board_ReadOnly: [
     "/",
+    "/generator",
     "/governance",
     "/planning",
     "/risk-assessment",
