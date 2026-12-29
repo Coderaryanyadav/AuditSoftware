@@ -86,6 +86,7 @@ class UniverseCreatePayload(BaseModel):
     p5: int = Field(default=2, ge=1, le=3)
     p7: int = Field(default=2, ge=1, le=3)
     target_qtr: str = Field(default="Q1")
+    execution_status: str = Field(default="Planned")
 
 
 class LedgerStatusPayload(BaseModel):
@@ -414,6 +415,11 @@ async def create_v10_entity(
     )
     session.add(entity)
     await session.flush()
+    init_status = str(payload.execution_status or "Planned").strip()
+    if init_status in LEDGER_STATUS_OPTIONS and init_status != "Planned":
+        await upsert_schedule_override(
+            session, entity.id, active_fy.strip().upper(), init_status, updated_by_email=principal.email
+        )
 
     mth, cfg = await active_methodology_and_config(session)
     if mth is not None:
@@ -480,8 +486,26 @@ async def update_v10_ledger_status(
     if entity is None:
         raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
 
+    fy_upper = active_fy.strip().upper()
+    # Guard: live PostgreSQL `audits` rows are authoritative — return 409 instead of silent no-op
+    from app.services.v10_service import fy_label_from_display_id
+    ent_audits = (
+        await session.execute(
+            select(Audit).where(Audit.entity_id == entity.id).order_by(desc(Audit.id))
+        )
+    ).scalars().all()
+    for aud in ent_audits:
+        if fy_label_from_display_id(aud.display_id) == fy_upper:
+            derived = "Completed" if aud.status == "FINALIZED" else "In Progress"
+            if st != derived:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{target_id} is linked to live audit {aud.display_id.strip()} ({aud.status}). Update its status inside Audits instead.",
+                )
+            break
+
     await upsert_schedule_override(
-        session, entity.id, active_fy, st, updated_by_email=principal.email
+        session, entity.id, fy_upper, st, updated_by_email=principal.email
     )
     await session.commit()
     return await build_live_workbook(session, active_fy)

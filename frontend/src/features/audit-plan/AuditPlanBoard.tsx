@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import {
   formatCleanDateRange,
@@ -55,6 +55,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const [ratingFilter, setRatingFilter] = useState("ALL");
   const [search, setSearch] = useState("");
   const [draggedId, setDraggedId] = useState<string | null>(null);
+  const justDraggedRef = useRef(false);
   const [dropTarget, setDropTarget] = useState<ColumnStatus | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
@@ -78,14 +79,18 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
     return map;
   }, [wb.annual_plan.rows]);
 
-  const cards = useMemo<KanbanCard[]>(() => {
-    const q = search.trim().toLowerCase();
+  const ledgerByEntity = useMemo(() => {
+    const map = new Map<string, (typeof wb.ledger.rows)[number]>();
+    wb.ledger.rows.forEach((r) => map.set(r.entity_id, r));
+    return map;
+  }, [wb.ledger.rows]);
+
+  const allCards = useMemo<KanbanCard[]>(() => {
     return wb.universe
       .filter((u) => {
         if (u.is_sunset) return false;
-        const ledgerRow = wb.ledger.rows.find((lr) => lr.entity_id === u.entity_id);
+        const ledgerRow = ledgerByEntity.get(u.entity_id);
         const period = ledgerRow?.cells[activeFy] ?? u.active_fy_period;
-        // Include entities scheduled in activeFy OR already marked Completed/Deferred/In Progress
         return period !== "—" || u.execution_status !== "Planned";
       })
       .map((u) => {
@@ -108,18 +113,22 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
           review_period: plan?.review_period ?? u.active_fy_period,
           status,
         };
-      })
-      .filter((c) => {
-        if (qtrFilter !== "ALL" && c.quarter !== qtrFilter) return false;
-        if (ratingFilter !== "ALL" && c.composite_rating !== ratingFilter) return false;
-        if (q && !c.entity_name.toLowerCase().includes(q) && !c.entity_id.toLowerCase().includes(q) && !c.display_id.toLowerCase().includes(q)) return false;
-        return true;
       });
-  }, [wb, activeFy, planByEntity, qtrFilter, ratingFilter, search]);
+  }, [wb.universe, activeFy, planByEntity, ledgerByEntity]);
+
+  const cards = useMemo<KanbanCard[]>(() => {
+    const q = search.trim().toLowerCase();
+    return allCards.filter((c) => {
+      if (qtrFilter !== "ALL" && c.quarter !== qtrFilter) return false;
+      if (ratingFilter !== "ALL" && c.composite_rating !== ratingFilter) return false;
+      if (q && !c.entity_name.toLowerCase().includes(q) && !c.entity_id.toLowerCase().includes(q) && !c.display_id.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [allCards, qtrFilter, ratingFilter, search]);
 
   const selectedCard = useMemo(
-    () => cards.find((c) => c.entity_id === selectedId) ?? null,
-    [cards, selectedId]
+    () => allCards.find((c) => c.entity_id === selectedId) ?? null,
+    [allCards, selectedId]
   );
 
   function openCard(card: KanbanCard) {
@@ -184,28 +193,24 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
     setError(null);
     setMsg(null);
     try {
-      let data = await apiFetch<V10Workbook>(
+      const nameTrimmed = newName.trim();
+      const data = await apiFetch<V10Workbook>(
         `/api/v1/v10/universe?active_fy=${encodeURIComponent(activeFy)}`,
         {
           method: "POST",
           body: JSON.stringify({
-            entity_name: newName.trim(),
+            entity_name: nameTrimmed,
             discovery_fy: activeFy,
             target_qtr: newQtr,
+            execution_status: addStatus,
           }),
         }
       );
-      const created = data.universe[data.universe.length - 1];
-      if (created && addStatus !== "Planned") {
-        data = await apiFetch<V10Workbook>(
-          `/api/v1/v10/ledger/${encodeURIComponent(created.entity_id)}?active_fy=${encodeURIComponent(activeFy)}`,
-          { method: "PATCH", body: JSON.stringify({ execution_status: addStatus }) }
-        );
-      }
       onWorkbookUpdated(data);
       setNewName("");
+      setNewQtr(wb.quarter_options[0] ?? "Q1");
       setShowAdd(false);
-      setMsg(`Added "${newName.trim()}" to ${addStatus}.`);
+      setMsg(`Added "${nameTrimmed}" to ${addStatus}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to create plan card.");
     } finally {
@@ -319,7 +324,14 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {cards.map((card) => (
+              {cards.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-slate-500">
+                    No Audit Plan items match your current filters.
+                  </td>
+                </tr>
+              ) : (
+              cards.map((card) => (
                 <tr key={card.entity_id} onClick={() => openCard(card)} className="cursor-pointer hover:bg-slate-50">
                   <td className="px-4 py-2.5">
                     <div className="font-semibold text-slate-900">{card.entity_name}</div>
@@ -350,7 +362,8 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                     </Link>
                   </td>
                 </tr>
-              ))}
+              ))
+              )}
             </tbody>
           </table>
         </div>
@@ -433,6 +446,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                       draggable={canManagePlan}
                       onDragStart={(e) => {
                         if (!canManagePlan) { e.preventDefault(); return; }
+                        justDraggedRef.current = true;
                         setDraggedId(card.entity_id);
                         e.dataTransfer.effectAllowed = "move";
                         e.dataTransfer.setData("text/plain", card.entity_id);
@@ -440,8 +454,12 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                       onDragEnd={() => {
                         setDraggedId(null);
                         setDropTarget(null);
+                        setTimeout(() => { justDraggedRef.current = false; }, 120);
                       }}
-                      onClick={() => openCard(card)}
+                      onClick={() => {
+                        if (justDraggedRef.current) return;
+                        openCard(card);
+                      }}
                       className={`cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm transition hover:border-slate-300 ${
                         busyId === card.entity_id ? "opacity-50" : ""
                       }`}
@@ -610,7 +628,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                 </div>
                 <div>
                   <label className="mb-1 block font-semibold text-slate-700">Status Column</label>
-                  <select disabled={readOnly} value={editStatus} onChange={(e) => setEditStatus(e.target.value as ColumnStatus)} className="h-9 w-full rounded-lg border border-slate-200 px-2 disabled:bg-slate-50">
+                  <select disabled={readOnly || selectedCard.is_launched} value={editStatus} onChange={(e) => setEditStatus(e.target.value as ColumnStatus)} className="h-9 w-full rounded-lg border border-slate-200 px-2 disabled:bg-slate-50 disabled:text-slate-500">
                     {COLUMNS.map((c) => (
                       <option key={c} value={c}>{c}</option>
                     ))}
@@ -620,7 +638,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
 
               {!readOnly && (
                 <div className="flex items-center justify-between border-t border-slate-100 pt-4">
-                  {canDelete ? (
+                  {canDelete && !selectedCard.is_launched ? (
                     <button
                       type="button"
                       disabled={busyId === selectedCard.entity_id}
