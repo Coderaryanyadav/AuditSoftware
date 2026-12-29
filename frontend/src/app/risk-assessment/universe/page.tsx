@@ -53,6 +53,7 @@ export default function AuditUniversePage() {
   const [searchQ, setSearchQ] = useState("");
   const [ratingFilter, setRatingFilter] = useState<string>("ALL");
   const [cycleFilter, setCycleFilter] = useState<string>("ALL");
+  const [lifecycleFilter, setLifecycleFilter] = useState<"ALL" | "ACTIVE" | "SUNSET">("ALL");
 
   // Slide-over inspection drawer
   const [inspectId, setInspectId] = useState<string | null>(null);
@@ -195,10 +196,27 @@ export default function AuditUniversePage() {
         if (q && !r.entity_name.toLowerCase().includes(q) && !r.entity_id.toLowerCase().includes(q)) return false;
         if (ratingFilter !== "ALL" && r.composite_rating !== ratingFilter) return false;
         if (cycleFilter !== "ALL" && String(r.cycle_months) !== cycleFilter) return false;
+        if (lifecycleFilter === "ACTIVE" && r.disable_date) return false;
+        if (lifecycleFilter === "SUNSET" && !r.disable_date) return false;
         return true;
       })
       .sort((a, b) => Number(Boolean(a.disable_date)) - Number(Boolean(b.disable_date)));
-  }, [wb, searchQ, ratingFilter, cycleFilter]);
+  }, [wb, searchQ, ratingFilter, cycleFilter, lifecycleFilter]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "e" || e.key === "E") {
+        if (!readOnly && view === "universe") setEditMode((v) => !v);
+      } else if (e.key === "/") {
+        e.preventDefault();
+        document.querySelector<HTMLInputElement>('input[placeholder*="Search entity"]')?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [readOnly, view]);
 
   const inspectRow = useMemo(
     () => (inspectId && wb ? wb.universe.find((r) => r.entity_id === inspectId) ?? null : null),
@@ -434,6 +452,22 @@ export default function AuditUniversePage() {
                   <option key={c} value={String(c)}>{c}m</option>
                 ))}
               </select>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                {(["ALL", "ACTIVE", "SUNSET"] as const).map((lf) => (
+                  <button
+                    key={lf}
+                    type="button"
+                    onClick={() => setLifecycleFilter(lf)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      lifecycleFilter === lf
+                        ? "bg-white text-slate-900 shadow-sm"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    {lf === "ALL" ? "All" : lf === "ACTIVE" ? "Active" : "Sunset"}
+                  </button>
+                ))}
+              </div>
               <div className="flex overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-medium">
                 {([
                   { key: "all", label: "All Columns" },

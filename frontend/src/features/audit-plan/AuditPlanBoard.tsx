@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import {
   formatCleanDateRange,
@@ -130,6 +130,47 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
     () => allCards.find((c) => c.entity_id === selectedId) ?? null,
     [allCards, selectedId]
   );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowAdd(false);
+        setSelectedId(null);
+        return;
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "/") {
+        e.preventDefault();
+        document.querySelector<HTMLInputElement>('input[placeholder*="Search entity"]')?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  function exportPlanCsv() {
+    const esc = (v: unknown) => {
+      const s = String(v ?? "");
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const headers = ["Audit/Plan ID", "Entity ID", "Entity Name", "FY", "Quarter", "Cycle (M)", "Rating", "Matrix Cell", "Status", "Review Period"];
+    const lines = [
+      headers.map(esc).join(","),
+      ...cards.map((c) => [
+        c.display_id, c.entity_id, c.entity_name, activeFy, c.quarter, c.cycle_months,
+        c.composite_rating, c.matrix_cell, c.status, c.review_period,
+      ].map(esc).join(",")),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `audit-plan-${activeFy.replace(/\s+/g, "-")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   function openCard(card: KanbanCard) {
     setSelectedId(card.entity_id);
@@ -276,6 +317,13 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
           </select>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={exportPlanCsv}
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Export CSV
+          </button>
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
             {(["board", "table"] as const).map((m) => (
               <button
@@ -411,11 +459,24 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                   </span>
                   {(() => {
                     const highCount = colCards.filter((c) => c.composite_rating === "EH" || c.composite_rating === "VH").length;
-                    return highCount > 0 ? (
-                      <span className="rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-red-700" title="EH + VH priority cards">
-                        {highCount} high
-                      </span>
-                    ) : null;
+                    const mult = colCards.reduce((sum, c) => {
+                      const m = c.composite_rating === "EH" ? 1.5 : c.composite_rating === "VH" ? 1.25 : c.composite_rating === "H" ? 1.0 : c.composite_rating === "M" ? 0.85 : 0.7;
+                      return sum + m;
+                    }, 0);
+                    return (
+                      <>
+                        {highCount > 0 && (
+                          <span className="rounded-full border border-red-200 bg-red-50 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-red-700" title="EH + VH priority cards">
+                            {highCount} high
+                          </span>
+                        )}
+                        {colCards.length > 0 && (
+                          <span className="rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-600" title="Relative Base Man-Days multiplier">
+                            {mult.toFixed(1)}× MD
+                          </span>
+                        )}
+                      </>
+                    );
                   })()}
                 </div>
                 {!readOnly && (
@@ -497,16 +558,30 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                         )}
                       </div>
 
-                      <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-500">
-                        <span className="font-mono tabular-nums">
-                          {card.review_period && card.review_period !== "—"
-                            ? formatCompactDateRange(card.review_period)
-                            : formatFyLong(activeFy)}
-                        </span>
+                      <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                        {canManagePlan ? (
+                          <select
+                            aria-label={`Move ${card.entity_name}`}
+                            value={card.status}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => moveCard(card.entity_id, e.target.value as ColumnStatus)}
+                            className="h-6 rounded border border-slate-200 bg-slate-50 px-1 text-[11px] font-medium text-slate-700"
+                          >
+                            {COLUMNS.map((c) => (
+                              <option key={c} value={c}>Move: {c}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <span className="font-mono tabular-nums">
+                            {card.review_period && card.review_period !== "—"
+                              ? formatCompactDateRange(card.review_period)
+                              : formatFyLong(activeFy)}
+                          </span>
+                        )}
                         <Link
                           href="/audits"
                           onClick={(e) => e.stopPropagation()}
-                          className="font-semibold text-[#0F172A] hover:underline"
+                          className="shrink-0 font-semibold text-[#0F172A] hover:underline"
                         >
                           {card.is_launched ? "Open →" : "Launch →"}
                         </Link>
