@@ -36,18 +36,18 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function onStatusChange(row: V10LedgerRow, nextStatus: string) {
+  async function onStatusChange(row: V10LedgerRow, nextStatus: string, targetFy: string = activeFy) {
     if (readOnly) return;
     setBusyId(row.entity_id);
     setError(null);
     setMsg(null);
     try {
       const data = await apiFetch<V10Workbook>(
-        `/api/v1/v10/ledger/${encodeURIComponent(row.entity_id)}?active_fy=${encodeURIComponent(activeFy)}`,
+        `/api/v1/v10/ledger/${encodeURIComponent(row.entity_id)}?active_fy=${encodeURIComponent(targetFy)}`,
         { method: "PATCH", body: JSON.stringify({ execution_status: nextStatus }) }
       );
       onWorkbookUpdated(data);
-      setMsg(`${row.entity_id} updated to '${nextStatus}' for ${formatFyLong(activeFy)}.`);
+      setMsg(`${row.entity_id} updated to '${nextStatus}' for ${formatFyLong(targetFy)}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update execution status.");
     } finally {
@@ -188,9 +188,39 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                               <span className="inline-block rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-400">
                                 Sunset
                               </span>
+                            ) : editMode && !readOnly ? (
+                              <select
+                                aria-label={`Set status for ${row.entity_id} ${fy}`}
+                                value=""
+                                onChange={(e) => {
+                                  if (e.target.value) onStatusChange(row, e.target.value, fy);
+                                }}
+                                className="h-7 w-[108px] rounded-md border border-dashed border-slate-300 bg-white px-1.5 text-[11px] text-slate-500 hover:border-slate-400 focus:outline-none"
+                              >
+                                <option value="">+ Add…</option>
+                                {wb.status_options.map((st) => (
+                                  <option key={st} value={st}>{st}</option>
+                                ))}
+                              </select>
                             ) : (
                               <span className="text-slate-300">—</span>
                             )
+                          ) : editMode && !readOnly ? (
+                            <div className="mx-auto inline-flex flex-col items-center gap-1">
+                              <select
+                                aria-label={`Update status for ${row.entity_id} ${fy}`}
+                                value={isCompleted ? "Completed" : isDeferred ? "Deferred" : isInProgress ? "In Progress" : "Planned"}
+                                onChange={(e) => onStatusChange(row, e.target.value, fy)}
+                                className={`h-6 w-[108px] rounded border px-1 text-[11px] font-semibold focus:outline-none ${cellClass}`}
+                              >
+                                {wb.status_options.map((st) => (
+                                  <option key={st} value={st}>{st}</option>
+                                ))}
+                              </select>
+                              <span className="font-mono text-[10px] tabular-nums text-slate-500 whitespace-nowrap">
+                                {formatCompactDateRange(val)}
+                              </span>
+                            </div>
                           ) : (
                             <div
                               className={`mx-auto inline-flex flex-col items-center rounded-md border px-2 py-1 ${cellClass}`}
