@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, text
@@ -50,6 +51,15 @@ async def ensure_audit_log_partitions(
         )
         await session.execute(text(sql))
         created.append(part_name)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ADMIN",
+        action_type="UPDATE",
+        record_id="AUDIT_LOG_PARTITIONS",
+        new_value_json={"months_ahead": months_ahead, "partition_count": len(created)},
+    )
     await session.commit()
     return {"ok": True, "ensured_partitions": created}
 
@@ -70,7 +80,7 @@ async def get_36_month_ceiling_alerts(
         if e.last_closed_audit_date is None:
             alerts.append({"display_id": e.display_id, "entity_name": e.entity_name, "months_elapsed": None, "level": "DAY1_UNAUDITED"})
             continue
-        months = round((today - e.last_closed_audit_date).days / 30.4375)
+        months = int((Decimal((today - e.last_closed_audit_date).days) / Decimal("30.4375")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
         if months >= ceil_m:
             level = f"BREACH_{ceil_m}M"
         elif months >= warn_m:

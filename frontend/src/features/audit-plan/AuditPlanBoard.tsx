@@ -23,6 +23,14 @@ interface Props {
 const COLUMNS = ["Planned", "In Progress", "Completed", "Deferred"] as const;
 type ColumnStatus = (typeof COLUMNS)[number];
 
+function ratingMdMultiplier(rating: string): number {
+  if (rating === "EH") return 1.5;
+  if (rating === "VH") return 1.25;
+  if (rating === "H") return 1.0;
+  if (rating === "M") return 0.85;
+  return 0.7;
+}
+
 const COLUMN_META: Record<ColumnStatus, { accent: string; dot: string; bg: string }> = {
   Planned: { accent: "border-t-slate-500", dot: "bg-slate-400", bg: "bg-slate-50/70" },
   "In Progress": { accent: "border-t-sky-500", dot: "bg-sky-500", bg: "bg-sky-50/40" },
@@ -98,15 +106,36 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
     setError(null);
     setMsg(null);
     try {
-      const entities = await apiFetch<{ id: number; display_id: string }[]>("/api/v1/entities");
+      const entities = await apiFetch<{ id: number; display_id: string }[]>("/api/v1/entities?limit=1000");
       const match = entities.find((en) => en.display_id === launchCard.entity_id);
       if (!match) throw new Error(`Entity ${launchCard.entity_id} not found in database.`);
+      const fyCode = activeFy.replace(/[^0-9]/g, "");
+      const startDate = fyCode.length === 4 ? `20${fyCode.slice(0, 2)}-04-01` : undefined;
+      const fyLong = formatFyLong(activeFy);
+      let planId: number | undefined;
+      try {
+        const plans = await apiFetch<{ id: number; entity_id: number; financial_year: string; status: string }[]>(
+          "/api/v1/planning/plans"
+        );
+        const matchingPlan = plans.find(
+          (p) =>
+            p.entity_id === match.id &&
+            (p.financial_year === activeFy || p.financial_year === fyLong) &&
+            p.status !== "IN_PROGRESS" &&
+            p.status !== "COMPLETED"
+        );
+        if (matchingPlan) planId = matchingPlan.id;
+      } catch {
+        // Proceed without plan_id if planning list is unavailable
+      }
       const created = await apiFetch<{ display_id: string }>("/api/v1/audits", {
         method: "POST",
         body: JSON.stringify({
           entity_id: match.id,
           audit_title: launchCard.entity_name,
           audit_spoc_email: launchEmail.trim(),
+          ...(startDate ? { start_date: startDate } : {}),
+          ...(planId ? { plan_id: planId } : {}),
         }),
       });
       const nextWb = await apiFetch<V10Workbook>(`/api/v1/v10/workbook?active_fy=${encodeURIComponent(activeFy)}`);
@@ -406,11 +435,8 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
       {/* Q1–Q4 Auditor Capacity & Man-Day Load Bar */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {wb.quarter_options.map((q) => {
-          const qCards = allCards.filter((c) => c.quarter === q);
-          const qMd = qCards.reduce((sum, c) => {
-            const m = c.composite_rating === "EH" ? 1.5 : c.composite_rating === "VH" ? 1.25 : c.composite_rating === "H" ? 1.0 : c.composite_rating === "M" ? 0.85 : 0.7;
-            return sum + m;
-          }, 0);
+          const qCards = allCards.filter((c) => c.quarter === q && c.status !== "Completed" && c.status !== "Deferred");
+          const qMd = qCards.reduce((sum, c) => sum + ratingMdMultiplier(c.composite_rating), 0);
           return (
             <button
               key={q}
@@ -461,7 +487,14 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                     <div className="py-8 text-center text-xs text-slate-400">No audits scheduled</div>
                   ) : (
                     qCards.map((c) => (
-                      <div key={c.entity_id} className="p-2.5 text-xs hover:bg-slate-50 rounded-lg">
+                      <div
+                        key={c.entity_id}
+                        id={`plan-card-${c.entity_id}`}
+                        onClick={() => openCard(c)}
+                        className={`cursor-pointer rounded-lg p-2.5 text-xs hover:bg-slate-50 ${
+                          highlightId === c.entity_id ? "bg-amber-50/70 ring-2 ring-inset ring-amber-400" : ""
+                        }`}
+                      >
                         <div className="flex items-start justify-between gap-2">
                           <span className="font-medium text-slate-900">{c.entity_name}</span>
                           <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
@@ -605,10 +638,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                   </span>
                   {(() => {
                     const highCount = colCards.filter((c) => c.composite_rating === "EH" || c.composite_rating === "VH").length;
-                    const mult = colCards.reduce((sum, c) => {
-                      const m = c.composite_rating === "EH" ? 1.5 : c.composite_rating === "VH" ? 1.25 : c.composite_rating === "H" ? 1.0 : c.composite_rating === "M" ? 0.85 : 0.7;
-                      return sum + m;
-                    }, 0);
+                    const mult = colCards.reduce((sum, c) => sum + ratingMdMultiplier(c.composite_rating), 0);
                     return (
                       <>
                         {highCount > 0 && (
@@ -650,6 +680,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                   colCards.map((card) => (
                     <div
                       key={card.entity_id}
+                      id={`plan-card-${card.entity_id}`}
                       draggable={canManagePlan}
                       onDragStart={(e) => {
                         if (!canManagePlan) { e.preventDefault(); return; }
@@ -667,7 +698,11 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                         if (justDraggedRef.current) return;
                         openCard(card);
                       }}
-                      className={`cursor-pointer rounded-lg border border-slate-200 bg-white p-3 shadow-sm transition hover:border-slate-300 ${
+                      className={`cursor-pointer rounded-lg border p-3 shadow-sm transition hover:border-slate-300 ${
+                        highlightId === card.entity_id
+                          ? "border-amber-400 bg-amber-50/70 ring-2 ring-amber-400"
+                          : "border-slate-200 bg-white"
+                      } ${
                         busyId === card.entity_id ? "opacity-50" : ""
                       }`}
                     >
@@ -724,13 +759,30 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                               : formatFyLong(activeFy)}
                           </span>
                         )}
-                        <Link
-                          href="/audits"
-                          onClick={(e) => e.stopPropagation()}
-                          className="shrink-0 font-semibold text-[#0F172A] hover:underline"
-                        >
-                          {card.is_launched ? "Open →" : "Launch →"}
-                        </Link>
+                        {card.is_launched ? (
+                          <Link
+                            href="/audits"
+                            onClick={(e) => e.stopPropagation()}
+                            className="shrink-0 font-semibold text-[#0F172A] hover:underline"
+                          >
+                            Open →
+                          </Link>
+                        ) : card.status === "Completed" ? (
+                          <span className="shrink-0 font-semibold text-emerald-700">Done</span>
+                        ) : canManagePlan ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLaunchCard(card);
+                            }}
+                            className="shrink-0 font-semibold text-[#0F172A] hover:underline"
+                          >
+                            Launch →
+                          </button>
+                        ) : (
+                          <span className="shrink-0 font-semibold text-slate-400">Planned</span>
+                        )}
                       </div>
                     </div>
                   ))

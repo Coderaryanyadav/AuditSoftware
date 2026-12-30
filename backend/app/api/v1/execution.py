@@ -17,7 +17,7 @@ from app.core.execution_engine import compute_inherent_magnitude, place_on_mf_ma
 from app.core.ids import generate_display_id
 from app.core.remediation_engine import validate_residual_risk_change
 from app.core.security import generate_opaque_token, sha256_hex
-from app.core.time_utils import utc_now
+from app.core.time_utils import ist_today, utc_now
 from app.core.upload_guard import validate_upload
 from app.models.foundation import MagicLink
 from app.models.modules import AuditChecklist, AuditIndent, MasterCause, MasterControl, MasterRisk
@@ -102,7 +102,10 @@ async def launch_audit(
     if not ent:
         raise HTTPException(status_code=404, detail="Entity not found.")
     # Mirror entity sequence & FY code (e.g., ENT-2627-000000011 in FY 2728 -> AUD-2728-000000011)
-    ref_date = payload.start_date or utc_now().date()
+    from sqlalchemy import text
+
+    await session.execute(text("SELECT pg_advisory_xact_lock(724093)"))
+    ref_date = payload.start_date or ist_today()
     fy_start = ref_date.year if ref_date.month >= 4 else ref_date.year - 1
     fy_code = f"{fy_start % 100:02d}{(fy_start + 1) % 100:02d}"
     try:
@@ -585,6 +588,9 @@ async def list_co_spocs(
 ):
     from sqlalchemy import text
 
+    aud_exists = (await session.execute(select(Audit.id).where(Audit.id == audit_id))).scalar_one_or_none()
+    if not aud_exists:
+        raise HTTPException(status_code=404, detail="Audit not found.")
     rows = (
         await session.execute(
             text("SELECT id, email, role_label, added_by_email, created_at_utc FROM audit_co_spocs WHERE audit_id = :aid ORDER BY id"),

@@ -167,35 +167,64 @@ async def verify_audit_log_chain(
     rows = (
         await session.execute(
             text(
-                "SELECT display_id, timestamp_utc, actor_email, record_id, action_type, "
-                "new_value_json, prev_row_hash, row_hash_sha256 "
+                "SELECT display_id, timestamp_utc, actor_email, actor_role, module_name, "
+                "audit_id_context, record_id, action_type, old_value_json, new_value_json, "
+                "ip_address, prev_row_hash, row_hash_sha256 "
                 "FROM audit_logs WHERE row_hash_sha256 IS NOT NULL "
                 "ORDER BY timestamp_utc ASC, id ASC LIMIT 10000"
             )
         )
     ).mappings().all()
 
+    import hashlib
+    import json
+
     checked = 0
+    legacy_v1_rows = 0
     broken: list[str] = []
     for r in rows:
         checked += 1
-        expected = compute_log_row_hash(
-            prev_hash=r["prev_row_hash"] or ("0" * 64),
+        prev_h = r["prev_row_hash"] or ("0" * 64)
+        ts_iso = r["timestamp_utc"].isoformat()
+        ip_str = str(r["ip_address"]) if r["ip_address"] else None
+        expected_v2 = compute_log_row_hash(
+            prev_hash=prev_h,
             display_id=r["display_id"],
-            timestamp_iso=r["timestamp_utc"].isoformat(),
+            timestamp_iso=ts_iso,
             actor_email=r["actor_email"],
+            actor_role=r["actor_role"] or "",
+            module_name=r["module_name"] or "",
+            audit_id_context=r["audit_id_context"],
             record_id=r["record_id"],
             action_type=r["action_type"],
+            old_value_json=r["old_value_json"],
             new_value_json=r["new_value_json"],
+            ip_address=ip_str,
         )
-        if expected != r["row_hash_sha256"]:
-            broken.append(r["display_id"])
-            if len(broken) >= 10:
-                break
+        if expected_v2 == r["row_hash_sha256"]:
+            continue
+        # Backward-compatible check for pre-upgrade historical WORM rows (v1 preimage)
+        v1_payload = "|".join([
+            prev_h,
+            r["display_id"],
+            ts_iso,
+            r["actor_email"],
+            r["record_id"] or "",
+            r["action_type"],
+            json.dumps(r["new_value_json"] or {}, sort_keys=True, default=str),
+        ])
+        expected_v1 = hashlib.sha256(v1_payload.encode("utf-8")).hexdigest()
+        if expected_v1 == r["row_hash_sha256"]:
+            legacy_v1_rows += 1
+            continue
+        broken.append(r["display_id"])
+        if len(broken) >= 10:
+            break
 
     return {
         "ok": len(broken) == 0,
         "checked_rows": checked,
+        "legacy_v1_verified": legacy_v1_rows,
         "broken_display_ids": broken,
         "status": "INTACT" if not broken else "TAMPER_DETECTED",
     }

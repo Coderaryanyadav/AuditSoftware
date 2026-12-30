@@ -36,7 +36,11 @@ export interface V10UniverseRow {
   active_fy_period: string;
   disable_date?: string | null;
   disable_reason?: string | null;
+  entry_date?: string | null;
+  lifecycle_remarks?: string | null;
   is_sunset?: boolean;
+  lifecycle_status?: string;
+  eligible_for_plan?: boolean;
 }
 
 export interface V10TableParam {
@@ -119,12 +123,12 @@ export interface V10Workbook {
       priority_count: number;
       standard_count: number;
       total: number;
-      pct_of_plan: number;
+      pct_of_plan: number | string;
     }[];
     risk_distribution?: {
       rating: string;
       active_entities: number;
-      pct_universe: number;
+      pct_universe: number | string;
       audits_due: number;
       yoy_increasing: number;
     }[];

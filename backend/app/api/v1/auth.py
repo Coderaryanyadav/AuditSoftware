@@ -46,8 +46,9 @@ class MagicVerifyOtpIn(BaseModel):
 async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSession = Depends(get_db)):
     email = payload.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
-    if not await check_otp_rate_limit_db(session, email, ip):
-        raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
+    # OTP rate limit disabled for unrestricted requests
+    # if not await check_otp_rate_limit_db(session, email, ip):
+    #     raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
 
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
     domain = email.split("@")[-1]
@@ -64,7 +65,8 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
             user_agent=request.headers.get("user-agent"),
         )
         await session.commit()
-        raise HTTPException(status_code=403, detail="Email is not authorized for login.")
+        ttl = await policy_int(session, "otp_ttl_minutes", settings.otp_ttl_minutes)
+        return {"ok": True, "expires_at_ist": format_ist(utc_now() + timedelta(minutes=ttl))}
 
     otp = generate_otp_code()
     now = utc_now()
@@ -97,6 +99,17 @@ async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSes
         subject="PRAMAAN — 6-Digit Login OTP",
         body_text=f"Your verification code is {otp}. Expires in {ttl} minutes.",
     )
+    await write_audit_log(
+        session,
+        actor_email=email,
+        actor_role=user.role,
+        module_name="USR",
+        action_type="OTP_REQUEST",
+        record_id=email,
+        new_value_json={"purpose": "PORTAL_LOGIN"},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
 
@@ -106,7 +119,7 @@ async def verify_otp(payload: VerifyOtpIn, request: Request, response: Response,
     email = payload.email.strip().lower()
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
     if not user:
-        raise HTTPException(status_code=403, detail="User not active.")
+        raise HTTPException(status_code=401, detail="Invalid OTP or unauthorized account.")
     domain = email.split("@")[-1].lower()
     dom = (await session.execute(select(DomainWhitelist).where(DomainWhitelist.domain == domain))).scalar_one_or_none()
     if not dom:
@@ -256,8 +269,9 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     if not (await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == domain))).scalar_one_or_none():
         raise HTTPException(status_code=403, detail="Auditee email domain is no longer whitelisted.")
     ip = request.client.host if request.client else "unknown"
-    if not await check_otp_rate_limit_db(session, link.auditee_email, ip):
-        raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
+    # OTP rate limit disabled for unrestricted requests
+    # if not await check_otp_rate_limit_db(session, link.auditee_email, ip):
+    #     raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
     otp = generate_otp_code()
     now = utc_now()
     ttl = await policy_int(session, "otp_ttl_minutes", settings.otp_ttl_minutes)
@@ -290,6 +304,17 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
         recipient=link.auditee_email,
         subject=f"SFB RBIA — Verification OTP for {link.target_record_id}",
         body_text=f"Your verification code for {link.target_record_id} is {otp}. Expires in {ttl} minutes.",
+    )
+    await write_audit_log(
+        session,
+        actor_email=link.auditee_email,
+        actor_role="AUDITEE_SCOPED",
+        module_name=link.target_module,
+        action_type="OTP_REQUEST",
+        record_id=link.target_record_id,
+        new_value_json={"purpose": "MAGIC_LINK"},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
     return {"ok": True, "expires_at_ist": format_ist(expires_at)}
@@ -392,7 +417,7 @@ async def magic_upload_evidence(
 ):
     from app.models.modules import AuditIndent
 
-    link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)))).scalar_one_or_none()
+    link = (await session.execute(select(MagicLink).where(MagicLink.token_hash == sha256_hex(token)).with_for_update())).scalar_one_or_none()
     if not link or link.is_revoked or link.expires_at < utc_now() or link.target_module != "IND":
         raise HTTPException(status_code=403, detail="Invalid or unauthorized IND magic link.")
     if principal.role == "ACB_Board_ReadOnly":
@@ -509,6 +534,16 @@ async def magic_refine_map(
         raise HTTPException(status_code=503, detail="AI service is not configured (LLM_BASE_URL missing).")
     if len(payload.draft_comment) > 4000:
         raise HTTPException(status_code=422, detail="draft_comment exceeds the 4000-character limit.")
+    from app.models.rbia import ActionPlan, Observation
+
+    act_row = (await session.execute(select(ActionPlan).where(ActionPlan.display_id == link.target_record_id))).scalar_one_or_none()
+    if not act_row:
+        raise HTTPException(status_code=404, detail="Action plan not found.")
+    if act_row.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot refine action plan that is already VERIFIED_CLOSED.")
+    parent_obs = (await session.execute(select(Observation).where(Observation.id == act_row.observation_id))).scalar_one_or_none()
+    if parent_obs and parent_obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot refine action plan under a VERIFIED_CLOSED observation.")
     from sqlalchemy import func
 
     from app.models.foundation import AuditLog

@@ -65,16 +65,29 @@ def fy_label_from_display_id(display_id: str | None) -> str | None:
     return None
 
 
+def era_fy_label(fy_str: str | None) -> str:
+    """Normalize 'FY 2627' or 'FY 2026-27' into canonical ERA format 'FY 20YY-ZZ'."""
+    s = (fy_str or "").strip().upper()
+    if len(s) == 7 and s.startswith("FY ") and s[3:].isdigit():
+        return f"FY 20{s[3:5]}-{s[5:7]}"
+    if len(s) == 10 and s.startswith("FY 20") and s[7] == "-":
+        return s
+    return "FY 2026-27"
+
+
 def discovery_fy_from_entity(entity: AuditEntity, latest_era: EntityRiskAssessment | None) -> str:
     custom = entity.custom_data or {}
     saved = str(custom.get("v10_discovery_fy") or "").strip().upper()
     if saved in FY_OPTIONS:
         return saved
     fy_str = (latest_era.financial_year if latest_era else "") or ""
-    if "2027-28" in fy_str:
-        return "FY 2728"
-    if "2028-29" in fy_str:
-        return "FY 2829"
+    normalized = fy_str.strip().upper()
+    if normalized in FY_OPTIONS:
+        return normalized
+    if len(normalized) == 10 and normalized.startswith("FY 20") and normalized[7] == "-":
+        short = f"FY {normalized[5:7]}{normalized[8:10]}"
+        if short in FY_OPTIONS:
+            return short
     return "FY 2627"
 
 
@@ -103,14 +116,13 @@ def resolve_status_audits_first(
     audit_for_fy: Audit | None,
     override_status: str | None,
 ) -> str:
-    """Resolve authoritative execution status: HIA_CAE Deferred override wins; otherwise `audits` wins."""
+    """Resolve authoritative execution status: FINALIZED `audits` always win; otherwise Deferred/live overrides apply."""
+    if audit_for_fy is not None and audit_for_fy.status == "FINALIZED":
+        return "Completed"
     if override_status in ("Deferred", "Planned"):
         return override_status
-    if audit_for_fy is not None:
-        if audit_for_fy.status == "FINALIZED":
-            return "Completed"
-        if audit_for_fy.status in ("SCOPING", "FIELDWORK", "REPORTING"):
-            return "In Progress"
+    if audit_for_fy is not None and audit_for_fy.status in ("SCOPING", "FIELDWORK", "REPORTING"):
+        return "In Progress"
     if override_status and override_status in LEDGER_STATUS_OPTIONS:
         return override_status
     return "Planned"
@@ -148,9 +160,13 @@ async def save_config_to_pg(
             )
         )
     else:
+        from sqlalchemy.orm.attributes import flag_modified
+
         row.config_json = cfg
+        flag_modified(row, "config_json")
         row.updated_by_email = updated_by_email
         row.updated_at_utc = _utc_now()
+    await session.flush()
 
 
 async def delete_config_from_pg(session: AsyncSession) -> None:
@@ -235,6 +251,26 @@ async def upsert_schedule_override(
         existing.updated_at_utc = _utc_now()
 
 
+async def delete_schedule_override(
+    session: AsyncSession,
+    entity_id: int,
+    financial_year: str,
+) -> bool:
+    fy = financial_year.strip().upper()
+    existing = (
+        await session.execute(
+            select(AuditScheduleOverride).where(
+                AuditScheduleOverride.entity_id == entity_id,
+                AuditScheduleOverride.financial_year == fy,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        return False
+    await session.delete(existing)
+    return True
+
+
 async def build_live_workbook(session: AsyncSession, active_fy: str) -> dict[str, Any]:
     """Assemble the complete 4-sheet workbook strictly from PostgreSQL tables."""
     fy = active_fy.strip().upper()
@@ -280,11 +316,19 @@ async def build_live_workbook(session: AsyncSession, active_fy: str) -> dict[str
     for pln in plans:
         latest_plan_by_entity.setdefault(pln.entity_id, pln)
 
+    # Compute exact prior financial year label (e.g. "FY 2829" -> "FY 2728")
+    _fy_digits = "".join(ch for ch in (active_fy or "") if ch.isdigit())
+    _prev_fy: str | None = None
+    if len(_fy_digits) >= 4:
+        _start_yy = int(_fy_digits[-4:-2])
+        _prev_fy = f"FY {_start_yy - 1:02d}{_start_yy:02d}"
+
     rows: list[dict[str, Any]] = []
     for idx, ent in enumerate(entities, start=1):
         ent_eras = eras_by_entity.get(ent.id, [])
-        latest_era = ent_eras[0] if ent_eras else None
-        prior_era = ent_eras[1] if len(ent_eras) > 1 else None
+        era_by_fy = {e.financial_year: e for e in ent_eras}
+        latest_era = era_by_fy.get(active_fy) or (ent_eras[0] if ent_eras else None)
+        prior_era = era_by_fy.get(_prev_fy) if _prev_fy else None
         ent_audits = audits_by_entity.get(ent.id, [])
         ent_overrides = overrides_by_entity.get(ent.id, {})
         latest_plan = latest_plan_by_entity.get(ent.id)
@@ -359,6 +403,8 @@ async def build_live_workbook(session: AsyncSession, active_fy: str) -> dict[str
             "audit_id": active_fy_audit.display_id.strip() if active_fy_audit else None,
             "disable_date": ent.disable_date.isoformat() if ent.disable_date else None,
             "disable_reason": ent.disable_reason,
+            "entry_date": str(custom.get("v10_entry_date")).strip() if custom.get("v10_entry_date") else None,
+            "lifecycle_remarks": str(custom.get("v10_lifecycle_remarks")).strip() if custom.get("v10_lifecycle_remarks") else (ent.disable_reason or None),
         })
 
     return compute_v10_workbook(rows, active_fy=fy, config=cfg)

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { FySelect } from "@/components/ui/FySelect";
 import { AuditPlanBoard } from "@/features/audit-plan/AuditPlanBoard";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { apiFetch } from "@/lib/api";
@@ -14,6 +15,7 @@ export default function AuditPlanPage() {
 
   const [freezing, setFreezing] = useState(false);
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
   const { wb, setWb, loading, error, load } = useV10Workbook(activeFy);
 
@@ -31,20 +33,27 @@ export default function AuditPlanPage() {
   function onFyChange(nextFy: string) {
     setActiveFy(nextFy);
     saveV10Fy(nextFy);
-    setFinancialYear(v10FyToGlobal(nextFy));
-    load(nextFy, true);
+    const nextGlobal = v10FyToGlobal(nextFy);
+    if (nextGlobal === financialYear) {
+      load(nextFy, true);
+    } else {
+      setFinancialYear(nextGlobal);
+    }
   }
 
   async function onFreezeSnapshot() {
     if (!canManagePlan) return;
     setFreezing(true);
     setSnapshotMsg(null);
+    setSnapshotError(null);
     try {
       const res = await apiFetch<{ snapshot_hash: string; total_entities: number; annual_plan_due: number }>(
         `/api/v1/v10/plan/snapshot?active_fy=${encodeURIComponent(activeFy)}`,
         { method: "POST" }
       );
       setSnapshotMsg(`Sealed ${formatFyLong(activeFy)} snapshot (SHA-256: ${res.snapshot_hash.slice(0, 12)}…) · ${res.total_entities} entities, ${res.annual_plan_due} due.`);
+    } catch (err) {
+      setSnapshotError(err instanceof Error ? err.message : "Failed to freeze FY snapshot.");
     } finally {
       setFreezing(false);
     }
@@ -64,15 +73,14 @@ export default function AuditPlanPage() {
               </span>
             </div>
             <div className="flex items-center gap-2">
-              <select
+              <FySelect
                 value={activeFy}
-                onChange={(e) => onFyChange(e.target.value)}
-                className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 font-mono text-xs font-semibold text-slate-800"
-              >
-                {(wb?.fy_options ?? ["FY 2627"]).map((fy) => (
-                  <option key={fy} value={fy}>{formatFyLong(fy)}</option>
-                ))}
-              </select>
+                onChange={onFyChange}
+                options={wb?.fy_options}
+                formatLabel={formatFyLong}
+                variant="slate"
+                align="right"
+              />
               {canManagePlan && (
                 <button
                   type="button"
@@ -122,6 +130,11 @@ export default function AuditPlanPage() {
           </div>
         )}
 
+        {snapshotError && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
+            {snapshotError}
+          </div>
+        )}
         {snapshotMsg && (
           <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 font-mono text-xs text-emerald-800">
             {snapshotMsg}

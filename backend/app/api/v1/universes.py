@@ -2,13 +2,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import Principal, require_audit_function
 from app.core.audit_logger import write_audit_log
-from app.services.universes_service import list_master_universes
 from app.core.database import get_db
 from app.core.ids import generate_display_id
 from app.core.time_utils import utc_now
@@ -24,57 +22,21 @@ from app.models.modules import (
     RegulatoryIngestion,
     StandardClause,
 )
+from app.schemas.universes import (
+    BulkStagingIn,
+    CauseIn,
+    ChecklistTemplateIn,
+    ControlIn,
+    IndentTemplateIn,
+    MappingIn,
+    RiskIn,
+    StagingEditIn,
+    StagingStatusIn,
+    StandardClauseIn,
+)
 from app.services.universes_service import list_master_universes
 
 router = APIRouter(tags=["universes"])
-
-
-class CauseIn(BaseModel):
-    title: str = Field(min_length=2, max_length=240)
-    description: str | None = Field(default=None, max_length=2000)
-    category: str = Field(min_length=2, max_length=32)
-
-
-class RiskIn(BaseModel):
-    cause_id: int | None = None
-    risk_event: str = Field(min_length=2, max_length=500)
-    potential_consequence: str = Field(min_length=2, max_length=500)
-
-
-class ControlIn(BaseModel):
-    cause_id: int | None = None
-    risk_id: int | None = None
-    control_title: str = Field(min_length=2, max_length=240)
-    control_description: str = Field(min_length=2, max_length=2000)
-    control_type: str = "PREVENTIVE"
-    automation_level: str = "MANUAL"
-    default_control_owner_email: EmailStr | None = None
-
-
-class IndentTemplateIn(BaseModel):
-    control_id: int | None = None
-    title: str = Field(min_length=2, max_length=240)
-    request_description: str = Field(min_length=2, max_length=2000)
-
-
-class ChecklistTemplateIn(BaseModel):
-    control_id: int | None = None
-    step_title: str = Field(min_length=2, max_length=240)
-    test_procedure: str = Field(min_length=2, max_length=2000)
-    test_type: str = "TOE"
-
-
-class StandardClauseIn(BaseModel):
-    framework_name: str
-    version: str = "2026"
-    clause_number: str
-    clause_title: str
-    requirement_text: str
-
-
-class MappingIn(BaseModel):
-    control_id: int
-    standard_clause_id: int
 
 
 @router.get("/universes")
@@ -231,7 +193,12 @@ async def list_crosswalk(
 
 
 @router.post("/crosswalk/clauses", status_code=201)
-async def create_standard_clause(payload: StandardClauseIn, principal: Principal = Depends(require_audit_function), session: AsyncSession = Depends(get_db)):
+async def create_standard_clause(
+    payload: StandardClauseIn,
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
     did = await generate_display_id(session, "STD", year=utc_now().year)
     row = StandardClause(
         display_id=did,
@@ -242,6 +209,17 @@ async def create_standard_clause(payload: StandardClauseIn, principal: Principal
         requirement_text=payload.requirement_text.strip(),
     )
     session.add(row)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="STD",
+        action_type="CREATE",
+        record_id=did,
+        new_value_json={"framework_name": row.framework_name, "clause_number": row.clause_number},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {"id": row.id, "display_id": did}
 
@@ -334,26 +312,10 @@ async def upload_circular(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if meta["extension"] not in {".pdf", ".docx"}:
         raise HTTPException(status_code=400, detail="Regulatory circulars must be .pdf or .docx files.")
-    import os
-    from pathlib import Path
+    from app.core.upload_guard import save_upload_atomic
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
-    if dest.parent != upload_dir:
-        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, dest)
     did = await generate_display_id(session, "ING", year=utc_now().year)
-    # Seal an AES-256-GCM + AAD encrypted copy inside the Evidence Vault
-    from app.core.evidence_vault import seal_artifact
-
-    vault_algo = None
-    try:
-        vault_algo = seal_artifact(raw, scope_type="ING", record_id=did).get("vault_algo")
-    except Exception:
-        vault_algo = None
+    vault_algo = save_upload_atomic(raw, meta, scope_type="ING", record_id=did)
     ing = RegulatoryIngestion(
         display_id=did,
         framework_name=framework_name.strip(),
@@ -383,8 +345,11 @@ async def upload_circular(
                 txt = (page.extract_text() or "").strip()
                 if txt:
                     extracted_lines.extend(line.strip() for line in txt.splitlines())
-    except Exception:
-        extracted_lines = []
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not extract text from uploaded {meta['extension']} circular: {exc}",
+        ) from exc
 
     from decimal import Decimal
 
@@ -443,19 +408,6 @@ async def upload_circular(
     }
 
 
-class StagingEditIn(BaseModel):
-    draft_crcic_json: dict
-
-
-class StagingStatusIn(BaseModel):
-    status: str = Field(pattern="^(MARKED_NA|MERGED_EXISTING|AI_DRAFT)$")
-
-
-class BulkStagingIn(BaseModel):
-    item_ids: list[int] = Field(min_length=1, max_length=60)
-    status: str | None = Field(default=None, pattern="^(MARKED_NA|MERGED_EXISTING|AI_DRAFT)$")
-
-
 @router.post("/ingestions/staging/bulk-status")
 async def bulk_set_staging_status(
     payload: BulkStagingIn,
@@ -495,10 +447,12 @@ async def bulk_commit_staging(
     skipped = 0
     for iid in payload.item_ids:
         try:
-            res = await commit_staging_item(iid, principal=principal, session=session)
+            async with session.begin_nested():
+                res = await commit_staging_item(iid, principal=principal, session=session, _commit=False)
             committed_all.append(res["committed_ids"])
         except HTTPException:
             skipped += 1
+    await session.commit()
     return {"ok": True, "committed_count": len(committed_all), "skipped_count": skipped, "committed": committed_all}
 
 
@@ -506,6 +460,7 @@ async def bulk_commit_staging(
 async def edit_staging_item(
     item_id: int,
     payload: StagingEditIn,
+    request: Request,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
@@ -517,6 +472,17 @@ async def edit_staging_item(
     merged = dict(item.draft_crcic_json or {})
     merged.update(payload.draft_crcic_json)
     item.draft_crcic_json = merged
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ING",
+        action_type="UPDATE",
+        record_id=f"STG-{item_id}",
+        new_value_json={"updated_keys": sorted(payload.draft_crcic_json.keys())},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {"ok": True, "draft_crcic_json": item.draft_crcic_json}
 
@@ -552,6 +518,8 @@ async def commit_staging_item(
     item_id: int,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
+    *,
+    _commit: bool = True,
 ):
     if principal.role not in ("HIA_CAE", "Audit_Manager"):
         raise HTTPException(status_code=403, detail="Maker-Checker: Only Audit_Manager or HIA_CAE may commit.")
@@ -671,7 +639,8 @@ async def commit_staging_item(
         record_id=std_did,
         new_value_json=committed,
     )
-    await session.commit()
+    if _commit:
+        await session.commit()
     return {"ok": True, "committed_ids": committed}
 
 
@@ -698,7 +667,17 @@ async def generate_framework_audit_program(
             select(ControlStandardMapping).where(ControlStandardMapping.standard_clause_id.in_(clause_ids))
         )
     ).scalars().all()
-    controls = {c.id: c for c in (await session.execute(select(MasterControl))).scalars().all()}
+    control_ids = list({m.control_id for m in mappings})
+    controls = (
+        {
+            c.id: c
+            for c in (
+                await session.execute(select(MasterControl).where(MasterControl.id.in_(control_ids)))
+            ).scalars().all()
+        }
+        if control_ids
+        else {}
+    )
     by_clause: dict[int, list[dict]] = {}
     for m in mappings:
         ctrl = controls.get(m.control_id)

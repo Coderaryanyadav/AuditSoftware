@@ -14,6 +14,15 @@ def ist_today():
     return datetime.now(IST).date()
 
 
+def ist_date(dt: datetime | None):
+    """Convert any UTC/aware datetime to its India business date (Asia/Kolkata)."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(IST).date()
+
+
 def format_ist(dt: datetime | None) -> str | None:
     """Render any UTC/aware datetime in IST (Asia/Kolkata) for display."""
     if dt is None:

@@ -327,16 +327,24 @@ async def resolve_review_note(
 ):
     cur = (
         await session.execute(
-            text("SELECT id, status, target_id, author_email FROM workpaper_review_notes WHERE id = :id FOR UPDATE"),
+            text(
+                "SELECT n.id, n.status, n.target_id, n.author_email, a.status AS audit_status "
+                "FROM workpaper_review_notes n JOIN audits a ON a.id = n.audit_id "
+                "WHERE n.id = :id FOR UPDATE OF n"
+            ),
             {"id": note_id},
         )
     ).mappings().first()
     if not cur:
         raise HTTPException(status_code=404, detail="Review note not found.")
+    if cur["audit_status"] == "FINALIZED":
+        raise HTTPException(status_code=409, detail="Cannot resolve review notes on a FINALIZED audit.")
     if cur["status"] == "RESOLVED":
         raise HTTPException(status_code=409, detail="Review note is already RESOLVED.")
-    if principal.role not in ("Audit_Manager", "HIA_CAE") and principal.email.lower() != (cur["author_email"] or "").lower():
-        raise HTTPException(status_code=403, detail="Only the note author, Audit_Manager, or HIA_CAE may resolve this review note.")
+    if principal.role not in ("Audit_Manager", "HIA_CAE"):
+        raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may resolve review notes.")
+    if principal.role != "HIA_CAE" and principal.email.lower() == (cur["author_email"] or "").lower():
+        raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Note author cannot self-resolve their own review note.")
     await session.execute(
         text("UPDATE workpaper_review_notes SET status = 'RESOLVED', resolved_by_email = :email WHERE id = :id"),
         {"email": principal.email, "id": note_id},

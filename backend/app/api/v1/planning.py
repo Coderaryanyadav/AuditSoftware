@@ -168,7 +168,9 @@ async def create_methodology(
     session: AsyncSession = Depends(get_db),
 ):
     """Creates a clean DRAFT methodology with the 9 RBI Para 22 params and BLANK (0.00) weightages."""
-    did = await generate_display_id(session, "MTH", year=utc_now().year)
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may create RBIA methodologies.")
+    did = await generate_display_id(session, "MTH", year=ist_today().year)
     low_max = await policy_decimal(session, "low_max", Decimal("1.66"))
     med_max = await policy_decimal(session, "medium_max", Decimal("2.33"))
     mth = RbiaMethodology(
@@ -270,6 +272,8 @@ async def load_sfb_benchmark(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may load benchmark weights.")
     mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
@@ -306,6 +310,8 @@ async def update_methodology_weights(
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may modify methodology weights.")
     mth = (await session.execute(select(RbiaMethodology).where(RbiaMethodology.id == methodology_id))).scalar_one_or_none()
     if not mth:
         raise HTTPException(status_code=404, detail="Methodology not found.")
@@ -437,7 +443,7 @@ async def auto_generate_annual_plan(
         else:
             tier, quarter, cycle = "CYCLE_36M", "Q4", f_low
 
-        did = await generate_display_id(session, "PLN", year=utc_now().year)
+        did = await generate_display_id(session, "PLN", year=ist_today().year)
         session.add(
             AnnualAuditPlan(
                 display_id=did,
@@ -513,9 +519,9 @@ async def lock_methodology(
         raise HTTPException(status_code=404, detail="Methodology not found.")
     if mth.status == "ACB_APPROVED_LOCKED":
         raise HTTPException(status_code=409, detail="Methodology is already locked.")
-    pdf_url = payload.acb_minutes_pdf_url.strip()
-    if not pdf_url.startswith("upload://") and not (mth.acb_minutes_pdf_url and mth.acb_minutes_pdf_url.startswith("upload://")):
-        raise HTTPException(status_code=422, detail="Upload a verified ACB Minutes PDF before locking methodology.")
+    if not (mth.acb_minutes_pdf_url and mth.acb_minutes_pdf_url.startswith("upload://") and mth.acb_minutes_sha256):
+        raise HTTPException(status_code=422, detail="Upload a verified ACB Minutes PDF via /upload-minutes before locking methodology.")
+    pdf_url = mth.acb_minutes_pdf_url
     params = (await session.execute(select(MethodologyParameter).where(MethodologyParameter.methodology_id == mth.id))).scalars().all()
     validation = validate_methodology_weights([(p.axis, p.weightage_pct) for p in params])
     if not validation["is_valid"]:
@@ -573,27 +579,9 @@ async def upload_methodology_minutes(
     if not mth_locked or mth_locked.status != "DRAFT":
         raise HTTPException(status_code=409, detail="Only DRAFT methodology minutes can be uploaded or replaced.")
 
-    import os
-    from pathlib import Path
+    from app.core.upload_guard import save_upload_atomic
 
-    upload_dir = Path(os.getenv("UPLOAD_DIR", "/app/uploads")).resolve()
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    dest = (upload_dir / Path(meta["safe_filename"]).name).resolve()
-    if dest.parent != upload_dir:
-        raise HTTPException(status_code=400, detail="Invalid upload destination path.")
-    tmp = dest.with_suffix(dest.suffix + ".tmp")
-    tmp.write_bytes(raw)
-    os.replace(tmp, dest)
-
-    # Seal an AES-256-GCM + AAD encrypted copy inside the Evidence Vault
-    import logging
-
-    from app.core.evidence_vault import seal_artifact
-
-    try:
-        seal_artifact(raw, scope_type="MTH", record_id=mth_locked.display_id)
-    except Exception as exc:
-        logging.getLogger(__name__).warning("Evidence vault seal skipped for %s: %s", mth_locked.display_id, exc)
+    save_upload_atomic(raw, meta, scope_type="MTH", record_id=mth_locked.display_id)
 
     mth_locked.acb_minutes_pdf_url = f"upload://{meta['safe_filename']}"
     mth_locked.acb_minutes_sha256 = meta["sha256"]
@@ -892,7 +880,16 @@ async def create_era(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    await session.commit()
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="An ERA already exists for this entity, methodology, and financial year.",
+        ) from exc
     return {
         "id": era.id,
         "display_id": did,

@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from app.core.id_generator import generate_display_id
-from app.models.v21_extensions import KickoffNomination
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit_logger import write_audit_log
+from app.core.ids import generate_display_id
 from app.core.time_utils import ist_today, utc_now
-from app.models.rbia import ActionPlan, Observation
+from app.models.rbia import ActionPlan, Audit, Observation
+from app.models.v21 import KickoffNomination
 
 
 async def execute_zero_stall_sweep(
@@ -84,16 +84,19 @@ async def execute_zero_stall_sweep(
             user_agent=user_agent,
         )
 
-    # (c) Day-5 Deemed OBS Acceptance + Fallback ACT-001 spawn
+    # (c) Day-5 Deemed OBS Acceptance + Fallback ACT-001 spawn (skip closed OBS & FINALIZED audits)
     day5_cutoff = now - timedelta(days=5)
     pending_obs = (
         await session.execute(
             select(Observation)
+            .join(Audit, Audit.id == Observation.audit_id)
             .where(
                 Observation.ownership_status == "PENDING",
+                Observation.status != "VERIFIED_CLOSED",
+                Audit.status != "FINALIZED",
                 Observation.issued_at_utc < day5_cutoff,
             )
-            .with_for_update(skip_locked=True)
+            .with_for_update(of=Observation, skip_locked=True)
         )
     ).scalars().all()
     today = ist_today()
@@ -103,7 +106,7 @@ async def execute_zero_stall_sweep(
         existing_act = (
             await session.execute(select(ActionPlan.id).where(ActionPlan.observation_id == obs.id))
         ).scalars().first()
-        if not existing_act:
+        if not existing_act and obs.observation_owner_email:
             act_id = await generate_display_id(session, "ACT")
             sla_days = 30 if obs.severity == "H" else 60 if obs.severity == "M" else 90
             target_date = today + timedelta(days=sla_days)
@@ -111,7 +114,7 @@ async def execute_zero_stall_sweep(
                 display_id=act_id,
                 observation_id=obs.id,
                 action_description="Fallback ACT-001 auto-spawned on Day-5 deemed acceptance.",
-                action_owner_email=obs.observation_owner_email or "dept.head@bank.in",
+                action_owner_email=obs.observation_owner_email,
                 department="Department Head (Fallback)",
                 target_date=target_date,
                 status="OPEN",

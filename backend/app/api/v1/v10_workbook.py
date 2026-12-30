@@ -8,19 +8,20 @@ from __future__ import annotations
 import csv
 import io
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.api.deps import Principal, require_audit_function
+from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.ids import generate_display_id
 from app.core.rbia_engine import next_scheduled_quarter_label, q2
+from app.core.upload_guard import MAX_UPLOAD_BYTES, validate_upload
 from app.core.v10_engine import (
     DEFAULT_ACTIVE_FY,
     FY_OPTIONS,
@@ -34,12 +35,22 @@ from app.models.rbia import (
     AuditEntity,
     AuditScheduleOverride,
     EntityRiskAssessment,
+    V10MethodologyConfig,
+)
+from app.schemas.v10 import (
+    LedgerStatusPayload,
+    MethodologyUpdatePayload,
+    UniverseCreatePayload,
+    UniverseUpdatePayload,
 )
 from app.services.v10_service import (
     active_methodology_and_config,
     build_live_workbook,
     delete_config_from_pg,
+    load_config_from_pg,
+    delete_schedule_override,
     discovery_fy_from_entity,
+    era_fy_label,
     era_payload_from_scores,
     extract_scores,
     fy_label_from_display_id,
@@ -51,74 +62,8 @@ from app.services.v10_service import (
 router = APIRouter(prefix="/v10", tags=["v10-workbook"])
 
 _VALID_RATINGS = ("EH", "VH", "H", "M", "L")
-_VALID_CYCLES = (12, 24, 36)
+_VALID_CYCLES = (3, 6, 9, 12, 24, 36)
 _HUNDRED = Decimal("100.00")
-
-
-class UniverseUpdatePayload(BaseModel):
-    entity_name: str | None = Field(default=None, min_length=2, max_length=240)
-    discovery_fy: str | None = None
-    p8: int | None = Field(default=None, ge=1, le=3)
-    p2: int | None = Field(default=None, ge=1, le=3)
-    p6: int | None = Field(default=None, ge=1, le=3)
-    p3: int | None = Field(default=None, ge=1, le=3)
-    p9: int | None = Field(default=None, ge=1, le=3)
-    p1: int | None = Field(default=None, ge=1, le=3)
-    p4: int | None = Field(default=None, ge=1, le=3)
-    p5: int | None = Field(default=None, ge=1, le=3)
-    p7: int | None = Field(default=None, ge=1, le=3)
-    prior_inh: str | None = None
-    prior_ctl: str | None = None
-    target_qtr: str | None = None
-    execution_status: str | None = None
-    disable_date: str | None = None
-    disable_reason: str | None = None
-
-
-class UniverseCreatePayload(BaseModel):
-    entity_name: str = Field(min_length=2, max_length=240)
-    entity_type: str = Field(default="IT_SYSTEM")
-    discovery_fy: str = Field(default=DEFAULT_ACTIVE_FY)
-    p8: int = Field(default=2, ge=1, le=3)
-    p2: int = Field(default=2, ge=1, le=3)
-    p6: int = Field(default=2, ge=1, le=3)
-    p3: int = Field(default=2, ge=1, le=3)
-    p9: int = Field(default=2, ge=1, le=3)
-    p1: int = Field(default=2, ge=1, le=3)
-    p4: int = Field(default=2, ge=1, le=3)
-    p5: int = Field(default=2, ge=1, le=3)
-    p7: int = Field(default=2, ge=1, le=3)
-    target_qtr: str = Field(default="Q1")
-    execution_status: str = Field(default="Planned")
-
-
-class LedgerStatusPayload(BaseModel):
-    execution_status: str
-
-
-class MethodologyParamPayload(BaseModel):
-    param_number: int
-    parameter: str = Field(min_length=1, max_length=200)
-    weight_num: Decimal = Field(ge=Decimal("0"), le=Decimal("100"))
-    score_1: str = Field(min_length=1, max_length=500)
-    score_2: str = Field(min_length=1, max_length=500)
-    score_3: str = Field(min_length=1, max_length=500)
-
-
-class MatrixCellPayload(BaseModel):
-    inherent: str
-    control: str
-    code: str
-    label: str = Field(min_length=1, max_length=120)
-    cycle_months: int
-
-
-class MethodologyUpdatePayload(BaseModel):
-    table_1a: list[MethodologyParamPayload]
-    table_1b: list[MethodologyParamPayload]
-    cutoff_low_max: Decimal = Field(ge=Decimal("1.00"), le=Decimal("2.98"))
-    cutoff_medium_max: Decimal = Field(ge=Decimal("1.01"), le=Decimal("2.99"))
-    matrix_cells: dict[str, MatrixCellPayload]
 
 
 @router.get("/workbook")
@@ -133,10 +78,13 @@ async def get_v10_workbook(
 @router.put("/methodology")
 async def update_v10_methodology(
     payload: MethodologyUpdatePayload,
+    request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
 ):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE can modify methodology rules and cycles.")
     inh_nums = {p.param_number for p in payload.table_1a}
     ctl_nums = {p.param_number for p in payload.table_1b}
     if inh_nums != {8, 2, 6, 3, 9}:
@@ -166,7 +114,7 @@ async def update_v10_methodology(
         if code not in _VALID_RATINGS:
             raise HTTPException(status_code=422, detail=f"{ck}: rating code must be one of {_VALID_RATINGS}.")
         if mc.cycle_months not in _VALID_CYCLES:
-            raise HTTPException(status_code=422, detail=f"{ck}: cycle_months must be 12, 24, or 36.")
+            raise HTTPException(status_code=422, detail=f"{ck}: cycle_months must be one of {_VALID_CYCLES}.")
         new_matrix[ck] = {
             "inherent": mc.inherent,
             "control": mc.control,
@@ -203,12 +151,24 @@ async def update_v10_methodology(
         "matrix_cells": new_matrix,
     }
     await save_config_to_pg(session, new_cfg, updated_by_email=principal.email)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="UPDATE",
+        record_id="V10_METHODOLOGY",
+        new_value_json={"cutoff_low_max": f"{lo:.2f}", "cutoff_medium_max": f"{med:.2f}", "matrix_cycles": {k: v["cycle_months"] for k, v in new_matrix.items()}},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return await build_live_workbook(session, active_fy)
 
 
 @router.post("/methodology/reset")
 async def reset_v10_methodology(
+    request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
@@ -216,6 +176,16 @@ async def reset_v10_methodology(
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE can reset methodology overrides.")
     await delete_config_from_pg(session)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="MTH",
+        action_type="DELETE",
+        record_id="V10_METHODOLOGY_RESET",
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return await build_live_workbook(session, active_fy)
 
@@ -224,10 +194,13 @@ async def reset_v10_methodology(
 async def update_v10_entity(
     entity_id: str,
     payload: UniverseUpdatePayload,
+    request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
 ):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager can modify Audit Universe entities.")
     target_id = entity_id.strip().upper()
     entity = (
         await session.execute(select(AuditEntity).where(AuditEntity.display_id == target_id))
@@ -274,12 +247,53 @@ async def update_v10_entity(
                 ) from exc
     if "disable_reason" in data:
         entity.disable_reason = str(data["disable_reason"] or "").strip() or None
+    if "entry_date" in data:
+        raw_ed = str(data["entry_date"] or "").strip()
+        if raw_ed == "":
+            custom.pop("v10_entry_date", None)
+        else:
+            try:
+                ed = date.fromisoformat(raw_ed[:10])
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="entry_date must be YYYY-MM-DD.",
+                ) from exc
+            fy_start = ed.year if ed.month >= 4 else ed.year - 1
+            calc_fy = f"FY {fy_start % 100:02d}{(fy_start + 1) % 100:02d}"
+            if calc_fy not in FY_OPTIONS:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"entry_date '{raw_ed}' maps to out-of-range FY '{calc_fy}'.",
+                )
+            custom["v10_entry_date"] = ed.isoformat()
+            custom["v10_discovery_fy"] = calc_fy
+            if 4 <= ed.month <= 6:
+                custom["v10_target_qtr"] = "Q1"
+            elif 7 <= ed.month <= 9:
+                custom["v10_target_qtr"] = "Q2"
+            elif 10 <= ed.month <= 12:
+                custom["v10_target_qtr"] = "Q3"
+            else:
+                custom["v10_target_qtr"] = "Q4"
+    if "lifecycle_remarks" in data:
+        rem = str(data["lifecycle_remarks"] or "").strip()
+        if rem:
+            custom["v10_lifecycle_remarks"] = rem
+        else:
+            custom.pop("v10_lifecycle_remarks", None)
     if "prior_inh" in data:
         val = str(data["prior_inh"] or "").strip()
         if val == "":
             custom.pop("v10_prior_inh", None)
         else:
-            p_dec = q2(Decimal(val))
+            try:
+                raw_dec = Decimal(val)
+            except InvalidOperation as exc:
+                raise HTTPException(status_code=422, detail="Prior Inherent Score must be a valid decimal.") from exc
+            if not raw_dec.is_finite():
+                raise HTTPException(status_code=422, detail="Prior Inherent Score must be finite.")
+            p_dec = q2(raw_dec)
             if p_dec < Decimal("1.00") or p_dec > Decimal("3.00"):
                 raise HTTPException(status_code=422, detail="Prior Inherent Score must be between 1.00 and 3.00.")
             custom["v10_prior_inh"] = f"{p_dec:.2f}"
@@ -288,12 +302,31 @@ async def update_v10_entity(
         if val == "":
             custom.pop("v10_prior_ctl", None)
         else:
-            p_dec = q2(Decimal(val))
+            try:
+                raw_dec = Decimal(val)
+            except InvalidOperation as exc:
+                raise HTTPException(status_code=422, detail="Prior Control Score must be a valid decimal.") from exc
+            if not raw_dec.is_finite():
+                raise HTTPException(status_code=422, detail="Prior Control Score must be finite.")
+            p_dec = q2(raw_dec)
             if p_dec < Decimal("1.00") or p_dec > Decimal("3.00"):
                 raise HTTPException(status_code=422, detail="Prior Control Score must be between 1.00 and 3.00.")
             custom["v10_prior_ctl"] = f"{p_dec:.2f}"
     entity.custom_data = custom
     flag_modified(entity, "custom_data")
+
+    # Sanity guard: Sunset / Decommission date cannot precede Discovery date
+    effective_entry_raw = custom.get("v10_entry_date")
+    if effective_entry_raw and entity.disable_date is not None:
+        try:
+            effective_entry_dt = date.fromisoformat(str(effective_entry_raw)[:10])
+        except ValueError:
+            effective_entry_dt = None
+        if effective_entry_dt is not None and entity.disable_date < effective_entry_dt:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Sunset date ({entity.disable_date.isoformat()}) cannot be earlier than Discovery date ({effective_entry_dt.isoformat()}).",
+            )
 
     score_updates = {
         int(k[1:]): v
@@ -341,7 +374,7 @@ async def update_v10_entity(
                 display_id=await generate_display_id(session, "ERA"),
                 entity_id=entity.id,
                 methodology_id=mth.id,
-                financial_year="FY 2026-27",
+                financial_year=era_fy_label(discovery_fy_from_entity(entity, era)),
                 inherent_numeric_score=Decimal(u["inherent_score"]),
                 control_numeric_score=Decimal(u["control_score"]),
                 inherent_rating=u["inherent_rating"],
@@ -385,6 +418,17 @@ async def update_v10_entity(
             plan.planned_quarter = qtr
             plan.mandatory_100_pct_testing = bool(u["composite_rating"] == "EH" or u["escalated"])
 
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ENT",
+        action_type="UPDATE",
+        record_id=entity.display_id,
+        new_value_json={k: str(v) for k, v in data.items()},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return await build_live_workbook(session, active_fy)
 
@@ -392,10 +436,13 @@ async def update_v10_entity(
 @router.post("/universe", status_code=201)
 async def create_v10_entity(
     payload: UniverseCreatePayload,
+    request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
 ):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager can create Audit Universe entities.")
     dfy = payload.discovery_fy.strip().upper()
     if dfy not in FY_OPTIONS:
         raise HTTPException(status_code=422, detail=f"Invalid discovery_fy '{dfy}'.")
@@ -409,13 +456,19 @@ async def create_v10_entity(
 
     fy_num = int(dfy.replace("FY ", "").strip())
     new_did = await generate_display_id(session, "ENT", year=fy_num)
+    custom_data: dict[str, Any] = {"v10_discovery_fy": dfy, "v10_target_qtr": q}
+    if payload.entry_date:
+        try:
+            custom_data["v10_entry_date"] = date.fromisoformat(payload.entry_date[:10]).isoformat()
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="entry_date must be YYYY-MM-DD.") from exc
     entity = AuditEntity(
         display_id=new_did,
         entity_name=payload.entity_name.strip(),
         entity_type=ent_type,
         business_activity=payload.entity_name.strip(),
         department_head_email=principal.email,
-        custom_data={"v10_discovery_fy": dfy, "v10_target_qtr": q},
+        custom_data=custom_data,
     )
     session.add(entity)
     await session.flush()
@@ -449,7 +502,7 @@ async def create_v10_entity(
                 display_id=await generate_display_id(session, "ERA"),
                 entity_id=entity.id,
                 methodology_id=mth.id,
-                financial_year="FY 2026-27",
+                financial_year=era_fy_label(dfy),
                 inherent_numeric_score=Decimal(u["inherent_score"]),
                 control_numeric_score=Decimal(u["control_score"]),
                 inherent_rating=u["inherent_rating"],
@@ -466,6 +519,17 @@ async def create_v10_entity(
             )
         )
 
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ENT",
+        action_type="CREATE",
+        record_id=new_did,
+        new_value_json={"entity_name": entity.entity_name, "discovery_fy": dfy, "target_qtr": q},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return await build_live_workbook(session, active_fy)
 
@@ -474,6 +538,7 @@ async def create_v10_entity(
 async def update_v10_ledger_status(
     entity_id: str,
     payload: LedgerStatusPayload,
+    request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
@@ -491,24 +556,75 @@ async def update_v10_ledger_status(
         raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
 
     fy_upper = active_fy.strip().upper()
-    # Sync live PostgreSQL `audits` row directly when HIA_CAE drags a card
+    # Guard post-finalization immutability: never force-finalize or revert FINALIZED audits from the Ledger
     ent_audits = (
         await session.execute(
-            select(Audit).where(Audit.entity_id == entity.id).order_by(desc(Audit.id))
+            select(Audit)
+            .where(Audit.entity_id == entity.id)
+            .order_by(desc(Audit.id))
+            .with_for_update()
         )
     ).scalars().all()
     for aud in ent_audits:
         if fy_label_from_display_id(aud.display_id) == fy_upper:
-            if st == "Completed":
-                aud.status = "FINALIZED"
-            elif st == "In Progress" and aud.status == "FINALIZED":
-                aud.status = "FIELDWORK"
-            elif st == "Planned" and aud.status != "SCOPING":
-                aud.status = "SCOPING"
+            if aud.status == "FINALIZED" and st != "Completed":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot change status of FINALIZED audit {aud.display_id} via Ledger override.",
+                )
+            if aud.status != "FINALIZED" and st == "Completed":
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Audit {aud.display_id} must be finalized through /api/v1/audits/{aud.id}/finalize before marking Completed.",
+                )
             break
 
     await upsert_schedule_override(
         session, entity.id, fy_upper, st, updated_by_email=principal.email
+    )
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="PLN",
+        action_type="STATUS_CHANGE",
+        record_id=entity.display_id,
+        new_value_json={"financial_year": fy_upper, "execution_status": st},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return await build_live_workbook(session, active_fy)
+
+
+@router.delete("/ledger/{entity_id}")
+async def reset_v10_ledger_status(
+    entity_id: str,
+    request: Request,
+    active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE can reset a manual Ledger override.")
+    target_id = entity_id.strip().upper()
+    entity = (
+        await session.execute(select(AuditEntity).where(AuditEntity.display_id == target_id))
+    ).scalar_one_or_none()
+    if entity is None:
+        raise HTTPException(status_code=404, detail=f"Entity '{entity_id}' not found in PostgreSQL.")
+    fy_upper = active_fy.strip().upper()
+    removed = await delete_schedule_override(session, entity.id, fy_upper)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="PLN",
+        action_type="DELETE",
+        record_id=entity.display_id,
+        new_value_json={"financial_year": fy_upper, "reset_to_auto": True, "override_removed": removed},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
     return await build_live_workbook(session, active_fy)
@@ -516,6 +632,7 @@ async def update_v10_ledger_status(
 
 @router.post("/universe/import")
 async def import_v10_csv(
+    request: Request,
     file: UploadFile = File(...),
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
@@ -524,7 +641,15 @@ async def import_v10_csv(
     if principal.role not in ("HIA_CAE", "Audit_Manager"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager can bulk-import entities.")
 
-    raw = await file.read()
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="CSV file exceeds maximum allowed size of 25 MB.")
+    try:
+        meta = validate_upload(file.filename or "", raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if meta["extension"] != ".csv":
+        raise HTTPException(status_code=400, detail="Only .csv files are accepted for universe import.")
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -546,20 +671,23 @@ async def import_v10_csv(
             continue
 
         entry_date_str = row.get("entry_date", "")
+        entry_dt: date | None = None
         disc_fy = row.get("discovery_fy", "").upper()
         qtr = row.get("target_qtr", "").upper()
         if entry_date_str:
             try:
-                ed = date.fromisoformat(entry_date_str[:10])
-                fy_start = ed.year if ed.month >= 4 else ed.year - 1
+                entry_dt = date.fromisoformat(entry_date_str[:10])
+                fy_start = entry_dt.year if entry_dt.month >= 4 else entry_dt.year - 1
                 calc_fy = f"FY {fy_start % 100:02d}{(fy_start + 1) % 100:02d}"
-                if calc_fy in FY_OPTIONS:
-                    disc_fy = calc_fy
-                if 4 <= ed.month <= 6:
+                if calc_fy not in FY_OPTIONS:
+                    errors.append(f"Row {row_idx}: entry_date '{entry_date_str}' maps to out-of-range FY '{calc_fy}'.")
+                    continue
+                disc_fy = calc_fy
+                if 4 <= entry_dt.month <= 6:
                     qtr = "Q1"
-                elif 7 <= ed.month <= 9:
+                elif 7 <= entry_dt.month <= 9:
                     qtr = "Q2"
-                elif 10 <= ed.month <= 12:
+                elif 10 <= entry_dt.month <= 12:
                     qtr = "Q3"
                 else:
                     qtr = "Q4"
@@ -579,6 +707,11 @@ async def import_v10_csv(
             except ValueError:
                 errors.append(f"Row {row_idx}: invalid disable_date '{dd_str}' (expected YYYY-MM-DD).")
                 continue
+        if disable_dt is not None and entry_dt is not None and disable_dt < entry_dt:
+            errors.append(
+                f"Row {row_idx}: disable_date '{disable_dt.isoformat()}' cannot be earlier than entry_date '{entry_dt.isoformat()}'."
+            )
+            continue
 
         scores: dict[int, int] = {}
         bad_score = False
@@ -601,6 +734,12 @@ async def import_v10_csv(
 
         fy_num = int(disc_fy.replace("FY ", "").strip())
         new_did = await generate_display_id(session, "ENT", year=fy_num)
+        custom_data_row: dict[str, Any] = {"v10_discovery_fy": disc_fy, "v10_target_qtr": qtr}
+        if entry_dt is not None:
+            custom_data_row["v10_entry_date"] = entry_dt.isoformat()
+        remarks_val = row.get("lifecycle_remarks") or row.get("remarks") or ""
+        if remarks_val:
+            custom_data_row["v10_lifecycle_remarks"] = remarks_val[:1000]
         entity = AuditEntity(
             display_id=new_did,
             entity_name=name[:240],
@@ -608,7 +747,7 @@ async def import_v10_csv(
             business_activity=name[:240],
             department_head_email=principal.email,
             disable_date=disable_dt,
-            custom_data={"v10_discovery_fy": disc_fy, "v10_target_qtr": qtr},
+            custom_data=custom_data_row,
         )
         session.add(entity)
         await session.flush()
@@ -723,6 +862,7 @@ async def get_entity_score_suggestions(
 
 @router.post("/plan/snapshot")
 async def freeze_fy_plan_snapshot(
+    request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
@@ -730,8 +870,6 @@ async def freeze_fy_plan_snapshot(
     """Seal an immutable SHA-256 snapshot receipt of the FY Audit Plan into WORM audit_logs."""
     import hashlib
     import json
-
-    from app.core.audit_logger import write_audit_log
 
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE can freeze an official FY snapshot.")
@@ -755,6 +893,13 @@ async def freeze_fy_plan_snapshot(
         action_type="FREEZE_SNAPSHOT",
         record_id=active_fy,
         audit_id_context=f"{active_fy}:{snapshot_hash[:12]}",
+        new_value_json={
+            "snapshot_hash": snapshot_hash,
+            "total_entities": wb["methodology"]["summary"]["total_entities"],
+            "annual_plan_due": wb["annual_plan"]["total_due"],
+        },
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
     )
     await session.commit()
     return {
@@ -769,6 +914,7 @@ async def freeze_fy_plan_snapshot(
 @router.delete("/universe/{entity_id}")
 async def delete_v10_entity(
     entity_id: str,
+    request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
@@ -794,6 +940,72 @@ async def delete_v10_entity(
     await session.execute(delete(AuditScheduleOverride).where(AuditScheduleOverride.entity_id == entity.id))
     await session.execute(delete(AnnualAuditPlan).where(AnnualAuditPlan.entity_id == entity.id))
     await session.execute(delete(EntityRiskAssessment).where(EntityRiskAssessment.entity_id == entity.id))
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="ENT",
+        action_type="DELETE",
+        record_id=entity.display_id,
+        old_value_json={"entity_name": entity.entity_name},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.delete(entity)
     await session.commit()
     return await build_live_workbook(session, active_fy)
+
+
+@router.get("/ra-state")
+async def get_ra_state(
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    row = (
+        await session.execute(
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
+        )
+    ).scalar_one_or_none()
+    cfg = row.config_json if row and isinstance(row.config_json, dict) else {}
+    state = cfg.get("ra_state")
+    if not isinstance(state, dict):
+        return {
+            "year_tabs": ["FY 2627"],
+            "blank_years": [],
+            "frozen_years": [],
+            "snapshots": {},
+            "prior_scores": {},
+        }
+    return {
+        "year_tabs": state.get("year_tabs") or ["FY 2627"],
+        "blank_years": state.get("blank_years") or [],
+        "frozen_years": state.get("frozen_years") or [],
+        "snapshots": state.get("snapshots") or {},
+        "prior_scores": state.get("prior_scores") or {},
+    }
+
+
+@router.put("/ra-state")
+async def put_ra_state(
+    payload: dict[str, Any],
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    if principal.role not in ("HIA_CAE", "Audit_Manager"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager can update RA state.")
+    row = (
+        await session.execute(
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
+        )
+    ).scalar_one_or_none()
+    next_cfg = dict(row.config_json) if row and isinstance(row.config_json, dict) else {}
+    next_cfg["ra_state"] = {
+        "year_tabs": list(payload.get("year_tabs") or ["FY 2627"]),
+        "blank_years": list(payload.get("blank_years") or []),
+        "frozen_years": list(payload.get("frozen_years") or []),
+        "snapshots": dict(payload.get("snapshots") or {}),
+        "prior_scores": dict(payload.get("prior_scores") or {}),
+    }
+    await save_config_to_pg(session, next_cfg, updated_by_email=principal.email)
+    await session.commit()
+    return next_cfg["ra_state"]

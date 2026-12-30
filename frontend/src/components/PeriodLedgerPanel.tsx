@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import { isReadOnlyRole } from "@/lib/rbac";
 import {
   formatCompactDateRange,
   formatFyLong,
@@ -29,7 +28,8 @@ function statusPillStyle(status: string): string {
 
 export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, onWorkbookUpdated }: Props) {
   const { role } = useAuthStore();
-  const readOnly = isReadOnlyRole(role);
+  // Match backend PATCH /api/v1/v10/ledger/{id} (strictly HIA_CAE)
+  const readOnly = role !== "HIA_CAE";
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeColRef = useRef<HTMLTableCellElement>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -62,6 +62,25 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
       setMsg(`${row.entity_id} updated to '${nextStatus}' for ${formatFyLong(targetFy)}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update execution status.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function onResetToAuto(row: V10LedgerRow, targetFy: string = activeFy) {
+    if (readOnly) return;
+    setBusyId(row.entity_id);
+    setError(null);
+    setMsg(null);
+    try {
+      const data = await apiFetch<V10Workbook>(
+        `/api/v1/v10/ledger/${encodeURIComponent(row.entity_id)}?active_fy=${encodeURIComponent(targetFy)}`,
+        { method: "DELETE" }
+      );
+      onWorkbookUpdated(data);
+      setMsg(`${row.entity_id} reset to automatic status for ${formatFyLong(targetFy)}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reset execution status.");
     } finally {
       setBusyId(null);
     }
@@ -230,7 +249,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                                 value={isCompleted ? "Completed" : isDeferred ? "Deferred" : isInProgress ? "In Progress" : "Planned"}
                                 onChange={(e) => {
                                   if (e.target.value === "__RESET__") {
-                                    onStatusChange(row, "Planned", fy);
+                                    onResetToAuto(row, fy);
                                   } else {
                                     onStatusChange(row, e.target.value, fy);
                                   }

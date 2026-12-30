@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 TWO_DP = Decimal("0.01")
 HUNDRED = Decimal("100.00")
@@ -110,7 +110,13 @@ RISK_EXPOSURE_MATRIX: dict[tuple[str, str], tuple[str, str, int]] = {
 
 
 def q2(value: Decimal | int | str) -> Decimal:
-    return Decimal(str(value)).quantize(TWO_DP, rounding=ROUND_HALF_UP)
+    try:
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError(f"Invalid decimal value: {value!r}") from exc
+    if not dec.is_finite():
+        raise ValueError(f"Decimal value must be finite (no NaN/Infinity): {value!r}")
+    return dec.quantize(TWO_DP, rounding=ROUND_HALF_UP)
 
 
 def validate_methodology_weights(params: Iterable[tuple[str, Decimal]]) -> dict:
@@ -163,6 +169,8 @@ def rating_from_numeric_score(
     if cutoff_low_max is not None and cutoff_medium_max is not None:
         lo = q2(cutoff_low_max)
         med = q2(cutoff_medium_max)
+        if not (Decimal("1.00") <= lo < med < Decimal("3.00")):
+            raise ValueError(f"Invalid cutoffs: require 1.00 <= low_max ({lo}) < medium_max ({med}) < 3.00.")
         if s <= lo:
             return "L"
         if s <= med:
@@ -220,8 +228,16 @@ def evaluate_risk_exposure(
     cutoff_low_max: Decimal | None = None,
     cutoff_medium_max: Decimal | None = None,
 ) -> ExposureResult:
-    inh_score = compute_weighted_axis_score(inherent_entries)
-    ctl_score = compute_weighted_axis_score(control_entries)
+    inh_list = list(inherent_entries)
+    ctl_list = list(control_entries)
+    inh_w_sum = q2(sum((q2(w) for _, w in inh_list), Decimal("0.00")))
+    ctl_w_sum = q2(sum((q2(w) for _, w in ctl_list), Decimal("0.00")))
+    if inh_w_sum != HUNDRED or ctl_w_sum != HUNDRED:
+        raise ValueError(
+            f"Axis weights must each sum to 100.00% (got Inherent={inh_w_sum}%, Control={ctl_w_sum}%)."
+        )
+    inh_score = compute_weighted_axis_score(inh_list)
+    ctl_score = compute_weighted_axis_score(ctl_list)
     cutoffs = {"cutoff_low_max": cutoff_low_max, "cutoff_medium_max": cutoff_medium_max}
     inh_rating = rating_from_numeric_score(inh_score, **cutoffs)
     ctl_rating = rating_from_numeric_score(ctl_score, **cutoffs)

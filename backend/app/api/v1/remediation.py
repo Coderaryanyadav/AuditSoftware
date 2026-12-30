@@ -1,12 +1,10 @@
 """Phase 5: Observations (OBS), Child Actions (ACT), RCA, 100-pt Finalization & Binary Reports."""
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, EmailStr
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,10 +28,20 @@ from app.core.time_utils import ist_today, utc_now
 from app.core.upload_guard import validate_upload
 from app.models.modules import AuditChecklist, MasterCause, MasterRisk, ObservationRca
 from app.models.rbia import ActionPlan, AnnualAuditPlan, Audit, AuditEntity, AuditScopeRisk, Observation
+from app.schemas.remediation import (
+    ActionCreateIn,
+    ActionRejectIn,
+    ActionUpdateIn,
+    ObservationCreateIn,
+    OwnershipDecisionIn,
+    RcaCreateIn,
+)
 
 router = APIRouter(tags=["remediation"])
 
 WORK_STATUSES = frozenset({"OPEN", "IN_REMEDIATION", "PENDING_VERIFICATION", "VERIFIED_CLOSED"})
+# Strictly mirrors PostgreSQL CHECK constraint `ck_act_status` in `models/rbia.py`
+ACT_STATUSES = frozenset({"OPEN", "SUBMITTED_FOR_VERIFICATION", "VERIFIED_CLOSED", "REOPENED"})
 
 
 def _normalize_status(raw: str) -> str:
@@ -46,35 +54,7 @@ def _normalize_status(raw: str) -> str:
     return cleaned
 
 
-class ObservationCreateIn(BaseModel):
-    audit_id: int
-    scope_risk_id: int | None = None
-    title: str
-    criteria_condition: str
-    recommendation: str
-    severity: str
-    is_repeat_finding: bool = False
-    observation_owner_email: EmailStr
-    raising_workpaper_url: str
-
-
-class ActionCreateIn(BaseModel):
-    action_description: str
-    action_owner_email: EmailStr
-    department: str
-    target_date: date
-
-
-class ActionUpdateIn(BaseModel):
-    status: str
-    management_comments: str | None = None
-    closure_evidence_url: str | None = None
-    closure_workpaper_url: str | None = None
-
-
-class RcaCreateIn(BaseModel):
-    category: str
-    why_summary: str
+# Request schemas imported from app.schemas.remediation
 
 
 @router.get("/observations")
@@ -263,11 +243,6 @@ async def upload_raising_workpaper(
     return {"ok": True, "safe_filename": meta["safe_filename"], "sha256": meta["sha256"]}
 
 
-class OwnershipDecisionIn(BaseModel):
-    decision: str
-    reason: str | None = None
-
-
 @router.post("/observations/{obs_id}/ownership")
 async def decide_observation_ownership(
     obs_id: int,
@@ -349,23 +324,33 @@ async def update_action_plan(act_id: int, payload: ActionUpdateIn, principal: Pr
     act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id).with_for_update())).scalar_one_or_none()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
+    obs = (await session.execute(select(Observation).where(Observation.id == act.observation_id).with_for_update())).scalar_one_or_none()
+    if obs and obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot modify action plan belonging to a VERIFIED_CLOSED observation.")
     new_status = payload.status.strip().upper()
-    if new_status not in WORK_STATUSES:
-        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(WORK_STATUSES)}.")
+    if new_status not in ACT_STATUSES:
+        raise HTTPException(status_code=422, detail=f"status must be one of {sorted(ACT_STATUSES)}.")
     if act.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Action plan is already VERIFIED_CLOSED.")
     if new_status == "VERIFIED_CLOSED":
+        if principal.role not in ("Audit_Manager", "HIA_CAE"):
+            raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may verify-close an action plan.")
         if principal.email.lower() == (act.action_owner_email or "").lower():
             raise HTTPException(status_code=403, detail="MAKER_CHECKER_VIOLATION: Action owner cannot verify-close their own action plan.")
-        if not (payload.closure_workpaper_url or act.closure_workpaper_url):
-            raise HTTPException(status_code=422, detail="Closure Workpaper URL is mandatory to verify/close an ACT.")
+        closure_ref = (payload.closure_workpaper_url or act.closure_workpaper_url or "").strip()
+        if not closure_ref or not (closure_ref.startswith("upload://") or closure_ref.startswith("https://")):
+            raise HTTPException(status_code=422, detail="Closure Workpaper URL must be a verified upload:// or https:// reference to verify/close an ACT.")
+    if payload.closure_workpaper_url is not None:
+        wp = payload.closure_workpaper_url.strip()
+        if wp and not (wp.startswith("upload://") or wp.startswith("https://")):
+            raise HTTPException(status_code=422, detail="closure_workpaper_url must start with upload:// or https://.")
     act.status = new_status
     if payload.management_comments is not None:
         act.management_comments = payload.management_comments
     if payload.closure_evidence_url is not None:
         act.closure_evidence_url = payload.closure_evidence_url
     if payload.closure_workpaper_url is not None:
-        act.closure_workpaper_url = payload.closure_workpaper_url
+        act.closure_workpaper_url = payload.closure_workpaper_url.strip() or None
     await session.flush()
     obs = (await session.execute(select(Observation).where(Observation.id == act.observation_id))).scalar_one_or_none()
     if obs:
@@ -386,6 +371,9 @@ async def upload_closure_workpaper(
     act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id).with_for_update())).scalar_one_or_none()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
+    obs = (await session.execute(select(Observation).where(Observation.id == act.observation_id))).scalar_one_or_none()
+    if obs and obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot upload closure workpaper for a VERIFIED_CLOSED observation.")
     if act.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Cannot overwrite closure workpaper on a VERIFIED_CLOSED action plan.")
     _MAX_BYTES = 25 * 1024 * 1024
@@ -504,14 +492,17 @@ async def finalize_audit(audit_id: int, request: Request, principal: Principal =
     fails = sum(1 for c in applicable if c.result == "FAIL")
     fail_rate = (Decimal(fails) / Decimal(len(applicable))) * Decimal("100.00")
 
-    rating = compute_100_point_audit_rating(
-        high_obs_count=sum(1 for o in obs_rows if o.severity == "H"),
-        medium_obs_count=sum(1 for o in obs_rows if o.severity == "M"),
-        low_obs_count=sum(1 for o in obs_rows if o.severity == "L"),
-        repeat_obs_count=sum(1 for o in obs_rows if o.is_repeat_finding),
-        chk_failure_rate_pct=fail_rate,
-        **await _rating_policy(session),
-    )
+    try:
+        rating = compute_100_point_audit_rating(
+            high_obs_count=sum(1 for o in obs_rows if o.severity == "H"),
+            medium_obs_count=sum(1 for o in obs_rows if o.severity == "M"),
+            low_obs_count=sum(1 for o in obs_rows if o.severity == "L"),
+            repeat_obs_count=sum(1 for o in obs_rows if o.is_repeat_finding),
+            chk_failure_rate_pct=fail_rate,
+            **await _rating_policy(session),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     aud.control_health_score = rating["control_health_score"]
     aud.report_rating = rating["report_rating"]
     aud.status = "FINALIZED"
@@ -632,11 +623,6 @@ _CLOSURE_REJECTION_REASONS = frozenset({
 })
 
 
-class ActionRejectIn(BaseModel):
-    reason: str
-    comments: str | None = None
-
-
 @router.post("/actions/{act_id}/reject-closure")
 async def reject_action_closure(
     act_id: int,
@@ -656,6 +642,9 @@ async def reject_action_closure(
     act = (await session.execute(select(ActionPlan).where(ActionPlan.id == act_id).with_for_update())).scalar_one_or_none()
     if not act:
         raise HTTPException(status_code=404, detail="Action plan not found.")
+    obs = (await session.execute(select(Observation).where(Observation.id == act.observation_id))).scalar_one_or_none()
+    if obs and obs.status == "VERIFIED_CLOSED":
+        raise HTTPException(status_code=409, detail="Cannot reject closure on an action plan under a VERIFIED_CLOSED observation.")
     if act.status == "VERIFIED_CLOSED":
         raise HTTPException(status_code=409, detail="Action plan is already VERIFIED_CLOSED.")
     act.status = "OPEN"

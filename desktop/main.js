@@ -12,7 +12,7 @@ const DEFAULT_CONFIG = {
 };
 
 function getConfigPath() {
-  return path.join(app.getUserDataPath ? app.getUserDataPath() : app.getPath("userData"), "config.json");
+  return path.join(app.getPath("userData"), "config.json");
 }
 
 function loadConfig() {
@@ -50,10 +50,12 @@ function checkBackendHealth(url) {
   });
 }
 
-function isValidHttpUrl(value) {
+function isAllowedLocalOrBankUrl(value) {
   try {
     const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const h = parsed.hostname.toLowerCase();
+    return h === "localhost" || h === "127.0.0.1" || parsed.protocol === "https:";
   } catch {
     return false;
   }
@@ -99,7 +101,12 @@ async function createWindow() {
     }
   }
 
-  const allowedOrigin = new URL(cfg.frontendUrl).origin;
+  let allowedOrigin = "http://localhost:3000";
+  try {
+    allowedOrigin = new URL(cfg.frontendUrl).origin;
+  } catch {
+    cfg.frontendUrl = DEFAULT_CONFIG.frontendUrl;
+  }
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
     try {
@@ -134,13 +141,13 @@ async function createWindow() {
 ipcMain.handle("config:get", () => loadConfig());
 ipcMain.handle("config:set", (_event, patch) => {
   const safePatch = {};
-  if (patch && typeof patch.backendUrl === "string" && isValidHttpUrl(patch.backendUrl)) {
+  if (patch && typeof patch.backendUrl === "string" && isAllowedLocalOrBankUrl(patch.backendUrl)) {
     safePatch.backendUrl = patch.backendUrl;
   }
-  if (patch && typeof patch.frontendUrl === "string" && isValidHttpUrl(patch.frontendUrl)) {
+  if (patch && typeof patch.frontendUrl === "string" && isAllowedLocalOrBankUrl(patch.frontendUrl)) {
     safePatch.frontendUrl = patch.frontendUrl;
   }
-  if (patch && typeof patch.lastRoute === "string" && patch.lastRoute.startsWith("/")) {
+  if (patch && typeof patch.lastRoute === "string" && patch.lastRoute.startsWith("/") && !patch.lastRoute.startsWith("//")) {
     safePatch.lastRoute = patch.lastRoute;
   }
   const next = { ...loadConfig(), ...safePatch };

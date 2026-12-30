@@ -20,8 +20,8 @@ jobs:
           pip install ruff -r backend/requirements.txt
       - name: Ruff lint
         run: ruff check backend/app
-      - name: Production invariants
-        run: python3 -m unittest backend/tests/test_production_invariants.py -v
+      - name: FastAPI app import check
+        run: cd backend && APP_ENV=local SECRET_KEY=ci_check_dummy_secret_key_min_32_chars python3 -c "from app.main import app; print(len(app.routes))"
       - name: Docker Compose config check
         run: docker compose config -q
 

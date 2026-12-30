@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import type { V10Workbook } from "@/lib/v10";
 
@@ -33,6 +33,7 @@ export function useV10Workbook(requestedFy: string) {
   const [wb, setWb] = useState<V10Workbook | null>(() => _cache.get(requestedFy)?.data ?? null);
   const [loading, setLoading] = useState<boolean>(() => !_cache.has(requestedFy));
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const load = useCallback(async (fy: string, force = false): Promise<V10Workbook | null> => {
     const cached = _cache.get(fy);
@@ -41,19 +42,22 @@ export function useV10Workbook(requestedFy: string) {
       setLoading(false);
       return cached.data;
     }
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const qs = fy ? `?active_fy=${encodeURIComponent(fy)}` : "";
       const data = await apiFetch<V10Workbook>(`/api/v1/v10/workbook${qs}`);
+      if (seq !== reqSeqRef.current) return null;
       setCachedV10Workbook(data);
       setWb(data);
       return data;
     } catch (err) {
+      if (seq !== reqSeqRef.current) return null;
       setError(err instanceof Error ? err.message : "Failed to load Audit Universe.");
       return null;
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, []);
 

@@ -39,7 +39,9 @@ async def get_current_principal(
     now = utc_now()
     if not sess or sess.is_revoked or sess.expires_at_utc < now:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session expired or revoked.")
-    if sess.session_tier == "PORTAL" and sess.user_id is not None:
+    if sess.session_tier == "PORTAL":
+        if sess.user_id is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid portal session.")
         user_row = (
             await session.execute(
                 select(User.is_active, User.role, User.is_audit_function).where(User.id == sess.user_id)

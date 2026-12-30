@@ -7,6 +7,7 @@ to Aegis-style grounded deterministic synthesis (`pramaan-grounded-synthesizer-v
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -161,10 +162,10 @@ async def check_llm_status() -> dict[str, object]:
 
 
 async def connect_local_llm() -> dict[str, object]:
-    """Best-effort auto-start of LM Studio when running natively, then re-probe live endpoints."""
+    """Best-effort auto-start of LM Studio when running natively (off event loop), then re-probe live endpoints."""
     lms = _find_lms_cli()
     if lms:
-        try:
+        def _start_sync() -> None:
             subprocess.run([lms, "server", "start", "--port", "1234"], capture_output=True, text=True, timeout=15)  # noqa: S603
             ls = subprocess.run([lms, "ls", "--json"], capture_output=True, text=True, timeout=10)  # noqa: S603
             if ls.returncode == 0 and ls.stdout.strip():
@@ -177,6 +178,9 @@ async def connect_local_llm() -> dict[str, object]:
                     key = str(items[0].get("modelKey") or items[0].get("path") or "")
                     if key:
                         subprocess.run([lms, "load", key, "-y"], capture_output=True, text=True, timeout=90)  # noqa: S603
+
+        try:
+            await asyncio.to_thread(_start_sync)
         except Exception as exc:
             logger.debug("Auto-start via lms failed: %s", exc)
     return await check_llm_status()

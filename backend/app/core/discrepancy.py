@@ -7,7 +7,7 @@ divergent dates and INR/Lakhs/Crores monetary figures with verbatim quotes.
 from __future__ import annotations
 
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 _DATE_RE = re.compile(
@@ -32,7 +32,10 @@ def _normalize_inr_decimal(raw_num: str) -> Decimal | None:
         multiplier = Decimal("100000")
         cleaned = re.sub(r"lakhs?", "", cleaned).strip()
     try:
-        return (Decimal(cleaned) * multiplier).quantize(Decimal("0.01"))
+        dec = Decimal(cleaned) * multiplier
+        if not dec.is_finite() or dec < Decimal("0.00"):
+            return None
+        return dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError):
         return None
 

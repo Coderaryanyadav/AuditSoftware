@@ -76,6 +76,10 @@ export default function PlanningPage() {
   }
 
   async function launchAuditFromPlan(p: PlanRow) {
+    if (!sessionEmail) {
+      setError("Active session email is required to launch an audit.");
+      return;
+    }
     try {
       const res = await apiFetch<{ id: number }>("/api/v1/audits", {
         method: "POST",
@@ -83,7 +87,7 @@ export default function PlanningPage() {
           entity_id: p.entity_id,
           plan_id: p.id,
           audit_title: `${p.entity_name} — ${p.financial_year}`,
-          audit_spoc_email: sessionEmail ?? "hia@yourbank.com",
+          audit_spoc_email: sessionEmail,
         }),
       });
       router.push(`/audits?auditId=${res.id}`);

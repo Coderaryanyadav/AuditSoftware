@@ -53,7 +53,7 @@ export default function GovernancePortalPage() {
     setLoading(true);
     setMetrics(null);
     setError(null);
-    const qs = tab === "D2" ? `?financial_year=${encodeURIComponent(financialYear)}` : "";
+    const qs = `?financial_year=${encodeURIComponent(financialYear)}`;
     apiFetch<Record<string, unknown>>(`/api/v1/governance/metrics/${tab}${qs}`)
       .then((res) => { if (active) setMetrics(res); })
       .catch((err) => { if (active) setError(err instanceof Error ? err.message : "Failed to load governance metrics."); })
@@ -78,7 +78,10 @@ export default function GovernancePortalPage() {
           }))
         );
       })
-      .catch(() => setStudioWidgets([]));
+      .catch((err) => {
+        setStudioWidgets([]);
+        setError(err instanceof Error ? err.message : "Failed to load dashboard widget catalog.");
+      });
   }, [studioOpen, tab]);
 
   function onWidgetDrop(targetIdx: number) {
@@ -254,10 +257,10 @@ export default function GovernancePortalPage() {
               PRAMAAN — ACB Governance Portal | {quarter} {financialYear}
             </h1>
             <p className="text-[11px] text-slate-300">
-              DSH-{financialYear.replace(/[^0-9]/g, "").slice(0, 4) || "2627"}-000000001 • Cover + 5 Board slides/pages • Live PostgreSQL metrics • Strictly H / M / L
+              {quarter} {financialYear} • Cover + 5 Board slides/pages • Live PostgreSQL metrics • Strictly H / M / L
               <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-200">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                {quarter} Snapshot Ready
+                Live {quarter} View
               </span>
             </p>
           </div>

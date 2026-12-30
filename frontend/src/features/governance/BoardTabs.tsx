@@ -152,7 +152,7 @@ export function TabD1({ data }: { data: Record<string, unknown> }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {((data.tracker as { display_id: string; audit_display_id: string; title: string; owner: string; severity: string; days_open: number; overdue_bucket: string; due_date: string | null }[]) ?? []).map((row) => (
+              {((data.tracker as { display_id: string; audit_display_id: string; title: string; owner: string; owner_name?: string | null; owner_department?: string | null; severity: string; days_open: number; overdue_bucket: string; due_date: string | null }[]) ?? []).map((row) => (
                 <tr
                   key={row.display_id}
                   onClick={() => setSelectedObs(row)}
@@ -163,9 +163,11 @@ export function TabD1({ data }: { data: Record<string, unknown> }) {
                   <td className="py-2 pr-3 max-w-xs truncate text-slate-800">{row.title}</td>
                   <td className="py-2 pr-3 text-slate-700" title={row.owner}>
                     <div className="font-medium text-slate-800">
-                      {row.owner.split("@")[0].replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
+                      {row.owner_name || row.owner}
                     </div>
-                    <div className="font-mono text-[10px] text-slate-400">{row.owner}</div>
+                    <div className="font-mono text-[10px] text-slate-400">
+                      {row.owner_department ? `${row.owner_department} · ${row.owner}` : row.owner}
+                    </div>
                   </td>
                   <td className="py-2 pr-3">
                     <span className={`inline-block rounded px-1.5 py-0.5 font-mono text-[11px] font-bold text-white ${row.severity === "H" ? "bg-[#DC2626]" : row.severity === "M" ? "bg-[#D97706]" : "bg-[#0D9488]"}`}>{row.severity}</span>

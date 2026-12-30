@@ -132,15 +132,15 @@ def is_safe_llm_url(url: str) -> bool:
         if host not in allowset:
             return False
 
-    # Explicitly allow Docker's host bridge and loopback only for local LM Studio / Ollama dev servers
+    app_env = os.getenv("APP_ENV", "production").strip().lower()
+    is_local_env = app_env in ("development", "dev", "local", "test")
+
+    # Explicitly allow Docker's host bridge and loopback only in local dev environments
     is_local_dev_host = host in ("host.docker.internal", "127.0.0.1", "localhost")
-    if host == "host.docker.internal":
+    if host == "host.docker.internal" and is_local_env:
         return True
     if host in ("metadata.google.internal", *blocked_ips) or host.endswith(".internal"):
         return False
-
-    app_env = os.getenv("APP_ENV", "production").strip().lower()
-    is_local_env = app_env in ("development", "dev", "local", "test")
 
     def _is_ip_allowed(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:

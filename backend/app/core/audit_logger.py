@@ -29,18 +29,28 @@ def compute_log_row_hash(
     display_id: str,
     timestamp_iso: str,
     actor_email: str,
+    actor_role: str = "",
+    module_name: str = "",
+    audit_id_context: str | None = None,
     record_id: str | None,
     action_type: str,
+    old_value_json: dict | None = None,
     new_value_json: dict | None,
+    ip_address: str | None = None,
 ) -> str:
     payload = "|".join([
         prev_hash or GENESIS_HASH,
         display_id,
         timestamp_iso,
         actor_email,
+        actor_role,
+        module_name,
+        audit_id_context or "",
         record_id or "",
         action_type,
+        json.dumps(old_value_json or {}, sort_keys=True, default=str),
         json.dumps(new_value_json or {}, sort_keys=True, default=str),
+        ip_address or "",
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -59,8 +69,11 @@ async def write_audit_log(
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> str:
-    """Append an immutable, SHA-256 hash-chained LOG-YYYY-000000001 record inside the caller's transaction."""
+    """Append an immutable, serialized SHA-256 hash-chained LOG-YYYY-000000001 record inside the caller's transaction."""
+    # Serialize hash-chain head reads to prevent concurrent chain forks
+    await session.execute(text("SELECT pg_advisory_xact_lock(724090)"))
     ts = utc_now()
+    safe_ip = _safe_inet(ip_address)
     display_id = await generate_display_id(session, "LOG", year=ts.year)
     prev_hash = (
         await session.execute(
@@ -72,9 +85,14 @@ async def write_audit_log(
         display_id=display_id,
         timestamp_iso=ts.isoformat(),
         actor_email=actor_email,
+        actor_role=actor_role,
+        module_name=module_name,
+        audit_id_context=audit_id_context,
         record_id=record_id,
         action_type=action_type,
+        old_value_json=old_value_json,
         new_value_json=new_value_json,
+        ip_address=safe_ip,
     )
     session.add(
         AuditLog(
@@ -88,7 +106,7 @@ async def write_audit_log(
             action_type=action_type,
             old_value_json=old_value_json,
             new_value_json=new_value_json,
-            ip_address=_safe_inet(ip_address),
+            ip_address=safe_ip,
             user_agent=user_agent,
             prev_row_hash=prev_hash,
             row_hash_sha256=row_hash,

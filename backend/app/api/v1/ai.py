@@ -107,8 +107,27 @@ async def ai_set_model(payload: ModelSelectIn, _principal: Principal = Depends(r
 
 
 @router.post("/connect")
-async def ai_connect(_principal: Principal = Depends(require_audit_function)):
-    return await connect_local_llm()
+async def ai_connect(
+    request: Request,
+    principal: Principal = Depends(require_audit_function),
+    session: AsyncSession = Depends(get_db),
+):
+    if principal.role not in ("HIA_CAE", "Sys_Admin"):
+        raise HTTPException(status_code=403, detail="Only HIA_CAE or Sys_Admin may trigger local LLM connection.")
+    res = await connect_local_llm()
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="AI",
+        action_type="AI_ACTION",
+        record_id="LLM_CONNECT",
+        new_value_json={"llm_online": bool(res.get("llm_online"))},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    await session.commit()
+    return res
 
 
 @router.get("/threads")

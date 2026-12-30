@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -12,7 +13,7 @@ from app.core.audit_logger import write_audit_log
 from app.core.database import get_db
 from app.core.ids import generate_display_id
 from app.core.policy import policy_row
-from app.core.time_utils import ist_today, utc_now
+from app.core.time_utils import ist_date, ist_today, utc_now
 from app.models.foundation import User
 from app.models.modules import ObservationRca
 from app.models.rbia import (
@@ -87,6 +88,10 @@ async def governance_metrics(
             bucket_3: {"H": 0, "M": 0, "L": 0},
         }
         audit_id_map = {a.id: a.display_id for a in (await session.execute(select(Audit.id, Audit.display_id))).all()}
+        user_rows = (
+            await session.execute(select(User.email, User.full_name, User.department))
+        ).all()
+        user_meta = {u.email.lower(): (u.full_name, u.department) for u in user_rows}
         tracker = []
         for o in open_obs:
             owner_bucket = by_owner.setdefault(o.observation_owner_email, {"H": 0, "M": 0, "L": 0, "total": 0})
@@ -101,20 +106,43 @@ async def governance_metrics(
                 b = bucket_1 if days_overdue <= b1 else (bucket_2 if days_overdue <= b2 else bucket_3)
             if o.severity in ("H", "M", "L"):
                 aging[b][o.severity] += 1
-            days_open = max((today - o.issued_at_utc.date()).days, 0) if o.issued_at_utc else days_overdue
+            days_open = max((today - (ist_date(o.issued_at_utc) or today)).days, 0) if o.issued_at_utc else days_overdue
+            owner_name, owner_dept = user_meta.get(o.observation_owner_email.lower(), (None, None))
             tracker.append({
                 "display_id": o.display_id,
                 "audit_display_id": audit_id_map.get(o.audit_id, "—"),
                 "title": o.title,
                 "owner": o.observation_owner_email,
+                "owner_name": owner_name,
+                "owner_department": owner_dept,
                 "severity": o.severity,
                 "days_open": days_open,
                 "overdue_bucket": b,
                 "due_date": o.due_date.isoformat() if o.due_date else None,
             })
         tracker.sort(key=lambda r: ({"H": 0, "M": 1, "L": 2}.get(r["severity"], 3), -r["days_open"]))
-        prior_90d_open = sum(1 for r in tracker if r["days_open"] >= 90)
-        qoq_open_delta = len(open_obs) - prior_90d_open
+        from sqlalchemy import text
+
+        cutoff_90 = utc_now() - timedelta(days=90)
+        opened_90d = sum(1 for o in obs_rows if o.issued_at_utc and o.issued_at_utc >= cutoff_90)
+        obs_dids = [o.display_id for o in obs_rows]
+        if obs_dids:
+            closed_90d = int(
+                (
+                    await session.execute(
+                        text(
+                            "SELECT COUNT(DISTINCT record_id) FROM audit_logs "
+                            "WHERE module_name = 'OBS' AND action_type = 'STATUS_CHANGE' "
+                            "AND new_value_json->>'status' = 'VERIFIED_CLOSED' "
+                            "AND timestamp_utc >= :cutoff AND record_id = ANY(:dids)"
+                        ),
+                        {"cutoff": cutoff_90, "dids": obs_dids},
+                    )
+                ).scalar_one()
+            )
+        else:
+            closed_90d = 0
+        qoq_open_delta = opened_90d - closed_90d
         return {
             "tab": "D1",
             "financial_year": fy,
@@ -304,16 +332,18 @@ async def governance_metrics(
         )
         mths = (await session.execute(select(RbiaMethodology).order_by(RbiaMethodology.id.desc()))).scalars().all()
         locked_mth = next((m for m in mths if m.status == "ACB_APPROVED_LOCKED"), None)
-        esc_rows = (
-            await session.execute(
-                select(Observation)
-                .where(Observation.severity == "H", Observation.status != "VERIFIED_CLOSED")
-                .order_by(Observation.due_date.asc().nullslast())
-                .limit(15)
+        esc_stmt = select(Observation).where(Observation.severity == "H", Observation.status != "VERIFIED_CLOSED")
+        if fy:
+            esc_fy_audit_ids = select(Audit.id).where(
+                Audit.plan_id.in_(select(AnnualAuditPlan.id).where(AnnualAuditPlan.financial_year == fy))
             )
+            esc_stmt = esc_stmt.where(Observation.audit_id.in_(esc_fy_audit_ids))
+        esc_rows = (
+            await session.execute(esc_stmt.order_by(Observation.due_date.asc().nullslast()).limit(15))
         ).scalars().all()
         return {
             "tab": "D5",
+            "financial_year": fy,
             "map_closure_pct": str(closure_pct),
             "total_action_plans": len(actions),
             "audit_staff_count": len(users),
@@ -367,32 +397,44 @@ async def get_layout(
 async def save_personal_layout(
     tab: str,
     payload: LayoutSaveIn,
+    request: Request,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
     key = _valid_tab(tab)
     layout_data = [item.model_dump() for item in payload.layout_json]
-    existing = (
-        await session.execute(
-            select(DashboardLayout)
-            .where(DashboardLayout.tab_key == key, DashboardLayout.user_email == principal.email)
-            .with_for_update()
+    did = await generate_display_id(session, "DSH", year=ist_today().year)
+    now = utc_now()
+    stmt = (
+        pg_insert(DashboardLayout)
+        .values(
+            display_id=did,
+            user_email=principal.email,
+            tab_key=key,
+            is_official_default=False,
+            layout_json=layout_data,
+            updated_at_utc=now,
         )
-    ).scalar_one_or_none()
-    if existing:
-        existing.layout_json = layout_data
-        existing.updated_at_utc = utc_now()
-    else:
-        did = await generate_display_id(session, "DSH", year=utc_now().year)
-        session.add(
-            DashboardLayout(
-                display_id=did,
-                user_email=principal.email,
-                tab_key=key,
-                is_official_default=False,
-                layout_json=layout_data,
-            )
+        .on_conflict_do_update(
+            index_elements=["tab_key", "user_email"],
+            index_where=DashboardLayout.user_email.isnot(None),
+            set_={"layout_json": layout_data, "updated_at_utc": now},
         )
+    )
+    await session.execute(stmt)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="DSH",
+        action_type="UPDATE",
+        record_id=key,
+        new_value_json={"tab_key": key, "widget_count": len(layout_data)},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {"ok": True}
 
@@ -400,6 +442,7 @@ async def save_personal_layout(
 @router.delete("/layout/{tab}")
 async def reset_layout(
     tab: str,
+    request: Request,
     principal: Principal = Depends(require_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
@@ -411,6 +454,16 @@ async def reset_layout(
     ).scalars().all()
     for r in rows:
         await session.delete(r)
+    await write_audit_log(
+        session,
+        actor_email=principal.email,
+        actor_role=principal.role,
+        module_name="DSH",
+        action_type="DELETE",
+        record_id=key,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     await session.commit()
     return {"ok": True}
 
@@ -520,7 +573,7 @@ async def export_acb_pack_pptx(
     fy = financial_year or "FY 2026-27"
     tabs_payload = []
     for tab in ("D1", "D2", "D3", "D4", "D5"):
-        data = await governance_metrics(tab, fy if tab == "D2" else None, principal, session)
+        data = await governance_metrics(tab, fy, principal, session)
         tabs_payload.append((tab, _TAB_TITLES[tab], data))
 
     pptx_bytes = build_acb_governance_pptx(tabs_payload, financial_year=fy, quarter=quarter)
@@ -559,7 +612,7 @@ async def export_acb_pack_pdf(
     fy = financial_year or "FY 2026-27"
     tabs_payload = []
     for tab in ("D1", "D2", "D3", "D4", "D5"):
-        data = await governance_metrics(tab, fy if tab == "D2" else None, principal, session)
+        data = await governance_metrics(tab, fy, principal, session)
         tabs_payload.append((tab, _TAB_TITLES[tab], data))
 
     pdf_bytes = build_acb_governance_pdf(tabs_payload, financial_year=fy, quarter=quarter)

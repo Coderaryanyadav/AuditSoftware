@@ -76,4 +76,12 @@ async def policy_decimal(session: AsyncSession, column: str, default: Decimal) -
         raise ValueError(f"Unsupported policy decimal column: {column}")
     row = await policy_row(session)
     value = row.get(column)
-    return Decimal(str(value)) if value is not None else default
+    if value is None:
+        return default
+    from decimal import InvalidOperation
+
+    try:
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return default
+    return dec if dec.is_finite() else default

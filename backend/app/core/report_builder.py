@@ -6,15 +6,49 @@ and python-pptx widescreen 16:9 executive slides (clean KPI cards + tables, zero
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 from app.core.time_utils import format_ist, utc_now
+
+_PDF_FONT_CACHE: dict[str, str] | None = None
+
+
+def _register_pdf_unicode_fonts() -> tuple[str, str]:
+    """Register a UTF-8 TTF font (DejaVu Sans / Noto Sans) supporting ₹ (U+20B9) and — (U+2014)."""
+    global _PDF_FONT_CACHE
+    if _PDF_FONT_CACHE is not None:
+        return _PDF_FONT_CACHE["regular"], _PDF_FONT_CACHE["bold"]
+
+    candidates = (
+        ("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "PramaanNoto"),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "PramaanDejaVu"),
+    )
+    for reg_path, bold_path, base_name in candidates:
+        if Path(reg_path).exists() and Path(bold_path).exists():
+            from reportlab.pdfbase import pdfmetrics
+            from reportlab.pdfbase.ttfonts import TTFont
+
+            reg_name = base_name
+            bold_name = f"{base_name}-Bold"
+            pdfmetrics.registerFont(TTFont(reg_name, reg_path))
+            pdfmetrics.registerFont(TTFont(bold_name, bold_path))
+            pdfmetrics.registerFontFamily(base_name, normal=reg_name, bold=bold_name, italic=reg_name, boldItalic=bold_name)
+            _PDF_FONT_CACHE = {"regular": reg_name, "bold": bold_name}
+            return reg_name, bold_name
+
+    _PDF_FONT_CACHE = {"regular": "Helvetica", "bold": "Helvetica-Bold"}
+    return "Helvetica", "Helvetica-Bold"
 
 
 def _safe(val: Any) -> str:
     if val is None:
         return "—"
+    reg_font, _ = _register_pdf_unicode_fonts()
     text = str(val)
+    if reg_font != "Helvetica":
+        # Full UTF-8 glyph support (₹, —, etc.) with XML escaping for ReportLab Paragraph
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return text.replace("₹", "INR ").replace("—", "-").encode("latin-1", errors="replace").decode("latin-1")
 
 
@@ -34,7 +68,15 @@ def _flatten_metrics(data: dict[str, Any]) -> tuple[list[tuple[str, str]], list[
                 if not isinstance(sv, (dict, list)):
                     kpis.append((f"{_human_label(k)} · {_human_label(sk)}", str(sv)))
             if any(isinstance(sv, (dict, list)) for sv in v.values()):
-                rows = [{"Metric": _human_label(sk), "Value": str(sv)} for sk, sv in v.items()]
+                rows = [
+                    {
+                        "Metric": _human_label(sk),
+                        "Value": ", ".join(f"{ik}: {iv}" for ik, iv in sv.items())
+                        if isinstance(sv, dict)
+                        else (", ".join(str(x) for x in sv[:8]) if isinstance(sv, list) else str(sv)),
+                    }
+                    for sk, sv in v.items()
+                ]
                 tables.append((_human_label(k), rows[:15]))
         elif isinstance(v, list):
             if v and isinstance(v[0], dict):
@@ -339,14 +381,15 @@ def build_acb_governance_pdf(
     light_bg = colors.HexColor("#F8FAFC")
     border = colors.HexColor("#CBD5E1")
 
+    reg_font, bold_font = _register_pdf_unicode_fonts()
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=landscape(A4), leftMargin=15 * mm, rightMargin=15 * mm, topMargin=14 * mm, bottomMargin=14 * mm)
     styles = getSampleStyleSheet()
-    kicker = ParagraphStyle("gk", parent=styles["Normal"], fontSize=8, textColor=navy, leading=10, spaceAfter=2)
-    h1 = ParagraphStyle("gh1", parent=styles["Heading1"], fontSize=16, textColor=navy, leading=20, spaceAfter=4)
-    h2 = ParagraphStyle("gh2", parent=styles["Heading2"], fontSize=11, textColor=navy, leading=14, spaceBefore=6, spaceAfter=4)
-    cell_style = ParagraphStyle("gc", parent=styles["Normal"], fontSize=8.5, textColor=colors.black, leading=11, wordWrap="CJK")
-    hdr_style = ParagraphStyle("gh", parent=styles["Normal"], fontSize=8.5, textColor=colors.white, fontName="Helvetica-Bold", leading=11)
+    kicker = ParagraphStyle("gk", parent=styles["Normal"], fontName=bold_font, fontSize=8, textColor=navy, leading=10, spaceAfter=2)
+    h1 = ParagraphStyle("gh1", parent=styles["Heading1"], fontName=bold_font, fontSize=16, textColor=navy, leading=20, spaceAfter=4)
+    h2 = ParagraphStyle("gh2", parent=styles["Heading2"], fontName=bold_font, fontSize=11, textColor=navy, leading=14, spaceBefore=6, spaceAfter=4)
+    cell_style = ParagraphStyle("gc", parent=styles["Normal"], fontName=reg_font, fontSize=8.5, textColor=colors.black, leading=11, wordWrap="CJK")
+    hdr_style = ParagraphStyle("gh", parent=styles["Normal"], fontSize=8.5, textColor=colors.white, fontName=bold_font, leading=11)
 
     issued_ist = format_ist(utc_now())
     story: list[Any] = [
@@ -381,7 +424,7 @@ def build_acb_governance_pdf(
             bc.y = 24
             bc.height = 88
             bc.width = 460
-            bc.data = [[int(x[1]) for x in pdf_num_kpis[:6]]]
+            bc.data = [[float(x[1]) for x in pdf_num_kpis[:6]]]
             bc.categoryAxis.categoryNames = [x[0] for x in pdf_num_kpis[:6]]
             bc.categoryAxis.labels.fontSize = 7
             bc.valueAxis.valueMin = 0
@@ -450,14 +493,15 @@ def build_audit_report_pdf(audit_data: dict) -> bytes:
     light_bg = colors.HexColor("#F8FAFC")
     border = colors.HexColor("#CBD5E1")
 
+    reg_font, bold_font = _register_pdf_unicode_fonts()
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15 * mm, rightMargin=15 * mm, topMargin=15 * mm, bottomMargin=15 * mm)
     styles = getSampleStyleSheet()
-    kicker = ParagraphStyle("ak", parent=styles["Normal"], fontSize=8, textColor=navy, leading=10, spaceAfter=2)
-    h1 = ParagraphStyle("ah1", parent=styles["Heading1"], fontSize=15, textColor=navy, leading=19, spaceAfter=6)
-    h2 = ParagraphStyle("ah2", parent=styles["Heading2"], fontSize=10.5, textColor=navy, leading=13, spaceBefore=8, spaceAfter=4)
-    lbl = ParagraphStyle("al", parent=styles["Normal"], fontSize=8.5, textColor=slate, fontName="Helvetica-Bold", leading=11)
-    val = ParagraphStyle("av", parent=styles["Normal"], fontSize=8.5, textColor=colors.black, leading=11, wordWrap="CJK")
+    kicker = ParagraphStyle("ak", parent=styles["Normal"], fontName=bold_font, fontSize=8, textColor=navy, leading=10, spaceAfter=2)
+    h1 = ParagraphStyle("ah1", parent=styles["Heading1"], fontName=bold_font, fontSize=15, textColor=navy, leading=19, spaceAfter=6)
+    h2 = ParagraphStyle("ah2", parent=styles["Heading2"], fontName=bold_font, fontSize=10.5, textColor=navy, leading=13, spaceBefore=8, spaceAfter=4)
+    lbl = ParagraphStyle("al", parent=styles["Normal"], fontSize=8.5, textColor=slate, fontName=bold_font, leading=11)
+    val = ParagraphStyle("av", parent=styles["Normal"], fontName=reg_font, fontSize=8.5, textColor=colors.black, leading=11, wordWrap="CJK")
 
     story: list[Any] = [
         Paragraph("PRAMAAN · INTERNAL AUDIT REPORT", kicker),

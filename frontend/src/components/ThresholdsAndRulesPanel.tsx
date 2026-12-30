@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { RiskRatingBadge } from "@/components/universe/UniversePrimitives";
 import { apiFetch } from "@/lib/api";
-import { isReadOnlyRole } from "@/lib/rbac";
 import {
   formatFyLong,
   ratingBadgeClass,
@@ -23,7 +22,8 @@ interface Props {
 
 export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkbookUpdated, onSelectView }: Props) {
   const { role } = useAuthStore();
-  const readOnly = isReadOnlyRole(role);
+  // Match backend PUT /api/v1/v10/methodology (strictly HIA_CAE)
+  const readOnly = role !== "HIA_CAE";
 
   const [isEditing, setIsEditing] = useState(false);
   const [t1a, setT1a] = useState<V10TableParam[]>([]);
@@ -472,7 +472,7 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="flex items-center justify-between border-b border-slate-200 bg-[#0F1E33] px-4 py-2 text-xs font-bold tracking-wide text-white">
           <span>TABLE 3: AUDIT SAMPLING, MAN-DAY MULTIPLIERS &amp; ESCALATION RULES</span>
-          <span className="font-mono text-[11px] font-normal text-slate-300">Live from Policy Config</span>
+          <span className="font-mono text-[11px] font-normal text-slate-300">Cycles Live · Sampling Reference</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -488,11 +488,11 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
             </thead>
             <tbody className="divide-y divide-slate-100">
               {[
-                { code: "EH", cells: "Cell C", cycle: `${matrixCells.C?.cycle_months ?? 12} Months`, opts: "12M / 6M / 3M", rule: "100% Testing | 1.50x Base Man-Days", esc: "Immediate ACB Escalation & Top Mgmt Monitoring" },
-                { code: "VH", cells: "Cell B, Cell F", cycle: `${matrixCells.B?.cycle_months ?? 12} Months`, opts: "12M / 9M / 6M", rule: "25% Sample (Min 30, Max 100) | 1.25x Base Man-Days", esc: "Escalated to Cell C Urgency if YoY Risk Increasing" },
-                { code: "H", cells: "Cell A, Cell E, Cell I", cycle: `${matrixCells.A?.cycle_months ?? 12} Months`, opts: "Fixed (12 Months)", rule: "15% Sample (Min 25, Max 60) | 1.00x Base Man-Days", esc: "Standard Matrix Treatment" },
-                { code: "M", cells: "Cell D, Cell H", cycle: `${matrixCells.D?.cycle_months ?? 24} Months`, opts: "Fixed (24 Months)", rule: "10% Sample (Min 15, Max 40) | 0.85x Base Man-Days", esc: "Standard Matrix Treatment" },
-                { code: "L", cells: "Cell G", cycle: `${matrixCells.G?.cycle_months ?? 36} Months`, opts: "Fixed (36 Months)", rule: "5% Sample + Surprise Check | 0.70x Base Man-Days", esc: "Standard Matrix Treatment" },
+                { code: "EH", cells: "Cell C", cycle: `${matrixCells["Cell C"]?.cycle_months ?? 12} Months`, opts: "12M / 6M / 3M", rule: "100% Testing | 1.50x Base Man-Days", esc: "Immediate ACB Escalation & Top Mgmt Monitoring" },
+                { code: "VH", cells: "Cell B, Cell F", cycle: `${matrixCells["Cell B"]?.cycle_months ?? 12} Months`, opts: "12M / 9M / 6M", rule: "25% Sample (Min 30, Max 100) | 1.25x Base Man-Days", esc: "Escalated to Cell C Urgency if YoY Risk Increasing" },
+                { code: "H", cells: "Cell A, Cell E, Cell I", cycle: `${matrixCells["Cell A"]?.cycle_months ?? 12} Months`, opts: "Fixed (12 Months)", rule: "15% Sample (Min 25, Max 60) | 1.00x Base Man-Days", esc: "Standard Matrix Treatment" },
+                { code: "M", cells: "Cell D, Cell H", cycle: `${matrixCells["Cell D"]?.cycle_months ?? 24} Months`, opts: "Fixed (24 Months)", rule: "10% Sample (Min 15, Max 40) | 0.85x Base Man-Days", esc: "Standard Matrix Treatment" },
+                { code: "L", cells: "Cell G", cycle: `${matrixCells["Cell G"]?.cycle_months ?? 36} Months`, opts: "Fixed (36 Months)", rule: "5% Sample + Surprise Check | 0.70x Base Man-Days", esc: "Standard Matrix Treatment" },
               ].map((row) => (
                 <tr key={row.code}>
                   <td className="px-3 py-2 text-center"><RiskRatingBadge code={row.code} /></td>

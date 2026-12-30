@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect } from "react";
 import {
   formatFyLong,
@@ -8,6 +9,21 @@ import {
   type V10TableParam,
   type V10UniverseRow,
 } from "@/lib/v10";
+
+/** Exact integer-scaled ROUND_HALF_UP weighted contribution (avoids IEEE-754 drift). */
+function formatWeightedContrib(score: number, weightNum: string | number): string {
+  const raw = String(weightNum ?? "0").trim();
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!m) return "0.00";
+  const frac = m[2] ?? "";
+  const scale = 2 + frac.length; // 2 for /100 percent + decimal places in weight
+  const wScaled = Number(m[1] + frac);
+  const num = score * wScaled;
+  // Round half-up to 2 decimal places: target scale is 2
+  const denom = 10 ** Math.max(0, scale - 2);
+  const rounded = Math.floor(num / denom + 0.5);
+  return `${Math.floor(rounded / 100)}.${String(rounded % 100).padStart(2, "0")}`;
+}
 
 export function RiskRatingBadge({ code, label }: { code: string; label?: string }) {
   return (
@@ -20,7 +36,14 @@ export function RiskRatingBadge({ code, label }: { code: string; label?: string 
   );
 }
 
-export function ScoreChip({ value }: { value: number }) {
+export function ScoreChip({ value }: { value: number | null | undefined }) {
+  if (value == null) {
+    return (
+      <span className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-slate-50 font-mono text-[11px] font-medium text-slate-300">
+        —
+      </span>
+    );
+  }
   const cls =
     value >= 3
       ? "bg-red-50 text-red-700 border-red-200/80"
@@ -40,14 +63,14 @@ export function TrendBadge({ trend }: { trend: string }) {
   if (trend === "Increasing") {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[11px] font-medium text-red-700 whitespace-nowrap">
-        ↑ Rising
+        ↑ Higher Risk
       </span>
     );
   }
   if (trend === "Decreasing") {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap">
-        ↓ Improving
+        ↓ Lower Risk
       </span>
     );
   }
@@ -72,6 +95,7 @@ interface DrawerProps {
   scoreOptions: number[];
   editMode: boolean;
   readOnly: boolean;
+  isBlankYear?: boolean;
   onClose: () => void;
   onScoreChange: (row: V10UniverseRow, paramKey: string, val: number) => void;
   onDisableDateChange?: (row: V10UniverseRow, dateStr: string) => void;
@@ -86,6 +110,7 @@ export function EntityDetailDrawer({
   scoreOptions,
   editMode,
   readOnly,
+  isBlankYear = false,
   onClose,
   onScoreChange,
   onDisableDateChange,
@@ -108,16 +133,17 @@ export function EntityDetailDrawer({
       <div className={`flex items-center justify-between border-l-2 pl-2.5 ${accentClass}`}>
         <span className="text-xs font-semibold uppercase tracking-wider text-slate-700">{title}</span>
         <span className="flex items-center gap-2 font-mono text-xs font-semibold tabular-nums text-slate-900">
-          {scoreTotal}
-          <RiskRatingBadge code={rating} />
+          {isBlankYear ? "—" : scoreTotal}
+          {!isBlankYear && <RiskRatingBadge code={rating} />}
         </span>
       </div>
       <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
         {params.map((p) => {
           const key = `p${p.param_number}` as keyof V10UniverseRow;
-          const val = Number(row[key] ?? 2);
-          const criteria = val === 3 ? p.score_3 : val === 2 ? p.score_2 : p.score_1;
-          const contrib = ((val * Number(p.weight_num)) / 100).toFixed(2);
+          const rawVal = isBlankYear ? null : row[key];
+          const val = rawVal === null || rawVal === undefined || rawVal === "" ? null : Number(rawVal);
+          const criteria = val === 3 ? p.score_3 : val === 2 ? p.score_2 : val === 1 ? p.score_1 : "No assessment saved yet in PostgreSQL.";
+          const contrib = val === null ? "—" : formatWeightedContrib(val, p.weight_num);
           return (
             <div key={p.param_number} className="p-3">
               <div className="flex items-start justify-between gap-3">
@@ -131,10 +157,14 @@ export function EntityDetailDrawer({
                 <div className="flex shrink-0 flex-col items-end gap-1">
                   {editMode && !readOnly ? (
                     <select
-                      value={val}
-                      onChange={(e) => onScoreChange(row, String(key), Number(e.target.value))}
+                      value={val ?? ""}
+                      onChange={(e) => {
+                        if (!e.target.value) return;
+                        onScoreChange(row, String(key), Number(e.target.value));
+                      }}
                       className="h-7 w-14 rounded-md border border-slate-300 bg-white text-center font-mono text-xs font-semibold text-slate-900 focus:border-slate-600 focus:outline-none"
                     >
+                      {val === null && <option value="">—</option>}
                       {scoreOptions.map((opt) => (
                         <option key={opt} value={opt}>{opt}</option>
                       ))}
@@ -143,7 +173,7 @@ export function EntityDetailDrawer({
                     <ScoreChip value={val} />
                   )}
                   <span className="font-mono text-[11px] tabular-nums text-slate-500">
-                    {p.weight_pct} · +{contrib}
+                    {p.weight_pct} · {val === null ? "—" : `+${contrib}`}
                   </span>
                 </div>
               </div>
@@ -248,12 +278,12 @@ export function EntityDetailDrawer({
             >
               12-Year Ledger →
             </button>
-            <a
+            <Link
               href={`/intelligence?entity=${encodeURIComponent(row.entity_id)}`}
               className="text-xs font-medium text-sky-700 hover:text-sky-900 hover:underline"
             >
               Trace Graph →
-            </a>
+            </Link>
           </div>
           <button
             type="button"

@@ -5,7 +5,6 @@ from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,46 +15,16 @@ from app.core.ids import generate_display_id
 from app.core.time_utils import format_ist, utc_now
 from app.models.rbia import ActionPlan, Audit, Observation
 from app.models.v21 import BlockerShift, KickoffNomination, KraScorecard
+from app.schemas.v21 import (
+    BlockerCreateIn,
+    KickoffCreateIn,
+    KickoffRespondIn,
+    KraComputeIn,
+    WrongTagIn,
+)
+from app.services.zero_stall_service import execute_zero_stall_sweep
 
 router = APIRouter(prefix="/v21", tags=["v21-zero-stall-kra"])
-
-
-# ---------------------------------------------------------------------------
-# Schemas
-# ---------------------------------------------------------------------------
-class KickoffCreateIn(BaseModel):
-    audit_id: int
-    dept_head_email: EmailStr
-
-
-class KickoffRespondIn(BaseModel):
-    primary_spoc_email: EmailStr
-    co_spoc_email: EmailStr | None = None
-    risk_owner_email: EmailStr | None = None
-    control_owner_email: EmailStr | None = None
-
-
-class WrongTagIn(BaseModel):
-    reason: str = Field(..., min_length=5, max_length=1000)
-
-
-class BlockerCreateIn(BaseModel):
-    target_module: str = Field(..., pattern="^(IND|OBS|ACT)$")
-    target_record_id: str = Field(..., min_length=5, max_length=18)
-    blocking_dept_head_email: EmailStr
-    reason: str = Field(..., min_length=5, max_length=2000)
-
-
-class KraComputeIn(BaseModel):
-    financial_year: str = Field(..., min_length=7, max_length=12)
-    quarter: str = Field(..., pattern="^Q[1-4]$")
-    owner_email: EmailStr
-    role_bucket: str = Field(..., min_length=2, max_length=32)
-    tat_delay_deduction: Decimal = Decimal("0.00")
-    design_gap_deduction: Decimal = Decimal("0.00")
-    operating_gap_deduction: Decimal = Decimal("0.00")
-    data_quality_deduction: Decimal = Decimal("0.00")
-    cosmetic_closure_deduction: Decimal = Decimal("0.00")
 
 
 def _kra_band(
@@ -459,8 +428,6 @@ async def run_zero_stall_sweep(
 ):
     if principal.role not in ("Audit_Manager", "HIA_CAE"):
         raise HTTPException(status_code=403, detail="Only Audit_Manager or HIA_CAE may trigger the Zero-Stall sweep.")
-    from app.services.zero_stall_service import execute_zero_stall_sweep
-
     return await execute_zero_stall_sweep(
         session,
         actor_email=principal.email,
@@ -523,7 +490,7 @@ async def export_kra_csv(
 
     if principal.role not in ("HIA_CAE", "Audit_Manager"):
         raise HTTPException(status_code=403, detail="Only HIA_CAE or Audit_Manager may export KRA scorecards.")
-    q = "SELECT display_id, financial_year, quarter, owner_email, role_bucket, final_kra_score, consequence_band, appraisal_cap, bonus_deduction_pct, hold_malus_flag, is_locked_for_hr FROM kra_scorecards"
+    q = "SELECT display_id, financial_year, quarter, owner_email, role_bucket, final_score AS final_kra_score, consequence_band, appraisal_cap, bonus_deduction_pct, hold_malus_flag, is_locked_for_hr FROM kra_scorecards"
     params: dict[str, str] = {}
     if financial_year:
         q += " WHERE financial_year = :fy"

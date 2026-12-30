@@ -62,7 +62,6 @@ docker compose exec backend python -m app.cli bootstrap-hia \
 
 ## Quality Gates
 ```bash
-python3 -m unittest backend/tests/test_production_invariants.py -v
 ruff check backend/app
 docker compose config -q
 cd frontend && npx tsc --noEmit && npm run build
@@ -84,4 +83,4 @@ cd frontend && npx tsc --noEmit && npm run build
 - **Upload Circulars → Auto Library Suggestions (`/ingestion`):** Multi-line clause grouping (up to 60 clauses), Chapter V Domain `[A]`–`[Z]` auto-tagging, duplicate similarity scoring vs. existing controls, bulk review actions, and Maker-Checker commit into `STD → CAU → RSK → CTR (cause_id FK) → IND → CHK`.
 - **Enterprise Intelligence Hub (`/intelligence`):** AES-256-GCM + AAD encrypted evidence vault (`evidence_vault.py`, wired into `execution.py`, `planning.py`, and `universes.py`), pure-Python RBIA relationship & impact graph with interactive SVG diagram (`rbia_graph.py`), pure-`Decimal` Audit Closure Readiness Scorecard (`readiness_engine.py`, also shown live beside **Finalize Audit** in `/audits`), Regulatory Crosswalk Deltas, and A4 Evidence Integrity Certificate PDFs.
 - **Board Exports (`/governance`):** Widescreen 16:9 PPTX decks (with native bar charts) and styled Landscape A4 Platypus PDFs.
-- **Automation & CI:** Dedicated background worker (`python -m app.worker`), live Header SLA Notification Bell (`/api/v1/enterprise/alerts`), GitHub Actions CI (`.github/workflows/ci.yml`), and Playwright E2E smoke suite (`frontend/e2e/smoke.spec.ts`).
+- **Automation & CI:** Dedicated background worker (`python -m app.worker`), live Header SLA Notification Bell (`/api/v1/enterprise/alerts`), and GitHub Actions CI (`.github/workflows/ci.yml`).

@@ -341,7 +341,7 @@ def compute_base_ledger_period(
     if offset < 0:
         return "—"
     due = (
-        cycle_months == 12
+        cycle_months in (3, 6, 9, 12)
         or (cycle_months == 24 and offset % 2 == 1)
         or (cycle_months == 36 and offset % 3 == 2)
     )
@@ -349,6 +349,11 @@ def compute_base_ledger_period(
         return "—"
 
     disc_start = date(discovery_year, 4, 1)
+    if cycle_months in (3, 6, 9):
+        fy_start = date(target_year, 4, 1)
+        fy_end = date(target_year + 1, 3, 31)
+        p_start = max(disc_start, fy_start) if not (is_baseline if is_baseline is not None else (discovery_year == FY_START_YEARS[0])) else fy_start
+        return f"{fmt_date(p_start)} to {fmt_date(fy_end)}"
     q_start = quarter_start_date(target_year, qtr)
     p_end = q_start - timedelta(days=1)
     baseline = is_baseline if is_baseline is not None else (discovery_year == FY_START_YEARS[0])
@@ -406,11 +411,13 @@ def compute_ledger_row(
             cell_val = f"Completed ({carried})" if this_status == "Completed" else carried
             last_carried_end = carry_end
         elif base != "—":
-            # Prevent overlap/gap on the very next scheduled period after a carried-forward Q1 audit
+            # Prevent overlap/gap on the very next scheduled period after a carried-forward audit
             if last_carried_end is not None and " to " in base:
                 base_end = _parse_dd_mmm_yyyy(base.split(" to ", 1)[1])
                 if base_end is not None and base_end > last_carried_end:
                     base = f"{fmt_date(last_carried_end + timedelta(days=1))} to {fmt_date(base_end)}"
+                last_carried_end = None
+            elif last_carried_end is not None:
                 last_carried_end = None
             cell_val = f"Completed ({base})" if this_status == "Completed" else base
         else:
@@ -449,12 +456,18 @@ def compute_v10_workbook(
     if ctl_sum != HUNDRED:
         raise ValueError(f"Table 1B (Control) weights must sum to 100.00%; got {ctl_sum}%.")
 
+    if not (Decimal("1.00") <= low_max < med_max < Decimal("3.00")):
+        raise ValueError(f"Invalid cutoffs: require 1.00 <= low_max ({low_max}) < medium_max ({med_max}) < 3.00.")
+
     pair_to_cell: dict[tuple[str, str], tuple[str, str, int]] = {}
     for ck, mc in matrix_cells.items():
         pair = (str(mc["inherent"]), str(mc["control"]))
+        cycle_m = int(mc["cycle_months"])
+        if cycle_m <= 0:
+            raise ValueError(f"{ck}: cycle_months must be positive; got {cycle_m}.")
         if pair in pair_to_cell:
             raise ValueError(f"Duplicate matrix mapping for (inherent={pair[0]}, control={pair[1]}) in {ck}.")
-        pair_to_cell[pair] = (ck.replace("Cell ", ""), str(mc["code"]), int(mc["cycle_months"]))
+        pair_to_cell[pair] = (ck.replace("Cell ", ""), str(mc["code"]), cycle_m)
 
     universe_out: list[dict[str, Any]] = []
     ledger_out: list[dict[str, Any]] = []
@@ -596,8 +609,14 @@ def compute_v10_workbook(
             "active_fy_period": active_cell,
             "disable_date": disable_iso,
             "disable_reason": raw.get("disable_reason"),
+            "entry_date": str(raw["entry_date"]).strip() if raw.get("entry_date") else None,
+            "lifecycle_remarks": str(raw["lifecycle_remarks"]).strip() if raw.get("lifecycle_remarks") else None,
             "is_sunset": is_sunset_in_active_fy,
-            "lifecycle_status": "Sunset / Excluded" if is_sunset_in_active_fy else ("Future (Post Plan FY)" if disc_year > active_year else "Active"),
+            "lifecycle_status": (
+                "Future (Post Plan FY)"
+                if disc_year > active_year
+                else ("Sunset / Excluded" if is_sunset_in_active_fy else "Active")
+            ),
             "eligible_for_plan": (not is_sunset_in_active_fy) and disc_year <= active_year,
         })
 

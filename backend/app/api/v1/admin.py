@@ -180,8 +180,6 @@ async def add_domain(
     principal: Principal = Depends(require_admin_or_audit_function),
     session: AsyncSession = Depends(get_db),
 ):
-    import re
-
     if payload.is_external_vendor_override and principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE may enable external vendor domain overrides.")
     if principal.role not in ("HIA_CAE", "Sys_Admin"):

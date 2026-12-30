@@ -9,7 +9,18 @@ Encodes the 7-sheet v13 workbook rules with zero external dependencies and zero 
 from __future__ import annotations
 
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+
+ONE_DP = Decimal("0.1")
+HUNDRED = Decimal("100")
+
+
+def _pct_1dp(part: int, whole: int) -> str:
+    """Pure-Decimal percentage rounded HALF_UP to 1 decimal place (zero float)."""
+    if whole <= 0:
+        return "0.0"
+    return str(((Decimal(part) * HUNDRED) / Decimal(whole)).quantize(ONE_DP, rounding=ROUND_HALF_UP))
 
 # Sequential RBI Paragraph 22 order introduced in v13
 INHERENT_PARAM_ORDER_V13: tuple[int, ...] = (2, 3, 6, 8, 9)
@@ -73,7 +84,7 @@ def quarterly_workload_breakdown(
         q_rows = [r for r in annual_plan_rows if str(r.get("scheduled_quarter", "")).upper() == q]
         priority = sum(1 for r in q_rows if r.get("composite_rating") in ("EH", "VH"))
         standard = len(q_rows) - priority
-        pct = round((len(q_rows) / total) * 100, 1) if total else 0.0
+        pct = _pct_1dp(len(q_rows), total)
         out.append({
             "quarter": q,
             "calendar_window": windows[q],
@@ -103,7 +114,7 @@ def risk_distribution_summary(
             if "Increasing" in str(r.get("inherent_trend", ""))
             or "Increasing" in str(r.get("control_trend", ""))
         )
-        pct = round((len(tier_active) / total_active) * 100, 1) if total_active else 0.0
+        pct = _pct_1dp(len(tier_active), total_active)
         out.append({
             "rating": tier,
             "active_entities": len(tier_active),
