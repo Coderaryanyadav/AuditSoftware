@@ -150,6 +150,13 @@ async def update_v10_methodology(
         "cutoff_medium_max": f"{med:.2f}",
         "matrix_cells": new_matrix,
     }
+    existing_row = (
+        await session.execute(
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
+        )
+    ).scalar_one_or_none()
+    if existing_row and isinstance(existing_row.config_json, dict) and "ra_state" in existing_row.config_json:
+        new_cfg["ra_state"] = existing_row.config_json["ra_state"]
     await save_config_to_pg(session, new_cfg, updated_by_email=principal.email)
     await write_audit_log(
         session,

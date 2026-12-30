@@ -43,6 +43,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [remaining, setRemaining] = useState<string>("30:00");
   const [searchQ, setSearchQ] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [navOrder, setNavOrder] = useState<Record<string, string[]>>({});
+  const [editNav, setEditNav] = useState(false);
+  const [dragNav, setDragNav] = useState<{ group: string; href: string } | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("pramaan_nav_order");
+      if (saved) setNavOrder(JSON.parse(saved) as Record<string, string[]>);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  function saveNavOrder(next: Record<string, string[]>) {
+    setNavOrder(next);
+    try {
+      window.localStorage.setItem("pramaan_nav_order", JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function moveNavItem(group: string, items: NavItem[], fromIdx: number, toIdx: number) {
+    if (toIdx < 0 || toIdx >= items.length || fromIdx === toIdx) return;
+    const hrefs = items.map((i) => i.href);
+    const [moved] = hrefs.splice(fromIdx, 1);
+    hrefs.splice(toIdx, 0, moved);
+    saveNavOrder({ ...navOrder, [group]: hrefs });
+  }
   const [searchOpen, setSearchOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
@@ -265,30 +294,64 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {/* Grouped Institutional Navigation */}
       <nav className="flex-1 overflow-y-auto px-2.5 py-3">
         {navGroups.map((grp, gi) => {
-          const items = visibleNavItems.filter((i) => i.group === grp);
-          if (items.length === 0) return null;
+          const rawItems = visibleNavItems.filter((i) => i.group === grp);
+          if (rawItems.length === 0) return null;
+          const savedOrder = navOrder[grp];
+          const items = savedOrder
+            ? [...rawItems].sort((a, b) => {
+                const ia = savedOrder.indexOf(a.href);
+                const ib = savedOrder.indexOf(b.href);
+                return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+              })
+            : rawItems;
           return (
             <div key={grp} className={gi > 0 ? "mt-4" : ""}>
               {!isCompact ? (
-                <div className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-[0.14em] text-slate-500">
-                  {grp}
+                <div className="mb-1.5 flex items-center justify-between px-2.5">
+                  <span className="text-[11px] font-semibold tracking-[0.14em] text-slate-500">
+                    {grp}
+                  </span>
+                  {gi === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEditNav((v) => !v)}
+                      className="text-[10px] font-medium text-slate-500 hover:text-sky-400"
+                    >
+                      {editNav ? "Done" : "Reorder"}
+                    </button>
+                  )}
                 </div>
               ) : (
                 gi > 0 && <div className="mx-2 mb-2 border-t border-white/[0.08]" />
               )}
               <div className="space-y-0.5">
-                {items.map((item) => {
+                {items.map((item, idx) => {
                   const active = isNavActive(item);
                   return (
-                    <Link
+                    <div
                       key={item.href}
+                      draggable={editNav && !isCompact}
+                      onDragStart={() => setDragNav({ group: grp, href: item.href })}
+                      onDragOver={(e) => {
+                        if (editNav && dragNav && dragNav.group === grp) e.preventDefault();
+                      }}
+                      onDrop={() => {
+                        if (!dragNav || dragNav.group !== grp) return;
+                        const fromIdx = items.findIndex((i) => i.href === dragNav.href);
+                        moveNavItem(grp, items, fromIdx, idx);
+                        setDragNav(null);
+                      }}
+                      className="flex items-center gap-1"
+                    >
+                    <Link
                       href={item.href}
                       title={isCompact ? item.label : undefined}
-                      className={`group relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
+                      onClick={(e) => { if (editNav) e.preventDefault(); }}
+                      className={`group relative flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors ${
                         active
                           ? "bg-white/[0.1] text-white before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2.5px] before:rounded-r before:bg-sky-400"
                           : "text-slate-300/90 hover:bg-white/[0.06] hover:text-white"
-                      } ${isCompact ? "justify-center px-2" : ""}`}
+                      } ${isCompact ? "justify-center px-2" : ""} ${editNav && !isCompact ? "cursor-grab" : ""}`}
                     >
                       <svg
                         className={`h-4 w-4 shrink-0 transition-colors ${active ? "text-sky-400" : "text-slate-400 group-hover:text-slate-200"}`}
@@ -303,12 +366,44 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       </svg>
                       {!isCompact && <span className="truncate">{item.label}</span>}
                     </Link>
+                    {editNav && !isCompact && (
+                      <div className="flex shrink-0 flex-col gap-0.5 pr-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveNavItem(grp, items, idx, idx - 1)}
+                          aria-label={`Move ${item.label} up`}
+                          className="rounded px-1 text-[9px] leading-none text-slate-400 hover:bg-white/10 hover:text-white disabled:opacity-25"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === items.length - 1}
+                          onClick={() => moveNavItem(grp, items, idx, idx + 1)}
+                          aria-label={`Move ${item.label} down`}
+                          className="rounded px-1 text-[9px] leading-none text-slate-400 hover:bg-white/10 hover:text-white disabled:opacity-25"
+                        >
+                          ▼
+                        </button>
+                      </div>
+                    )}
+                    </div>
                   );
                 })}
               </div>
             </div>
           );
         })}
+        {editNav && !isCompact && (
+          <button
+            type="button"
+            onClick={() => saveNavOrder({})}
+            className="mt-3 w-full rounded-md border border-white/10 py-1.5 text-[11px] font-medium text-slate-400 hover:bg-white/5 hover:text-white"
+          >
+            Reset Default Order
+          </button>
+        )}
       </nav>
 
       {/* Minimal User Profile Footer */}
@@ -486,13 +581,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
             </div>
 
-            <FySelect
-              ariaLabel="Financial Year"
-              value={financialYear}
-              onChange={(fy) => setFinancialYear(v10FyToGlobal(fy))}
-              align="right"
-              className="hidden md:inline-block"
-            />
+            {!pathname.startsWith("/ra-scoring") && !pathname.startsWith("/risk-assessment/universe") && !pathname.startsWith("/audit-plan") && (
+              <FySelect
+                ariaLabel="Financial Year"
+                value={financialYear}
+                onChange={(fy) => setFinancialYear(v10FyToGlobal(fy))}
+                align="right"
+                className="hidden md:inline-block"
+              />
+            )}
 
             <span className="hidden rounded-lg border border-[#E5E9F0] bg-slate-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#0F172A] sm:inline-block">
               {role ?? "UNAUTH"}

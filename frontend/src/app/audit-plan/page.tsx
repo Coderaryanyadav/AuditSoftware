@@ -14,6 +14,30 @@ export default function AuditPlanPage() {
   const canManagePlan = role === "HIA_CAE";
 
   const [freezing, setFreezing] = useState(false);
+  const [planTabs, setPlanTabs] = useState<string[]>(["FY 2627"]);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("pramaan_audit_plan_tabs");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) setPlanTabs(parsed);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  function updatePlanTabs(next: string[]) {
+    setPlanTabs(next);
+    try {
+      window.localStorage.setItem("pramaan_audit_plan_tabs", JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  const [showAddYear, setShowAddYear] = useState(false);
+  const [showCsvMenu, setShowCsvMenu] = useState(false);
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
@@ -62,73 +86,126 @@ export default function AuditPlanPage() {
   return (
     <AppShell>
       <div className="space-y-3">
-        {/* Crisp 2-Row Workspace Header */}
-        <div className="rounded-xl border border-slate-200 bg-white px-4 pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-base font-bold tracking-tight text-slate-900">Audit Plan</h1>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+        {/* Crisp 2-Row Workspace Header (exact match to Risk Assessment) */}
+        <div className="rounded-xl border border-slate-200 bg-white px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-[16px] font-semibold tracking-tight text-slate-900">Audit Plan</h1>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                PostgreSQL Live
+                Live
               </span>
+              <div className="ml-1 flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                <div className="flex items-center gap-1 overflow-x-auto">
+                  {planTabs.map((fy) => {
+                    const active = fy === activeFy;
+                    return (
+                      <div
+                        key={fy}
+                        className={`flex items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                          active
+                            ? "bg-white text-slate-900 shadow-sm"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <button type="button" onClick={() => onFyChange(fy)}>
+                          {formatFyLong(fy)}
+                        </button>
+                        {planTabs.length > 1 && (
+                          <button
+                            type="button"
+                            title={`Close ${formatFyLong(fy)}`}
+                            aria-label={`Close ${formatFyLong(fy)}`}
+                            onClick={() => {
+                              const next = planTabs.filter((t) => t !== fy);
+                              updatePlanTabs(next);
+                              if (activeFy === fy && next.length > 0) onFyChange(next[0]);
+                            }}
+                            className="ml-0.5 rounded px-1 text-[10px] text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="relative">
+                  <button
+                    type="button"
+                    title="Add Financial Year"
+                    onClick={() => setShowAddYear((v) => !v)}
+                    className="rounded-md px-2 py-1 font-mono text-[11px] font-bold text-teal-700 transition-colors hover:bg-teal-50"
+                  >
+                    +
+                  </button>
+                  {showAddYear && (
+                    <div className="absolute left-0 top-8 z-50 max-h-64 w-36 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
+                      {(wb?.fy_options ?? []).filter((fy) => !planTabs.includes(fy)).length === 0 ? (
+                        <div className="px-2.5 py-2 text-center text-[11px] text-slate-400">
+                          All years open
+                        </div>
+                      ) : (
+                        (wb?.fy_options ?? [])
+                          .filter((fy) => !planTabs.includes(fy))
+                          .map((fy) => (
+                            <button
+                              key={fy}
+                              type="button"
+                              onClick={() => {
+                                updatePlanTabs(Array.from(new Set([...planTabs, fy])).sort());
+                                onFyChange(fy);
+                                setShowAddYear(false);
+                              }}
+                              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left font-mono text-[11.5px] text-slate-700 transition-colors hover:bg-slate-100"
+                            >
+                              {formatFyLong(fy)}
+                            </button>
+                          ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
             <div className="flex items-center gap-2">
-              <FySelect
-                value={activeFy}
-                onChange={onFyChange}
-                options={wb?.fy_options}
-                formatLabel={formatFyLong}
-                variant="slate"
-                align="right"
-              />
-              {canManagePlan && (
-                <button
-                  type="button"
-                  disabled={freezing}
-                  onClick={onFreezeSnapshot}
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  {freezing ? "Freezing…" : "Freeze FY Snapshot"}
-                </button>
+              {wb && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowCsvMenu((v) => !v)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <span>CSV</span>
+                    <span className="text-[10px] text-slate-400">▾</span>
+                  </button>
+                  {showCsvMenu && (
+                    <div className="absolute right-0 top-9 z-50 w-40 rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCsvMenu(false);
+                          const header = "entity_name,entry_date,p8,p2,p6,p3,p9,p1,p4,p5,p7,disable_date";
+                          const sample = "Core Banking Solution (CBS),2026-04-01,3,3,2,2,2,2,2,2,1,";
+                          const blob = new Blob([[header, sample].join("\n")], { type: "text/csv;charset=utf-8;" });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement("a");
+                          a.href = url;
+                          a.download = "audit-plan-template.csv";
+                          a.click();
+                          URL.revokeObjectURL(url);
+                        }}
+                        className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                      >
+                        Download Template
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
         </div>
-
-        {wb?.v13_kpis && (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Master Entities</div>
-              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">{wb.v13_kpis.master_entities}</div>
-              <div className="text-[11px] text-emerald-700">{wb.v13_kpis.active_entities} active</div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Scheduled Due</div>
-              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-900">{wb.v13_kpis.scheduled_audits_due}</div>
-              <div className="text-[11px] text-slate-500">{wb.v13_kpis.ra_tab}</div>
-            </div>
-            <div className="rounded-xl border border-red-200 bg-red-50/40 px-3.5 py-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-red-700">Cell C (EH)</div>
-              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-red-700">{wb.v13_kpis.cell_c_eh}</div>
-              <div className="text-[11px] text-red-600">ACB Escalations</div>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Sunset Excluded</div>
-              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-700">{wb.v13_kpis.sunset_excluded}</div>
-              <div className="text-[11px] text-slate-500">Before {wb.v13_kpis.fy_start}</div>
-            </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 px-3.5 py-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700">Completed</div>
-              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-emerald-800">{wb.v13_kpis.completed_in_fy}</div>
-              <div className="text-[11px] text-emerald-700">In {formatFyLong(activeFy)}</div>
-            </div>
-            <div className="rounded-xl border border-amber-200 bg-amber-50/40 px-3.5 py-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-700">Deferred</div>
-              <div className="mt-1 font-mono text-lg font-bold tabular-nums text-amber-800">{wb.v13_kpis.deferred_carried_forward}</div>
-              <div className="text-[11px] text-amber-700">Carried Forward</div>
-            </div>
-          </div>
-        )}
 
         {snapshotError && (
           <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">

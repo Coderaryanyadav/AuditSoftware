@@ -157,6 +157,7 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
 
   const [raYearTabs, setRaYearTabs] = useState<string[]>(["FY 2627"]);
   const [showAddYear, setShowAddYear] = useState(false);
+  const [showCsvMenu, setShowCsvMenu] = useState(false);
   const [addingYearBusy, setAddingYearBusy] = useState(false);
   const [blankYears, setBlankYears] = useState<string[]>([]);
   const isBlankYear = false;
@@ -544,7 +545,18 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
   }, [wb, blankYears, activeFy, raEntitySnapshots]);
 
   useEffect(() => {
+    if (!msg) return;
+    const t = window.setTimeout(() => setMsg(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [msg]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowAddYear(false);
+        setShowCsvMenu(false);
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === "e" || e.key === "E") {
@@ -665,9 +677,8 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
 
   return (
     <AppShell>
-      {/* Unified 2-Row Crisp White Workspace Header (Zero Chrome Stacking) */}
+      {/* Unified 2-Row Crisp White Workspace Header */}
       <div className="mb-3 rounded-xl border border-slate-200 bg-white">
-        {/* Single Compact Header Row: Title + Live Badge + Inline Rating Pills + Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-[16px] font-semibold tracking-tight text-slate-900">
@@ -675,70 +686,129 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
             </h1>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              PostgreSQL Live
+              Live
             </span>
+
+            {view === "universe" && universeMode === "scoring" && raYearTabs.length > 0 && (
+              <div className="ml-1 flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                <div className="flex items-center gap-1 overflow-x-auto">
+                {raYearTabs.map((fy) => {
+                  const active = fy === activeFy;
+                  return (
+                    <button
+                      key={fy}
+                      type="button"
+                      onClick={() => onFyChange(fy)}
+                      className={`whitespace-nowrap rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                        active
+                          ? "bg-white text-slate-900 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {formatFyLong(fy)}
+                    </button>
+                  );
+                })}
+                </div>
+                {!readOnly && wb && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      disabled={addingYearBusy}
+                      title="Add Financial Year"
+                      onClick={() => setShowAddYear((v) => !v)}
+                      className="rounded-md px-2 py-1 font-mono text-[11px] font-bold text-teal-700 transition-colors hover:bg-teal-50 disabled:opacity-50"
+                    >
+                      {addingYearBusy ? "…" : "+"}
+                    </button>
+                    {showAddYear && (
+                      <div className="absolute left-0 top-8 z-50 max-h-64 w-36 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
+                        {fyOptions.filter((fy) => !raYearTabs.includes(fy)).length === 0 ? (
+                          <div className="px-2.5 py-2 text-center text-[11px] text-slate-400">
+                            All years added
+                          </div>
+                        ) : (
+                          fyOptions
+                            .filter((fy) => !raYearTabs.includes(fy))
+                            .map((fy) => (
+                              <button
+                                key={fy}
+                                type="button"
+                                onClick={() => addYearTab(fy)}
+                                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-mono text-[11.5px] text-slate-700 transition-colors hover:bg-slate-100"
+                              >
+                                <span>{formatFyLong(fy)}</span>
+                              </button>
+                            ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {view === "universe" && wb && (
-              <>
-                {!readOnly && !isFrozenYear && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={downloadTemplateCsv}
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      Template CSV
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowImport((v) => !v)}
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                    >
-                      {showImport ? "Close Import" : "Import CSV"}
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={exportUniverseCsv}
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Export CSV
-                </button>
-              </>
+            {view === "universe" && universeMode === "scoring" && !readOnly && !isFrozenYear && activeFy !== "FY 2627" && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Delete ${formatFyLong(activeFy)} from Risk Assessment tabs?`)) {
+                    removeYearTab(activeFy);
+                  }
+                }}
+                className="h-8 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-medium text-rose-700 hover:bg-rose-50"
+              >
+                Delete
+              </button>
             )}
-            {view === "universe" && universeMode === "scoring" && !readOnly && wb && (
+            {view === "universe" && wb && (
               <div className="relative">
                 <button
                   type="button"
-                  disabled={addingYearBusy}
-                  onClick={() => setShowAddYear((v) => !v)}
-                  className="h-8 rounded-lg border border-teal-600/30 bg-teal-50 px-3 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-50"
+                  onClick={() => setShowCsvMenu((v) => !v)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
-                  {addingYearBusy ? "Loading…" : "+ Add Year"}
+                  <span>CSV</span>
+                  <span className="text-[10px] text-slate-400">▾</span>
                 </button>
-                {showAddYear && (
-                  <div className="absolute right-0 top-9 z-50 max-h-64 w-36 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
-                    {fyOptions.filter((fy) => !raYearTabs.includes(fy)).length === 0 ? (
-                      <div className="px-2.5 py-2 text-center text-[11px] text-slate-400">
-                        All years added
-                      </div>
-                    ) : (
-                      fyOptions
-                        .filter((fy) => !raYearTabs.includes(fy))
-                        .map((fy) => (
-                          <button
-                            key={fy}
-                            type="button"
-                            onClick={() => addYearTab(fy)}
-                            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-mono text-[11.5px] text-slate-700 transition-colors hover:bg-slate-100"
-                          >
-                            <span>{formatFyLong(fy)}</span>
-                          </button>
-                        ))
+                {showCsvMenu && (
+                  <div className="absolute right-0 top-9 z-50 w-40 rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
+                    {!readOnly && !isFrozenYear && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCsvMenu(false);
+                            downloadTemplateCsv();
+                          }}
+                          className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                        >
+                          Download Template
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCsvMenu(false);
+                            setShowImport((v) => !v);
+                          }}
+                          className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                        >
+                          {showImport ? "Close Import" : "Import CSV"}
+                        </button>
+                      </>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCsvMenu(false);
+                        exportUniverseCsv();
+                      }}
+                      className="flex w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100"
+                    >
+                      Export CSV
+                    </button>
                   </div>
                 )}
               </div>
@@ -763,48 +833,6 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
             )}
           </div>
         </div>
-
-        {view === "universe" && universeMode === "scoring" && raYearTabs.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 pt-1.5">
-            <div className="flex items-center gap-1 overflow-x-auto">
-              {raYearTabs.map((fy) => {
-                const active = fy === activeFy;
-                const frozen = frozenYears.includes(fy);
-                return (
-                  <div
-                    key={fy}
-                    className={`group flex items-center gap-1 whitespace-nowrap border-b-2 px-2.5 pb-2 pt-1 font-mono text-xs font-semibold transition-colors ${active
-                      ? "border-[#0F1E33] text-slate-900"
-                      : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
-                      }`}
-                  >
-                    <button type="button" onClick={() => onFyChange(fy)}>
-                      {formatFyLong(fy)}
-                    </button>
-                    {frozen && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-amber-500" title="Frozen" />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <div className="flex items-center gap-2 pb-1.5">
-              {!readOnly && !isFrozenYear && activeFy !== "FY 2627" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (window.confirm(`Delete ${formatFyLong(activeFy)} from Risk Assessment tabs?`)) {
-                      removeYearTab(activeFy);
-                    }
-                  }}
-                  className="rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
-                >
-                  Delete Year
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </div>
 
       {error && (
@@ -813,8 +841,11 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
         </div>
       )}
       {msg && (
-        <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
-          {msg}
+        <div className="mb-3 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">
+          <span>{msg}</span>
+          <button type="button" onClick={() => setMsg(null)} aria-label="Dismiss" className="ml-2 font-bold text-emerald-700 hover:text-emerald-900">
+            ×
+          </button>
         </div>
       )}
 
@@ -1415,7 +1446,7 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
 
                           {showDetail && (
                             <>
-                              <td className="px-1.5 py-2 text-center font-mono text-xs font-semibold text-slate-700">
+                              <td className="min-w-[84px] px-2 py-2 text-center font-mono text-xs font-semibold text-slate-700 whitespace-nowrap">
                                 {blankYears.includes(activeFy) ? "—" : row.matrix_cell}
                               </td>
                               <td className="px-2.5 py-2 text-[11px] font-medium text-slate-700 whitespace-nowrap">
@@ -1442,13 +1473,25 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
                                   </select>
                                 ) : (
                                   <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
-                                    {row.target_qtr}
+                                    {row.composite_rating === "EH" || row.composite_rating === "VH"
+                                      ? "Q1"
+                                      : row.composite_rating === "H"
+                                        ? "Q2"
+                                        : row.composite_rating === "M"
+                                          ? "Q3"
+                                          : "Q4"}
                                   </span>
                                 )}
                               </td>
                               <td className="px-1.5 py-2 text-center">
                                 <span className="rounded-md bg-slate-50 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-600 ring-1 ring-slate-200">
-                                  {row.next_qtr}
+                                  {row.composite_rating === "EH" || row.composite_rating === "VH"
+                                    ? "Q1"
+                                    : row.composite_rating === "H"
+                                      ? "Q2"
+                                      : row.composite_rating === "M"
+                                        ? "Q3"
+                                        : "Q4"}
                                 </span>
                               </td>
                               <td className="px-3 py-2 font-mono text-[11px] text-slate-600 whitespace-nowrap">

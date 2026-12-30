@@ -507,50 +507,6 @@ export function ThresholdsAndRulesPanel({ wb, activeFy, editTrigger = 0, onWorkb
           </table>
         </div>
       </section>
-
-      {/* Master Dropdown Validation Lists (Reference) */}
-      <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <div className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-bold uppercase tracking-wide text-slate-700">
-          Master Dropdown Validation Lists (Live System Constants)
-        </div>
-        <div className="grid grid-cols-2 gap-4 p-4 text-xs sm:grid-cols-3 lg:grid-cols-5">
-          <div>
-            <div className="mb-1 font-semibold text-slate-800">Scores</div>
-            <div className="font-mono text-slate-600">{wb.score_options.join(" · ")}</div>
-          </div>
-          <div>
-            <div className="mb-1 font-semibold text-slate-800">Quarters</div>
-            <div className="font-mono text-slate-600">{wb.quarter_options.join(" · ")}</div>
-          </div>
-          <div>
-            <div className="mb-1 font-semibold text-slate-800">Ledger Status</div>
-            <div className="text-slate-600">{wb.status_options.join(" · ")}</div>
-          </div>
-          <div>
-            <div className="mb-1 font-semibold text-slate-800">EH / VH Cycles</div>
-            <div className="font-mono text-slate-600">EH: 12M/6M/3M · VH: 12M/9M/6M</div>
-          </div>
-          <div>
-            <div className="mb-1 font-semibold text-slate-800">FY Range ({wb.fy_options.length}Y)</div>
-            <div className="font-mono text-slate-600">{formatFyLong(wb.fy_options[0])} → {formatFyLong(wb.fy_options[wb.fy_options.length - 1])}</div>
-          </div>
-        </div>
-      </section>
-
-      {/* Compact Footer Callout */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
-        <span>
-          <strong className="text-slate-900">Active Plan {formatFyLong(activeFy)}:</strong>{" "}
-          {wb.annual_plan.total_due} audits due · Automatically excludes Completed items and carries forward Deferred items from the 12-Year Ledger.
-        </span>
-        <button
-          type="button"
-          onClick={() => onSelectView?.("plan")}
-          className="font-semibold text-[#0F1E33] hover:underline"
-        >
-          Open Annual Plan →
-        </button>
-      </div>
     </div>
   );
 }

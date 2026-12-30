@@ -36,6 +36,25 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [plannedFys, setPlannedFys] = useState<Set<string>>(() => new Set(["FY 2627"]));
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ year_tabs: string[]; blank_years: string[] }>("/api/v1/v10/ra-state", { cache: "no-store" })
+      .then((res) => {
+        if (!active || !res) return;
+        const tabs = Array.isArray(res.year_tabs) ? res.year_tabs : ["FY 2627"];
+        const blanks = new Set(Array.isArray(res.blank_years) ? res.blank_years : []);
+        setPlannedFys(new Set(tabs.filter((fy) => !blanks.has(fy))));
+      })
+      .catch(() => null);
+    return () => { active = false; };
+  }, []);
+
+  const isEntityDueInFy = (entityId: string, _fy: string): boolean => {
+    const u = wb.universe.find((x) => x.entity_id === entityId);
+    return Boolean(u && !u.is_sunset);
+  };
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -108,24 +127,6 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-orange-500" /> Deferred / Carried</span>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={jumpToActiveFy}
-            className="h-7 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-          >
-            Jump to {formatFyLong(activeFy)}
-          </button>
-          {!readOnly && editMode && (
-            <button
-              type="button"
-              onClick={() => onEditModeChange(false)}
-              className="h-7 rounded-lg bg-amber-600 px-2.5 text-[11px] font-medium text-white hover:bg-amber-700"
-            >
-              Done Editing
-            </button>
-          )}
-        </div>
       </div>
 
       {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-1.5 text-xs text-red-800">{error}</div>}
@@ -142,9 +143,6 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
               <th className="sticky left-0 z-30 min-w-[245px] border-r border-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-left shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
                 Entity &amp; ID
               </th>
-              <th className="min-w-[80px] border-r border-slate-200 px-2 py-2.5 text-center">
-                Cycle
-              </th>
               {fyOptions.map((fy) => {
                 const isActive = fy === activeFy;
                 return (
@@ -159,9 +157,6 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                   </th>
                 );
               })}
-              <th className="sticky right-0 z-30 w-[140px] min-w-[140px] border-l border-slate-200 bg-[#F8FAFC] px-3 py-2.5 text-center shadow-[-4px_0_8px_rgba(0,0,0,0.04)]">
-                {formatFyLong(activeFy)} Status
-              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -186,9 +181,6 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                       <div className="truncate text-[13px] font-medium text-slate-900">{row.entity_name}</div>
                       <div className="mt-0.5 font-mono text-[11px] text-slate-500">{row.entity_id}</div>
                     </td>
-                    <td className="border-r border-slate-200 px-2 py-2.5 text-center font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                      {row.cycle_qtr.replace("M | ", "m · ")}
-                    </td>
                     {fyOptions.map((fy) => {
                       const val = row.cells[fy] ?? "—";
                       const isActive = fy === activeFy;
@@ -197,6 +189,8 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                       const isCarried = val.startsWith("CARRIED FORWARD");
                       const isInProgress = !isCompleted && !isCarried && cellStatus === "In Progress";
                       const isDeferred = !isCompleted && !isCarried && cellStatus === "Deferred";
+                      const isAutoPlanned = plannedFys.has(fy) && isEntityDueInFy(row.entity_id, fy);
+                      const hasRealPlanData = isCompleted || isCarried || isInProgress || isDeferred || cellStatus === "Sunset" || isAutoPlanned;
                       const cellClass = isCompleted
                         ? "border-emerald-200/80 bg-emerald-50/80 text-emerald-800"
                         : isCarried || isDeferred
@@ -220,7 +214,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                             isActive ? "bg-amber-50/40" : ""
                           }`}
                         >
-                          {val === "—" ? (
+                          {!hasRealPlanData ? (
                             cellStatus === "Sunset" ? (
                               <span className="inline-block rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-400">
                                 Sunset
@@ -232,7 +226,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                                 onChange={(e) => {
                                   if (e.target.value) onStatusChange(row, e.target.value, fy);
                                 }}
-                                className="h-7 w-[108px] rounded-md border border-dashed border-slate-300 bg-white px-1.5 text-[11px] text-slate-500 hover:border-slate-400 focus:outline-none"
+                                className="h-7 w-[108px] rounded-md border border-dashed border-slate-200 bg-slate-50/40 px-1.5 text-[11px] text-slate-400 hover:border-slate-300 hover:bg-white hover:text-slate-600 focus:outline-none"
                               >
                                 <option value="">+ Add…</option>
                                 {wb.status_options.map((st) => (
@@ -272,38 +266,35 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                               <span className="text-[11px] font-semibold leading-tight whitespace-nowrap">
                                 {label}
                               </span>
-                              <span className="mt-0.5 font-mono text-[11px] tabular-nums opacity-80 whitespace-nowrap">
-                                {formatCompactDateRange(val)}
+                              <span className="mt-0.5 font-mono text-[10px] tabular-nums opacity-80 whitespace-nowrap">
+                                {(() => {
+                                  const u = wb.universe.find((x) => x.entity_id === row.entity_id);
+                                  const q = u
+                                    ? (u.composite_rating === "EH" || u.composite_rating === "VH"
+                                        ? "Q1"
+                                        : u.composite_rating === "H"
+                                          ? "Q2"
+                                          : u.composite_rating === "M"
+                                            ? "Q3"
+                                            : "Q4")
+                                    : "Q1";
+                                  const digits = fy.replace(/[^0-9]/g, "");
+                                  const fyStart = digits.length === 4 ? 2000 + Number(digits.slice(0, 2)) : 2026;
+                                  const startMonth = q === "Q1" ? 4 : q === "Q2" ? 7 : q === "Q3" ? 10 : 1;
+                                  const startYear = q === "Q4" ? fyStart + 1 : fyStart;
+                                  const auditStart = new Date(Date.UTC(startYear, startMonth - 1, 1));
+                                  const revEnd = new Date(auditStart.getTime() - 86400000);
+                                  const revStart = new Date(Date.UTC(revEnd.getUTCFullYear() - 1, revEnd.getUTCMonth(), revEnd.getUTCDate() + 1));
+                                  const fmt = (d: Date) =>
+                                    d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).replace(/ /g, "-");
+                                  return `${fmt(revStart)} to ${fmt(revEnd)}`;
+                                })()}
                               </span>
                             </div>
                           )}
                         </td>
                       );
                     })}
-                    <td className="sticky right-0 z-10 w-[140px] border-l border-slate-200 bg-white px-2.5 py-2 text-center shadow-[-4px_0_8px_rgba(0,0,0,0.04)] group-hover:bg-slate-50">
-                      {row.is_sunset ? (
-                        <span
-                          title={row.disable_date ? `Sunset since ${row.disable_date}` : "Sunset"}
-                          className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusPillStyle("Sunset")}`}
-                        >
-                          Sunset
-                        </span>
-                      ) : editMode && !readOnly ? (
-                        <select
-                          value={row.execution_status}
-                          onChange={(e) => onStatusChange(row, e.target.value)}
-                          className={`h-7 w-full rounded-md border px-1.5 text-[11px] font-semibold focus:outline-none ${statusPillStyle(row.execution_status)}`}
-                        >
-                          {wb.status_options.map((st) => (
-                            <option key={st} value={st}>{st}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${statusPillStyle(row.execution_status)}`}>
-                          {row.execution_status}
-                        </span>
-                      )}
-                    </td>
                   </tr>
                 );
               })

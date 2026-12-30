@@ -59,7 +59,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const readOnly = !canManagePlan;
   const canDelete = canManagePlan;
 
-  const [viewMode, setViewMode] = useState<"board" | "table" | "calendar">("board");
+  const [viewMode, setViewMode] = useState<"board" | "table" | "calendar">("table");
   const [qtrFilter, setQtrFilter] = useState("ALL");
   const [ratingFilter, setRatingFilter] = useState("ALL");
   const [search, setSearch] = useState("");
@@ -67,6 +67,28 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const justDraggedRef = useRef(false);
   const [dropTarget, setDropTarget] = useState<ColumnStatus | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [raState, setRaState] = useState<{ year_tabs: string[]; blank_years: string[] } | null>(null);
+  const [importing, setImporting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch<{ year_tabs: string[]; blank_years: string[] }>("/api/v1/v10/ra-state", { cache: "no-store" })
+      .then((res) => {
+        if (!active || !res) return;
+        setRaState({
+          year_tabs: Array.isArray(res.year_tabs) ? res.year_tabs : ["FY 2627"],
+          blank_years: Array.isArray(res.blank_years) ? res.blank_years : [],
+        });
+      })
+      .catch(() => null);
+    return () => { active = false; };
+  }, [activeFy]);
+
+  const missingRaForFy = Boolean(
+    raState && (!raState.year_tabs.includes(activeFy) || raState.blank_years.includes(activeFy))
+  );
+  const [showCsvMenu, setShowCsvMenu] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -161,13 +183,48 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
     return map;
   }, [wb.ledger.rows]);
 
+  const hasPriorLedgerData = useMemo(() => {
+    return wb.ledger.rows.some((r) =>
+      Object.entries(r.cell_statuses ?? {}).some(([, st]) => st === "Completed" || st === "In Progress" || st === "Deferred") ||
+      Object.values(r.cells ?? {}).some((v) => v.startsWith("Completed") || v.startsWith("CARRIED FORWARD"))
+    );
+  }, [wb.ledger.rows]);
+
   const allCards = useMemo<KanbanCard[]>(() => {
+    if (missingRaForFy) return [];
+    const fyDigits = activeFy.replace(/[^0-9]/g, "");
+    const fyStartYear = fyDigits.length === 4 ? 2000 + Number(fyDigits.slice(0, 2)) : 2026;
+
+    const quarterByRating = (rating: string): string => {
+      if (rating === "EH" || rating === "VH") return "Q1";
+      if (rating === "H") return "Q2";
+      if (rating === "M") return "Q3";
+      return "Q4";
+    };
+
+    const rollingLast12Months = (qtr: string): string => {
+      const startMonth = qtr === "Q1" ? 4 : qtr === "Q2" ? 7 : qtr === "Q3" ? 10 : 1;
+      const startYear = qtr === "Q4" ? fyStartYear + 1 : fyStartYear;
+      const auditStart = new Date(Date.UTC(startYear, startMonth - 1, 1));
+      const revEnd = new Date(auditStart.getTime() - 86400000);
+      const revStart = new Date(Date.UTC(revEnd.getUTCFullYear() - 1, revEnd.getUTCMonth(), revEnd.getUTCDate() + 1));
+      const fmt = (d: Date) =>
+        d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).replace(/ /g, "-");
+      return `${fmt(revStart)} to ${fmt(revEnd)}`;
+    };
+
+    const yearOffset = fyStartYear - 2026;
+    const isDueInFy = (cycleMonths: number): boolean => {
+      if (cycleMonths <= 12) return true;
+      if (cycleMonths === 24) return yearOffset >= 1 && yearOffset % 2 === 1;
+      if (cycleMonths === 36) return yearOffset >= 2 && yearOffset % 3 === 2;
+      return false;
+    };
+
     return wb.universe
       .filter((u) => {
         if (u.is_sunset) return false;
-        const ledgerRow = ledgerByEntity.get(u.entity_id);
-        const period = ledgerRow?.cells[activeFy] ?? u.active_fy_period;
-        return period !== "—" || u.execution_status !== "Planned";
+        return isDueInFy(u.cycle_months);
       })
       .map((u) => {
         const plan = planByEntity.get(u.entity_id);
@@ -175,22 +232,39 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
         const status: ColumnStatus = COLUMNS.includes(rawStatus as ColumnStatus)
           ? (rawStatus as ColumnStatus)
           : "Planned";
-        const auditId = u.audit_id || plan?.audit_id || u.entity_id;
+        const seqPart = u.entity_id.split("-").pop() ?? u.entity_id;
+        const baseAuditId = fyDigits.length === 4
+          ? `AUD-${fyDigits}-${seqPart}`
+          : (u.entity_id.startsWith("ENT-")
+              ? `AUD-${u.entity_id.slice(4)}`
+              : (u.audit_id || plan?.audit_id || u.entity_id));
+        const quarterVal = quarterByRating(u.composite_rating);
+        const auditId = baseAuditId.endsWith(`-${quarterVal}`) ? baseAuditId : `${baseAuditId}-${quarterVal}`;
+        const reviewPeriod = !hasPriorLedgerData
+          ? rollingLast12Months(quarterVal)
+          : (plan?.review_period ?? u.active_fy_period);
         return {
           entity_id: u.entity_id,
           entity_name: u.entity_name,
           display_id: auditId,
-          is_launched: auditId.startsWith("AUD-"),
-          quarter: plan?.scheduled_quarter ?? u.next_qtr ?? u.target_qtr,
+          is_launched: Boolean(u.audit_id && u.audit_id.startsWith("AUD-")),
+          quarter: quarterVal,
           cycle_months: u.cycle_months,
           composite_rating: u.composite_rating,
           escalated: u.escalated || u.composite_rating === "EH",
           matrix_cell: u.matrix_cell,
-          review_period: plan?.review_period ?? u.active_fy_period,
+          review_period: reviewPeriod,
           status,
         };
+      })
+      .sort((a, b) => {
+        const rank: Record<string, number> = { EH: 0, VH: 1, H: 2, M: 3, L: 4 };
+        const ra = rank[a.composite_rating] ?? 9;
+        const rb = rank[b.composite_rating] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return a.quarter.localeCompare(b.quarter) || a.entity_id.localeCompare(b.entity_id);
       });
-  }, [wb.universe, activeFy, planByEntity, ledgerByEntity]);
+  }, [wb.universe, activeFy, planByEntity, ledgerByEntity, hasPriorLedgerData, missingRaForFy]);
 
   const cards = useMemo<KanbanCard[]>(() => {
     const q = search.trim().toLowerCase();
@@ -224,6 +298,45 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  function downloadPlanTemplateCsv() {
+    const header = "entity_name,entry_date,p8,p2,p6,p3,p9,p1,p4,p5,p7,disable_date";
+    const sample = "Core Banking Solution (CBS),2026-04-01,3,3,2,2,2,2,2,2,1,";
+    const blob = new Blob([[header, sample].join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "audit-plan-template.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function onImportPlanCsv(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || readOnly) return;
+    setImporting(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const data = await apiFetch<V10Workbook & { import_summary?: { imported: number; skipped: number; errors: string[] } }>(
+        `/api/v1/v10/universe/import?active_fy=${encodeURIComponent(activeFy)}`,
+        { method: "POST", body: form }
+      );
+      onWorkbookUpdated(data);
+      const sum = data.import_summary;
+      if (sum) {
+        setMsg(`Imported ${sum.imported} row(s)${sum.skipped ? `, skipped ${sum.skipped}` : ""}.`);
+        if (sum.errors.length > 0) setError(sum.errors.join(" · "));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "CSV import failed.");
+    } finally {
+      setImporting(false);
+    }
+  }
 
   function exportPlanCsv() {
     const esc = (v: unknown) => {
@@ -393,15 +506,8 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
           </select>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={exportPlanCsv}
-            className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            Export CSV
-          </button>
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-            {(["board", "table", "calendar"] as const).map((m) => (
+            {(["table", "board"] as const).map((m) => (
               <button
                 key={m}
                 type="button"
@@ -414,53 +520,17 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
               </button>
             ))}
           </div>
-          {!readOnly && (
-            <button
-              type="button"
-              onClick={() => {
-                setAddStatus("Planned");
-                setShowAdd(true);
-              }}
-              className="h-8 rounded-lg bg-[#0F172A] px-3 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              + Add Card
-            </button>
-          )}
         </div>
       </div>
 
       {error && <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-800">{error}</div>}
       {msg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800">{msg}</div>}
-
-      {/* Q1–Q4 Auditor Capacity & Man-Day Load Bar */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {wb.quarter_options.map((q) => {
-          const qCards = allCards.filter((c) => c.quarter === q && c.status !== "Completed" && c.status !== "Deferred");
-          const qMd = qCards.reduce((sum, c) => sum + ratingMdMultiplier(c.composite_rating), 0);
-          return (
-            <button
-              key={q}
-              type="button"
-              onClick={() => setQtrFilter(qtrFilter === q ? "ALL" : q)}
-              className={`flex items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition ${
-                qtrFilter === q
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
-              }`}
-            >
-              <div>
-                <div className="font-mono font-bold">{q}</div>
-                <div className={`text-[11px] ${qtrFilter === q ? "text-slate-300" : "text-slate-500"}`}>
-                  {qCards.length} audit{qCards.length === 1 ? "" : "s"}
-                </div>
-              </div>
-              <div className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold ${qtrFilter === q ? "bg-white/15 text-white" : "bg-slate-100 text-slate-700"}`}>
-                {qMd.toFixed(1)}× MD
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {missingRaForFy && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+          <strong>No completed Risk Assessment found for {formatFyLong(activeFy)}.</strong>{" "}
+          Complete and save the Risk Assessment for {formatFyLong(activeFy)} in PostgreSQL before generating its Audit Plan.
+        </div>
+      )}
 
       {/* Board (Trello Kanban) or Table View */}
       {viewMode === "calendar" ? (
@@ -518,24 +588,36 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
           <table className="min-w-full border-collapse text-xs">
             <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-slate-600">
               <tr className="border-b border-slate-200 text-left">
-                <th className="px-4 py-2.5">Entity &amp; ID</th>
-                <th className="px-3 py-2.5 text-center">Qtr</th>
-                <th className="px-3 py-2.5 text-center">Cycle</th>
-                <th className="px-3 py-2.5 text-center">Rating</th>
-                <th className="px-3 py-2.5">Review Period</th>
-                <th className="px-3 py-2.5 text-center">Status</th>
-                <th className="px-3 py-2.5 text-right">Actions</th>
+                <th className="px-4 py-2.5 whitespace-nowrap">Audit ID<br /><span className="font-normal text-slate-400">(AUD-YYZZ-#########-Q#)</span></th>
+                <th className="px-4 py-2.5">Auditable Entity</th>
+                <th className="px-3 py-2.5 text-center whitespace-nowrap">Scheduled Quarter</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Audit Review Period Covered (Gap-Free)</th>
+                <th className="px-3 py-2.5 text-center whitespace-nowrap">Composite Risk Rating</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Matrix Cell &amp; Scheduling Basis</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Execution, Sampling &amp; Escalation Guidance</th>
+                <th className="px-3 py-2.5 text-center whitespace-nowrap">Ledger Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {cards.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-12 text-center text-xs text-slate-500">
+                  <td colSpan={8} className="px-4 py-12 text-center text-xs text-slate-500">
                     No Audit Plan items match your current filters.
                   </td>
                 </tr>
               ) : (
-              cards.map((card) => (
+              cards.map((card) => {
+                const samplingGuidance =
+                  card.composite_rating === "EH" || card.escalated
+                    ? "100% Testing | 1.50x Base Man-Days [ACB ESCALATION]"
+                    : card.composite_rating === "VH"
+                      ? "25% Sample (Min 30, Max 100) | 1.25x Base Man-Days"
+                      : card.composite_rating === "H"
+                        ? "15% Sample (Min 25, Max 60) | 1.00x Base Man-Days"
+                        : card.composite_rating === "M"
+                          ? "10% Sample (Min 15, Max 40) | 0.85x Base Man-Days"
+                          : "5% Sample (Min 10, Max 25) | 0.70x Base Man-Days";
+                return (
                 <tr
                   key={card.entity_id}
                   id={`plan-card-${card.entity_id}`}
@@ -544,19 +626,26 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                     highlightId === card.entity_id ? "bg-amber-50/70 ring-2 ring-inset ring-amber-400" : ""
                   }`}
                 >
-                  <td className="px-4 py-2.5">
-                    <div className="font-semibold text-slate-900">{card.entity_name}</div>
-                    <div className="font-mono text-[11px] text-slate-500">{card.display_id}</div>
+                  <td className="px-4 py-2.5 font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                    {card.display_id}
+                  </td>
+                  <td className="px-4 py-2.5 font-semibold text-slate-900">
+                    {card.entity_name}
                   </td>
                   <td className="px-3 py-2.5 text-center font-mono font-semibold text-slate-700">{card.quarter}</td>
-                  <td className="px-3 py-2.5 text-center font-mono text-slate-600">{card.cycle_months}m</td>
+                  <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
+                    {card.review_period && card.review_period !== "—" ? card.review_period : formatFyLong(activeFy)}
+                  </td>
                   <td className="px-3 py-2.5 text-center">
                     <span className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${ratingBadgeClass(card.composite_rating)}`}>
                       {card.composite_rating}
                     </span>
                   </td>
-                  <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
-                    {card.review_period && card.review_period !== "—" ? formatCompactDateRange(card.review_period) : formatFyLong(activeFy)}
+                  <td className="px-3 py-2.5 text-[11px] text-slate-700 whitespace-nowrap">
+                    {card.matrix_cell.startsWith("Cell ") ? card.matrix_cell : `Cell ${card.matrix_cell}`} | Scheduled
+                  </td>
+                  <td className={`px-3 py-2.5 text-[11px] whitespace-nowrap ${card.escalated || card.composite_rating === "EH" ? "font-semibold text-red-700" : "text-slate-600"}`}>
+                    {samplingGuidance}
                   </td>
                   <td className="px-3 py-2.5 text-center">
                     <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
@@ -564,32 +653,9 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                       {card.status}
                     </span>
                   </td>
-                  <td className="px-3 py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                    <Link href={`/risk-assessment/universe?entity=${encodeURIComponent(card.entity_id)}`} className="mr-3 text-[11px] font-semibold text-slate-600 hover:underline">
-                      Scoring →
-                    </Link>
-                    {card.is_launched ? (
-                      <Link href="/audits" className="text-[11px] font-semibold text-[#0F172A] hover:underline">
-                        Open →
-                      </Link>
-                    ) : card.status === "Completed" ? (
-                      <span className="text-[11px] font-semibold text-emerald-700">Done</span>
-                    ) : canManagePlan ? (
-                      <button
-                        type="button"
-                        onClick={() => setLaunchCard(card)}
-                        className="text-[11px] font-semibold text-[#0F172A] hover:underline"
-                      >
-                        Launch →
-                      </button>
-                    ) : (
-                      <Link href="/audits" className="text-[11px] font-semibold text-slate-400">
-                        Planned
-                      </Link>
-                    )}
-                  </td>
                 </tr>
-              ))
+                );
+              })
               )}
             </tbody>
           </table>
