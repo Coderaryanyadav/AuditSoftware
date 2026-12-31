@@ -15,21 +15,28 @@ export default function ConfiguratorPage() {
   const { role, financialYear, setFinancialYear } = useAuthStore();
   const canEdit = role === "HIA_CAE";
   const [editTrigger, setEditTrigger] = useState(0);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
-  const [yearTabs, setYearTabs] = useState<string[]>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const saved = JSON.parse(localStorage.getItem(TABS_STORAGE_KEY) || "null");
-        if (Array.isArray(saved) && saved.length > 0) return saved;
-      } catch {
-        // ignore
-      }
-    }
-    return [globalFyToV10(financialYear)];
-  });
+  const [yearTabs, setYearTabs] = useState<string[]>([globalFyToV10(financialYear)]);
   const [showAddYear, setShowAddYear] = useState(false);
   const addYearRef = useRef<HTMLDivElement>(null);
   const { wb, setWb, loading, error, load } = useV10Workbook(activeFy);
+
+  useEffect(() => {
+    fetch("/api/v1/v10/ra-state", { credentials: "include", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.configured_years) && data.configured_years.length > 0) {
+          setYearTabs(data.configured_years);
+          try {
+            localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(data.configured_years));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const persistTabs = useCallback((tabs: string[]) => {
     setYearTabs(tabs);
@@ -97,8 +104,9 @@ export default function ConfiguratorPage() {
     setShowAddYear(false);
     // Auto-persist the new year's methodology config to PostgreSQL so Risk Assessment & Audit Plan can use it immediately
     if (canEdit && wb) {
+      setSaveError(null);
       try {
-        await fetch(`/api/v1/v10/methodology?active_fy=${encodeURIComponent(fy)}`, {
+        const res = await fetch(`/api/v1/v10/methodology?active_fy=${encodeURIComponent(fy)}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
@@ -110,8 +118,12 @@ export default function ConfiguratorPage() {
             matrix_cells: wb.methodology.matrix_cells,
           }),
         });
-      } catch {
-        // user can still save manually via Edit Thresholds
+        if (!res.ok) {
+          const text = await res.text().catch(() => "");
+          setSaveError(`Failed to initialize ${fy} methodology in PostgreSQL (${res.status}). ${text.slice(0, 120)}`);
+        }
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : `Failed to initialize ${fy} methodology.`);
       }
     }
     handleSelectFy(fy);
@@ -211,9 +223,9 @@ export default function ConfiguratorPage() {
           )}
         </div>
 
-        {error && (
+        {(error || saveError) && (
           <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs text-red-800">
-            {error}
+            {saveError || error}
           </div>
         )}
 

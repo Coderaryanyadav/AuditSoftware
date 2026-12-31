@@ -153,7 +153,7 @@ export function AnnualAuditPlanPanel({
             onClick={onOpenLedger}
             className="h-8 rounded-lg bg-[#0F1E33] px-3 text-xs font-medium text-white hover:bg-slate-800"
           >
-            Open 12-Year Ledger →
+            Open Audit Ledger →
           </button>
         </div>
       </div>

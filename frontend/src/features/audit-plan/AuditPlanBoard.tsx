@@ -672,6 +672,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
           <table className="min-w-full border-collapse text-xs">
             <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-slate-600">
               <tr className="border-b border-slate-200 text-left">
+                <th className="w-10 px-2 py-2.5 text-center whitespace-nowrap">#</th>
                 <th className="px-4 py-2.5 whitespace-nowrap">Audit ID<br /><span className="font-normal text-slate-400">(AUD-YYZZ-#########-Q#)</span></th>
                 <th className="px-4 py-2.5">Auditable Entity</th>
                 <th className="px-3 py-2.5 text-center whitespace-nowrap">Scheduled Quarter</th>
@@ -685,12 +686,12 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
             <tbody className="divide-y divide-slate-100">
               {cards.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-12 text-center text-xs text-slate-500">
+                  <td colSpan={9} className="px-4 py-12 text-center text-xs text-slate-500">
                     No Audit Plan items match your current filters.
                   </td>
                 </tr>
               ) : (
-              cards.map((card) => {
+              cards.map((card, rowIdx) => {
                 const samplingGuidance =
                   card.composite_rating === "EH" || card.escalated
                     ? "100% Testing | 1.50x Base Man-Days [ACB ESCALATION]"
@@ -710,6 +711,9 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                     highlightId === card.entity_id ? "bg-amber-50/70 ring-2 ring-inset ring-amber-400" : ""
                   }`}
                 >
+                  <td className="w-10 px-2 py-2.5 text-center font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                    {rowIdx + 1}
+                  </td>
                   <td className="px-4 py-2.5 font-mono text-[11px] font-semibold text-slate-700 whitespace-nowrap">
                     {card.display_id}
                   </td>

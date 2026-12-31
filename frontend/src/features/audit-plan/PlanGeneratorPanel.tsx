@@ -527,7 +527,7 @@ export function PlanGeneratorPanel({
                 ["Step 1", "Universe Lifecycle Maintenance", "On Audit Universe, add newly onboarded systems with Discovery Dates & enter Sunset Dates for decommissioned systems."],
                 ["Step 2", "Annual Risk Assessment Roll-Forward", `Review ${priorRaTab} scores and update changed 1–3 parameter ratings for ${raTab} before freezing the FY plan.`],
                 ["Step 3", "Plan Configuration & KPI Review", `Select ${formatFyLong(activeFy)} above, confirm EH/VH policy cycles (${ehCycle}M / ${vhCycle}M), and verify Cell C escalations.`],
-                ["Step 4", "Board Pack Approval & Ledger Update", "Freeze FY Snapshot (SHA-256) for ACB approval, export CSV/Board Pack, and track execution in 12-Year Ledger."],
+                ["Step 4", "Board Pack Approval & Ledger Update", "Freeze FY Snapshot (SHA-256) for ACB approval, export CSV/Board Pack, and track execution in Audit Ledger."],
               ].map(([step, phase, desc]) => (
                 <tr key={step}>
                   <td className="border-r border-slate-200 px-2 py-2 text-center font-mono font-bold text-slate-900">{step}</td>

@@ -276,7 +276,7 @@ export function EntityDetailDrawer({
               onClick={() => { onClose(); onOpenLedger(); }}
               className="text-xs font-medium text-slate-700 hover:text-slate-900 hover:underline"
             >
-              12-Year Ledger →
+              Audit Ledger →
             </button>
             <Link
               href={`/intelligence?entity=${encodeURIComponent(row.entity_id)}`}

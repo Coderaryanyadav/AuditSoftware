@@ -315,6 +315,9 @@ export function MasterRegistryTable({
               </th>
             </tr>
             <tr className="border-b-2 border-slate-800 bg-[#0F2442] text-[11px] font-semibold text-white">
+              <th className="w-10 border-r border-slate-500/50 bg-[#0F2442] px-2 py-2 text-center">
+                #
+              </th>
               <th
                 onClick={() => toggleSort("name")}
                 className="sticky left-0 z-30 min-w-[265px] cursor-pointer select-none border-r border-slate-500/50 bg-[#0F2442] px-3 py-2 text-left hover:bg-[#173359]"
@@ -368,7 +371,7 @@ export function MasterRegistryTable({
                 </td>
               </tr>
             ) : (
-              sortedRows.map((row) => {
+              sortedRows.map((row, rowIdx) => {
                 const isBusy = busyId === row.entity_id;
                 const status = row.lifecycle_status ?? (row.is_sunset ? "Sunset / Excluded" : "Active");
                 const isSunset = status.startsWith("Sunset");
@@ -389,6 +392,10 @@ export function MasterRegistryTable({
                           : "even:bg-slate-50/55 hover:bg-sky-50/40"
                     }`}
                   >
+                    {/* Serial No. */}
+                    <td className={`w-10 border-r border-amber-200/90 ${creamBg} px-2 py-2 text-center font-mono text-[11px] text-slate-400`}>
+                      {rowIdx + 1}
+                    </td>
                     {/* 1A: Entity Name */}
                     <td
                       onClick={() => {

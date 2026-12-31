@@ -58,9 +58,17 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
     return () => { active = false; };
   }, [activeFy]);
 
-  const isEntityDueInFy = (entityId: string, _fy: string): boolean => {
+  const isEntityDueInFy = (entityId: string, fy: string): boolean => {
     const u = wb.universe.find((x) => x.entity_id === entityId);
-    return Boolean(u && !u.is_sunset);
+    if (!u || u.is_sunset) return false;
+    const fyIdx = wb.ledger.fy_options.indexOf(fy);
+    const rating = (u.composite_rating || "").toUpperCase();
+    // 12m (EH/VH/H): due every year (Year 1+)
+    if (rating === "EH" || rating === "VH" || rating === "H") return true;
+    // 24m (M): due Year 2 (index 1), Year 4 (index 3), ...
+    if (rating === "M") return fyIdx >= 1 && fyIdx % 2 === 1;
+    // 36m (L): due Year 3 (index 2), Year 6 (index 5), ...
+    return fyIdx >= 2 && (fyIdx + 1) % 3 === 0;
   };
 
   useEffect(() => {
@@ -124,7 +132,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-semibold text-slate-900">
-            12-Year Audit Ledger ({formatFyLong(fyOptions[0])} → {formatFyLong(fyOptions[fyOptions.length - 1])})
+            Audit Ledger ({formatFyLong(fyOptions[0])} → {formatFyLong(fyOptions[fyOptions.length - 1])})
           </span>
           <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-medium text-slate-600">
             <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Active FY</span>
@@ -147,6 +155,9 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
         <table className="min-w-max border-collapse text-xs">
           <thead className="sticky top-0 z-20 bg-[#F8FAFC] text-[11px] font-semibold text-slate-600">
             <tr className="border-b border-slate-200">
+              <th className="w-10 border-r border-slate-200 bg-[#F8FAFC] px-2 py-2.5 text-center font-mono text-slate-400">
+                #
+              </th>
               <th className="sticky left-0 z-30 min-w-[245px] border-r border-slate-200 bg-[#F8FAFC] px-4 py-2.5 text-left shadow-[2px_0_6px_-2px_rgba(15,23,42,0.06)]">
                 Entity &amp; ID
               </th>
@@ -174,7 +185,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                 </td>
               </tr>
             ) : (
-              wb.ledger.rows.map((row) => {
+              wb.ledger.rows.map((row, rowIdx) => {
                 const isBusy = busyId === row.entity_id;
                 return (
                   <tr
@@ -184,6 +195,9 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                       highlightId === row.entity_id ? "bg-amber-50/70 ring-2 ring-inset ring-amber-400" : ""
                     }`}
                   >
+                    <td className="w-10 border-r border-slate-200 bg-white px-2 py-2.5 text-center font-mono text-[11px] text-slate-400 group-hover:bg-slate-50">
+                      {rowIdx + 1}
+                    </td>
                     <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-4 py-2.5 shadow-[2px_0_6px_-2px_rgba(15,23,42,0.04)] group-hover:bg-slate-50">
                       <div className="truncate text-[13px] font-medium text-slate-900">{row.entity_name}</div>
                       <div className="mt-0.5 font-mono text-[11px] text-slate-500">{row.entity_id}</div>

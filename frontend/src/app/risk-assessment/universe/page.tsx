@@ -248,8 +248,10 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
     });
   }
 
+  const baseRaFy = raYearTabs.length > 0 ? [...raYearTabs].sort()[0] : "FY 2627";
+
   function removeYearTab(fy: string) {
-    if (fy === "FY 2627") return;
+    if (fy === baseRaFy) return;
     const nextTabs = raYearTabs.filter((y) => y !== fy);
     const finalTabs = nextTabs.length > 0 ? nextTabs : ["FY 2627"];
     const nextBlank = blankYears.filter((y) => y !== fy);
@@ -276,7 +278,7 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
   }
 
   async function addYearTab(nextFy: string) {
-    const isNew = nextFy !== "FY 2627";
+    const isNew = nextFy !== baseRaFy;
     const prevRows = wb?.universe ?? [];
     const updated = Array.from(new Set([...raYearTabs, nextFy])).sort();
     setRaYearTabs(updated);
@@ -762,7 +764,7 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {view === "universe" && universeMode === "scoring" && !readOnly && !isFrozenYear && activeFy !== "FY 2627" && (
+            {view === "universe" && universeMode === "scoring" && !readOnly && !isFrozenYear && activeFy !== baseRaFy && (
               <button
                 type="button"
                 onClick={() => {
@@ -1135,6 +1137,9 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
                     </th>
                   </tr>
                   <tr className="border-b border-slate-200 bg-white text-[11px] font-semibold text-slate-600">
+                    <th className="w-10 border-r border-slate-200 bg-white px-2 py-2.5 text-center font-mono text-slate-400">
+                      #
+                    </th>
                     <th className="sticky left-0 z-30 min-w-[240px] border-r border-slate-200 bg-white px-4 py-2.5 text-left">
                       Auditable Entity Name
                     </th>
@@ -1262,7 +1267,7 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
                       </td>
                     </tr>
                   ) : (
-                    filteredUniverse.map((row) => {
+                    filteredUniverse.map((row, idx) => {
                       const isBusy = busyId === row.entity_id;
                       const isEditingName = editMode && editingId === row.entity_id;
                       return (
@@ -1277,6 +1282,10 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
                               : "even:bg-slate-50/35 hover:bg-sky-50/40"
                             } ${!editMode ? "cursor-pointer" : ""} ${isBusy ? "opacity-60" : ""}`}
                         >
+                          {/* Serial No. */}
+                          <td className="w-10 border-r border-slate-200 bg-white px-2 py-2.5 text-center font-mono text-[11px] text-slate-400 group-even:bg-[#F8FAFC] group-hover:bg-[#F0F9FF]">
+                            {idx + 1}
+                          </td>
                           {/* Column 1: Auditable Entity Name (Exact from Audit Universe) */}
                           <td className="sticky left-0 z-10 border-r border-slate-200 bg-white px-4 py-2.5 group-even:bg-[#F8FAFC] group-hover:bg-[#F0F9FF]">
                             {isEditingName ? (
