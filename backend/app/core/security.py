@@ -72,7 +72,7 @@ def set_session_cookie(response: Response, raw_token: str, max_age_seconds: int)
         value=raw_token,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="strict",
+        samesite="none" if settings.cookie_secure else "lax",
         max_age=max_age_seconds,
         path="/",
     )
@@ -83,6 +83,6 @@ def clear_session_cookie(response: Response) -> None:
         key=settings.session_cookie_name,
         httponly=True,
         secure=settings.cookie_secure,
-        samesite="strict",
+        samesite="none" if settings.cookie_secure else "lax",
         path="/",
     )
