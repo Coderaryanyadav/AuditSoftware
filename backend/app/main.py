@@ -103,8 +103,8 @@ app.add_middleware(
 )
 
 
-@app.get("/health")
-@app.get("/healthz")
+@app.api_route("/health", methods=["GET", "HEAD"])
+@app.api_route("/healthz", methods=["GET", "HEAD"])
 async def health():
     return {
         "status": "ok",
