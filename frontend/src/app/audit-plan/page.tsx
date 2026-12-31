@@ -38,9 +38,40 @@ export default function AuditPlanPage() {
   }
   const [showAddYear, setShowAddYear] = useState(false);
   const [showCsvMenu, setShowCsvMenu] = useState(false);
+  const [raYearTabs, setRaYearTabs] = useState<string[]>([]);
+
+  useEffect(() => {
+    apiFetch<{ year_tabs?: string[] }>("/api/v1/v10/ra-state")
+      .then((res) => {
+        if (Array.isArray(res?.year_tabs)) setRaYearTabs(res.year_tabs);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!showAddYear && !showCsvMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowAddYear(false);
+        setShowCsvMenu(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showAddYear, showCsvMenu]);
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
-  const [activeFy, setActiveFy] = useState<string>(() => globalFyToV10(financialYear));
+  const [activeFy, setActiveFy] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const savedFy = window.localStorage.getItem("pramaan_audit_plan_active_fy");
+        if (savedFy) return savedFy;
+      } catch {
+        // ignore
+      }
+    }
+    return globalFyToV10(financialYear);
+  });
   const { wb, setWb, loading, error, load } = useV10Workbook(activeFy);
 
   const refresh = useCallback(async (fy: string) => {
@@ -57,6 +88,11 @@ export default function AuditPlanPage() {
   function onFyChange(nextFy: string) {
     setActiveFy(nextFy);
     saveV10Fy(nextFy);
+    try {
+      window.localStorage.setItem("pramaan_audit_plan_active_fy", nextFy);
+    } catch {
+      // ignore
+    }
     const nextGlobal = v10FyToGlobal(nextFy);
     if (nextGlobal === financialYear) {
       load(nextFy, true);
@@ -139,16 +175,18 @@ export default function AuditPlanPage() {
                   >
                     +
                   </button>
-                  {showAddYear && (
-                    <div className="absolute left-0 top-8 z-50 max-h-64 w-36 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
-                      {(wb?.fy_options ?? []).filter((fy) => !planTabs.includes(fy)).length === 0 ? (
-                        <div className="px-2.5 py-2 text-center text-[11px] text-slate-400">
-                          All years open
-                        </div>
-                      ) : (
-                        (wb?.fy_options ?? [])
-                          .filter((fy) => !planTabs.includes(fy))
-                          .map((fy) => (
+                  {showAddYear && (() => {
+                    const allowedYears = (wb?.fy_options ?? []).filter(
+                      (fy) => !planTabs.includes(fy) && raYearTabs.includes(fy)
+                    );
+                    return (
+                      <div className="absolute left-0 top-8 z-50 max-h-64 w-52 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
+                        {allowedYears.length === 0 ? (
+                          <div className="px-2.5 py-2 text-center text-[11px] text-slate-400">
+                            Add year in Risk Assessment first
+                          </div>
+                        ) : (
+                          allowedYears.map((fy) => (
                             <button
                               key={fy}
                               type="button"
@@ -162,9 +200,10 @@ export default function AuditPlanPage() {
                               {formatFyLong(fy)}
                             </button>
                           ))
-                      )}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

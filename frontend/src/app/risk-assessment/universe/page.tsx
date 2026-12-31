@@ -721,16 +721,27 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
                     >
                       {addingYearBusy ? "…" : "+"}
                     </button>
-                    {showAddYear && (
-                      <div className="absolute left-0 top-8 z-50 max-h-64 w-36 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
-                        {fyOptions.filter((fy) => !raYearTabs.includes(fy)).length === 0 ? (
-                          <div className="px-2.5 py-2 text-center text-[11px] text-slate-400">
-                            All years added
-                          </div>
-                        ) : (
-                          fyOptions
-                            .filter((fy) => !raYearTabs.includes(fy))
-                            .map((fy) => (
+                    {showAddYear && (() => {
+                      let cfgTabs: string[] = [];
+                      if (typeof window !== "undefined") {
+                        try {
+                          const saved = JSON.parse(localStorage.getItem("pramaan_configurator_tabs") || "null");
+                          if (Array.isArray(saved)) cfgTabs = saved;
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      const allowedYears = fyOptions.filter(
+                        (fy) => !raYearTabs.includes(fy) && (cfgTabs.length === 0 || cfgTabs.includes(fy))
+                      );
+                      return (
+                        <div className="absolute left-0 top-8 z-50 max-h-64 w-48 overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg ring-1 ring-slate-900/5">
+                          {allowedYears.length === 0 ? (
+                            <div className="px-2.5 py-2 text-center text-[11px] text-slate-400">
+                              Add year in Configurator first
+                            </div>
+                          ) : (
+                            allowedYears.map((fy) => (
                               <button
                                 key={fy}
                                 type="button"
@@ -740,9 +751,10 @@ export function AuditUniversePageView({ initialMode = "master" }: { initialMode?
                                 <span>{formatFyLong(fy)}</span>
                               </button>
                             ))
-                        )}
-                      </div>
-                    )}
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

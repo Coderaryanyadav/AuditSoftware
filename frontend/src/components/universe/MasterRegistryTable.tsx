@@ -445,7 +445,14 @@ export function MasterRegistryTable({
                             type="date"
                             aria-label={`Sunset date for ${row.entity_name}`}
                             value={row.disable_date ?? ""}
-                            onChange={(e) => onPatchRow(row, { disable_date: e.target.value })}
+                            onChange={(e) => {
+                            const nextDate = e.target.value;
+                            if (nextDate && row.entry_date && nextDate < row.entry_date) {
+                              window.alert(`Sunset date (${nextDate}) cannot be earlier than Discovery date (${row.entry_date}).`);
+                              return;
+                            }
+                            onPatchRow(row, { disable_date: nextDate });
+                          }}
                             className="h-7 rounded border border-amber-400 bg-white px-1.5 font-mono text-[11px] text-slate-900"
                           />
                           {row.disable_date && (

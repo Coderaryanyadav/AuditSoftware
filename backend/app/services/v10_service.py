@@ -128,10 +128,10 @@ def resolve_status_audits_first(
     return "Planned"
 
 
-async def load_config_from_pg(session: AsyncSession) -> dict[str, Any] | None:
+async def load_config_from_pg(session: AsyncSession, config_key: str = DEFAULT_CONFIG_KEY) -> dict[str, Any] | None:
     row = (
         await session.execute(
-            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == DEFAULT_CONFIG_KEY)
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == config_key)
         )
     ).scalar_one_or_none()
     if row and isinstance(row.config_json, dict) and "table_1a" in row.config_json and "table_1b" in row.config_json:
@@ -143,17 +143,18 @@ async def save_config_to_pg(
     session: AsyncSession,
     cfg: dict[str, Any],
     *,
+    config_key: str = DEFAULT_CONFIG_KEY,
     updated_by_email: str | None = None,
 ) -> None:
     row = (
         await session.execute(
-            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == DEFAULT_CONFIG_KEY)
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == config_key)
         )
     ).scalar_one_or_none()
     if row is None:
         session.add(
             V10MethodologyConfig(
-                config_key=DEFAULT_CONFIG_KEY,
+                config_key=config_key,
                 config_json=cfg,
                 updated_by_email=updated_by_email,
                 updated_at_utc=_utc_now(),
@@ -169,10 +170,10 @@ async def save_config_to_pg(
     await session.flush()
 
 
-async def delete_config_from_pg(session: AsyncSession) -> None:
+async def delete_config_from_pg(session: AsyncSession, config_key: str = DEFAULT_CONFIG_KEY) -> None:
     row = (
         await session.execute(
-            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == DEFAULT_CONFIG_KEY)
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == config_key)
         )
     ).scalar_one_or_none()
     if row is not None:
@@ -181,6 +182,7 @@ async def delete_config_from_pg(session: AsyncSession) -> None:
 
 async def active_methodology_and_config(
     session: AsyncSession,
+    config_key: str = DEFAULT_CONFIG_KEY,
 ) -> tuple[RbiaMethodology | None, dict[str, Any]]:
     mth = (
         await session.execute(
@@ -195,7 +197,7 @@ async def active_methodology_and_config(
             await session.execute(select(RbiaMethodology).order_by(desc(RbiaMethodology.id)).limit(1))
         ).scalar_one_or_none()
 
-    saved = await load_config_from_pg(session)
+    saved = await load_config_from_pg(session, config_key=config_key)
     if saved is not None:
         return mth, saved
 
@@ -280,7 +282,7 @@ async def build_live_workbook(session: AsyncSession, active_fy: str) -> dict[str
             detail=f"Invalid active_fy '{active_fy}'. Expected one of {FY_OPTIONS[0]}..{FY_OPTIONS[-1]}.",
         )
 
-    _mth, cfg = await active_methodology_and_config(session)
+    _mth, cfg = await active_methodology_and_config(session, config_key=active_fy)
 
     entities = (
         await session.execute(select(AuditEntity).order_by(AuditEntity.display_id))

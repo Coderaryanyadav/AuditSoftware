@@ -155,9 +155,12 @@ async def update_v10_methodology(
             select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
         )
     ).scalar_one_or_none()
-    if existing_row and isinstance(existing_row.config_json, dict) and "ra_state" in existing_row.config_json:
-        new_cfg["ra_state"] = existing_row.config_json["ra_state"]
-    await save_config_to_pg(session, new_cfg, updated_by_email=principal.email)
+    if existing_row and isinstance(existing_row.config_json, dict):
+        if "ra_state" in existing_row.config_json:
+            new_cfg["ra_state"] = existing_row.config_json["ra_state"]
+        if "plan_quarter_overrides" in existing_row.config_json:
+            new_cfg["plan_quarter_overrides"] = existing_row.config_json["plan_quarter_overrides"]
+    await save_config_to_pg(session, new_cfg, config_key=active_fy, updated_by_email=principal.email)
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -177,12 +180,30 @@ async def update_v10_methodology(
 async def reset_v10_methodology(
     request: Request,
     active_fy: str = Query(default=DEFAULT_ACTIVE_FY),
+    force: bool = Query(default=False),
     session: AsyncSession = Depends(get_db),
     principal: Principal = Depends(require_audit_function),
 ):
     if principal.role != "HIA_CAE":
         raise HTTPException(status_code=403, detail="Only HIA_CAE can reset methodology overrides.")
-    await delete_config_from_pg(session)
+    existing_row = (
+        await session.execute(
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
+        )
+    ).scalar_one_or_none()
+    if existing_row and isinstance(existing_row.config_json, dict) and not force:
+        ra_tabs = set((existing_row.config_json.get("ra_state") or {}).get("year_tabs") or [])
+        if active_fy in ra_tabs:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot reset methodology for {active_fy}: active Risk Assessment exists for this year.",
+            )
+    preserved: dict[str, Any] = {}
+    if existing_row and isinstance(existing_row.config_json, dict):
+        for k in ("ra_state", "plan_quarter_overrides"):
+            if k in existing_row.config_json:
+                preserved[k] = existing_row.config_json[k]
+    await delete_config_from_pg(session, config_key=active_fy)
     await write_audit_log(
         session,
         actor_email=principal.email,
@@ -245,22 +266,35 @@ async def update_v10_entity(
             entity.disable_date = None
             entity.disable_reason = None
         else:
+            if len(raw_dd) != 10:
+                raise HTTPException(
+                    status_code=422,
+                    detail="disable_date must be YYYY-MM-DD (or empty to re-enable).",
+                )
             try:
-                entity.disable_date = date.fromisoformat(raw_dd[:10])
+                entity.disable_date = date.fromisoformat(raw_dd)
             except ValueError as exc:
                 raise HTTPException(
                     status_code=422,
                     detail="disable_date must be YYYY-MM-DD (or empty to re-enable).",
                 ) from exc
     if "disable_reason" in data:
-        entity.disable_reason = str(data["disable_reason"] or "").strip() or None
+        raw_dr = str(data["disable_reason"] or "")
+        if "\x00" in raw_dr:
+            raise HTTPException(status_code=422, detail="disable_reason must not contain null bytes.")
+        entity.disable_reason = raw_dr.strip() or None
     if "entry_date" in data:
         raw_ed = str(data["entry_date"] or "").strip()
         if raw_ed == "":
             custom.pop("v10_entry_date", None)
         else:
+            if len(raw_ed) != 10:
+                raise HTTPException(
+                    status_code=422,
+                    detail="entry_date must be YYYY-MM-DD.",
+                )
             try:
-                ed = date.fromisoformat(raw_ed[:10])
+                ed = date.fromisoformat(raw_ed)
             except ValueError as exc:
                 raise HTTPException(
                     status_code=422,
@@ -284,7 +318,10 @@ async def update_v10_entity(
             else:
                 custom["v10_target_qtr"] = "Q4"
     if "lifecycle_remarks" in data:
-        rem = str(data["lifecycle_remarks"] or "").strip()
+        raw_rem = str(data["lifecycle_remarks"] or "")
+        if "\x00" in raw_rem:
+            raise HTTPException(status_code=422, detail="lifecycle_remarks must not contain null bytes.")
+        rem = raw_rem.strip()
         if rem:
             custom["v10_lifecycle_remarks"] = rem
         else:
@@ -323,7 +360,13 @@ async def update_v10_entity(
     flag_modified(entity, "custom_data")
 
     # Sanity guard: Sunset / Decommission date cannot precede Discovery date
-    effective_entry_raw = custom.get("v10_entry_date")
+    effective_entry_raw = custom.get("v10_entry_date") or (
+        entity.entry_date.isoformat() if getattr(entity, "entry_date", None) else None
+    )
+    if not effective_entry_raw:
+        fy_digits = "".join(ch for ch in str(active_fy) if ch.isdigit())
+        if len(fy_digits) >= 2:
+            effective_entry_raw = f"20{fy_digits[:2]}-04-01"
     if effective_entry_raw and entity.disable_date is not None:
         try:
             effective_entry_dt = date.fromisoformat(str(effective_entry_raw)[:10])
@@ -340,7 +383,7 @@ async def update_v10_entity(
         for k, v in data.items()
         if k in ("p8", "p2", "p6", "p3", "p9", "p1", "p4", "p5", "p7") and v is not None
     }
-    mth, cfg = await active_methodology_and_config(session)
+    mth, cfg = await active_methodology_and_config(session, config_key=active_fy)
     era = (
         await session.execute(
             select(EntityRiskAssessment)
@@ -485,7 +528,7 @@ async def create_v10_entity(
             session, entity.id, active_fy.strip().upper(), init_status, updated_by_email=principal.email
         )
 
-    mth, cfg = await active_methodology_and_config(session)
+    mth, cfg = await active_methodology_and_config(session, config_key=active_fy)
     if mth is not None:
         scores = {p: int(getattr(payload, f"p{p}")) for p in (8, 2, 6, 3, 9, 1, 4, 5, 7)}
         wb_single = compute_v10_workbook(
@@ -666,7 +709,7 @@ async def import_v10_csv(
     if not reader.fieldnames:
         raise HTTPException(status_code=422, detail="CSV file is empty or missing headers.")
 
-    mth, cfg = await active_methodology_and_config(session)
+    mth, cfg = await active_methodology_and_config(session, config_key=active_fy)
     imported = 0
     errors: list[str] = []
 
@@ -958,6 +1001,20 @@ async def delete_v10_entity(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
+    cfg_row = (
+        await session.execute(
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
+        )
+    ).scalar_one_or_none()
+    if cfg_row and isinstance(cfg_row.config_json, dict):
+        snaps = (cfg_row.config_json.get("ra_state") or {}).get("snapshots") or {}
+        if isinstance(snaps, dict):
+            used_in = [fy for fy, ids in snaps.items() if isinstance(ids, list) and entity.display_id in ids]
+            if used_in:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Cannot delete {entity.display_id}: referenced in Risk Assessment ({', '.join(sorted(used_in))}). Set a Sunset / Disable date instead.",
+                )
     await session.delete(entity)
     await session.commit()
     return await build_live_workbook(session, active_fy)
@@ -975,6 +1032,12 @@ async def get_ra_state(
     ).scalar_one_or_none()
     cfg = row.config_json if row and isinstance(row.config_json, dict) else {}
     state = cfg.get("ra_state")
+    cfg_rows = (
+        await session.execute(
+            select(V10MethodologyConfig.config_key).where(V10MethodologyConfig.config_key != "default")
+        )
+    ).scalars().all()
+    configured_years = sorted(list(cfg_rows))
     if not isinstance(state, dict):
         return {
             "year_tabs": ["FY 2627"],
@@ -982,6 +1045,7 @@ async def get_ra_state(
             "frozen_years": [],
             "snapshots": {},
             "prior_scores": {},
+            "configured_years": configured_years,
         }
     return {
         "year_tabs": state.get("year_tabs") or ["FY 2627"],
@@ -989,6 +1053,7 @@ async def get_ra_state(
         "frozen_years": state.get("frozen_years") or [],
         "snapshots": state.get("snapshots") or {},
         "prior_scores": state.get("prior_scores") or {},
+        "configured_years": configured_years,
     }
 
 
@@ -1006,8 +1071,33 @@ async def put_ra_state(
         )
     ).scalar_one_or_none()
     next_cfg = dict(row.config_json) if row and isinstance(row.config_json, dict) else {}
+    prev_tabs = set((next_cfg.get("ra_state") or {}).get("year_tabs") or [])
+    new_tabs = list(payload.get("year_tabs") or ["FY 2627"])
+    removed_tabs = [t for t in prev_tabs if t not in set(new_tabs)]
+    if removed_tabs and principal.role != "HIA_CAE":
+        raise HTTPException(
+            status_code=403,
+            detail=f"Only HIA_CAE can remove Financial Year tabs ({', '.join(removed_tabs)}).",
+        )
+    added_tabs = [t for t in new_tabs if t not in prev_tabs]
+    extra_keys = set((payload.get("snapshots") or {}).keys()) | set((payload.get("prior_scores") or {}).keys())
+    check_keys = set(added_tabs) | {k for k in extra_keys if k not in prev_tabs}
+    if check_keys:
+        cfg_rows = set(
+            (
+                await session.execute(
+                    select(V10MethodologyConfig.config_key).where(V10MethodologyConfig.config_key.in_(list(check_keys)))
+                )
+            ).scalars().all()
+        )
+        missing = sorted([t for t in check_keys if t not in cfg_rows])
+        if missing:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Cannot create Risk Assessment for {', '.join(missing)}: save its Configurator methodology first.",
+            )
     next_cfg["ra_state"] = {
-        "year_tabs": list(payload.get("year_tabs") or ["FY 2627"]),
+        "year_tabs": new_tabs,
         "blank_years": list(payload.get("blank_years") or []),
         "frozen_years": list(payload.get("frozen_years") or []),
         "snapshots": dict(payload.get("snapshots") or {}),
@@ -1016,3 +1106,56 @@ async def put_ra_state(
     await save_config_to_pg(session, next_cfg, updated_by_email=principal.email)
     await session.commit()
     return next_cfg["ra_state"]
+
+
+@router.get("/plan-overrides")
+async def get_plan_overrides(
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    row = (
+        await session.execute(
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
+        )
+    ).scalar_one_or_none()
+    cfg = row.config_json if row and isinstance(row.config_json, dict) else {}
+    overrides = cfg.get("plan_quarter_overrides")
+    return overrides if isinstance(overrides, dict) else {}
+
+
+@router.put("/plan-overrides")
+async def put_plan_overrides(
+    payload: dict[str, Any],
+    session: AsyncSession = Depends(get_db),
+    principal: Principal = Depends(require_audit_function),
+):
+    if principal.role != "HIA_CAE":
+        raise HTTPException(status_code=403, detail="Only HIA_CAE can modify Audit Plan quarter overrides.")
+    row = (
+        await session.execute(
+            select(V10MethodologyConfig).where(V10MethodologyConfig.config_key == "default")
+        )
+    ).scalar_one_or_none()
+    next_cfg = dict(row.config_json) if row and isinstance(row.config_json, dict) else {}
+    cur_overrides = dict(next_cfg.get("plan_quarter_overrides") or {})
+    fy = str(payload.get("fy") or "").strip()
+    fy_map = payload.get("overrides")
+    if fy and isinstance(fy_map, dict):
+        ra_tabs = set((next_cfg.get("ra_state") or {}).get("year_tabs") or [])
+        if fy not in ra_tabs:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Cannot save Audit Plan overrides for {fy}: create its Risk Assessment first.",
+            )
+        valid_q = {"Q1", "Q2", "Q3", "Q4"}
+        bad_q = [f"{k}={v}" for k, v in fy_map.items() if str(v) not in valid_q]
+        if bad_q:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid quarter values: {', '.join(bad_q)}. Must be one of Q1, Q2, Q3, Q4.",
+            )
+        cur_overrides[fy] = {str(k): str(v) for k, v in fy_map.items()}
+    next_cfg["plan_quarter_overrides"] = cur_overrides
+    await save_config_to_pg(session, next_cfg, updated_by_email=principal.email)
+    await session.commit()
+    return next_cfg["plan_quarter_overrides"]

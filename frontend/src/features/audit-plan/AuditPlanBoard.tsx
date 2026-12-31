@@ -68,6 +68,20 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
   const [dropTarget, setDropTarget] = useState<ColumnStatus | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [raState, setRaState] = useState<{ year_tabs: string[]; blank_years: string[] } | null>(null);
+  const [planEditMode, setPlanEditMode] = useState(false);
+  const [savingOverrides, setSavingOverrides] = useState(false);
+  const [hasUnsavedOverrides, setHasUnsavedOverrides] = useState(false);
+  const [quarterOverrides, setQuarterOverrides] = useState<Record<string, Record<string, string>>>({});
+
+  useEffect(() => {
+    if (!hasUnsavedOverrides) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasUnsavedOverrides]);
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
@@ -81,8 +95,35 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
         });
       })
       .catch(() => null);
+    apiFetch<Record<string, Record<string, string>>>("/api/v1/v10/plan-overrides", { cache: "no-store" })
+      .then((res) => {
+        if (!active || !res || typeof res !== "object") return;
+        setQuarterOverrides(res);
+      })
+      .catch(() => null);
     return () => { active = false; };
   }, [activeFy]);
+
+  async function saveQuarterOverrides() {
+    setSavingOverrides(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const fyMap = quarterOverrides[activeFy] ?? {};
+      const updated = await apiFetch<Record<string, Record<string, string>>>("/api/v1/v10/plan-overrides", {
+        method: "PUT",
+        body: JSON.stringify({ fy: activeFy, overrides: fyMap }),
+      });
+      if (updated && typeof updated === "object") setQuarterOverrides(updated);
+      setPlanEditMode(false);
+      setHasUnsavedOverrides(false);
+      setMsg(`Saved ${formatFyLong(activeFy)} Audit Plan quarter changes to PostgreSQL.`);
+    } catch (err) {
+      setError(err instanceof Error ? `Failed to save overrides: ${err.message}` : "Failed to save overrides.");
+    } finally {
+      setSavingOverrides(false);
+    }
+  }
 
   const missingRaForFy = Boolean(
     raState && (!raState.year_tabs.includes(activeFy) || raState.blank_years.includes(activeFy))
@@ -213,7 +254,17 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
       return `${fmt(revStart)} to ${fmt(revEnd)}`;
     };
 
-    const yearOffset = fyStartYear - 2026;
+    const baseStartYear = (() => {
+      const tabs = raState?.year_tabs ?? [];
+      const years = tabs
+        .map((t) => {
+          const d = t.replace(/[^0-9]/g, "");
+          return d.length === 4 ? 2000 + Number(d.slice(0, 2)) : null;
+        })
+        .filter((y): y is number => y !== null);
+      return years.length > 0 ? Math.min(...years) : 2026;
+    })();
+    const yearOffset = fyStartYear - baseStartYear;
     const isDueInFy = (cycleMonths: number): boolean => {
       if (cycleMonths <= 12) return true;
       if (cycleMonths === 24) return yearOffset >= 1 && yearOffset % 2 === 1;
@@ -238,11 +289,21 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
           : (u.entity_id.startsWith("ENT-")
               ? `AUD-${u.entity_id.slice(4)}`
               : (u.audit_id || plan?.audit_id || u.entity_id));
-        const quarterVal = quarterByRating(u.composite_rating);
+        const suggestedQ = quarterByRating(u.composite_rating);
+        const quarterVal = quarterOverrides[activeFy]?.[u.entity_id] || suggestedQ;
         const auditId = baseAuditId.endsWith(`-${quarterVal}`) ? baseAuditId : `${baseAuditId}-${quarterVal}`;
+        const fmt = (d: Date) =>
+          d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).replace(/ /g, "-");
+        const qStartMonth = quarterVal === "Q1" ? 4 : quarterVal === "Q2" ? 7 : quarterVal === "Q3" ? 10 : 1;
+        const qStartYear = quarterVal === "Q4" ? fyStartYear + 1 : fyStartYear;
+        const qAuditStart = new Date(Date.UTC(qStartYear, qStartMonth - 1, 1));
+        const qRevEnd = new Date(qAuditStart.getTime() - 86400000);
+        const basePeriod = plan?.review_period ?? u.active_fy_period;
         const reviewPeriod = !hasPriorLedgerData
           ? rollingLast12Months(quarterVal)
-          : (plan?.review_period ?? u.active_fy_period);
+          : basePeriod && basePeriod.includes(" to ")
+            ? `${basePeriod.split(" to ")[0].trim()} to ${fmt(qRevEnd)}`
+            : rollingLast12Months(quarterVal);
         return {
           entity_id: u.entity_id,
           entity_name: u.entity_name,
@@ -264,7 +325,7 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
         if (ra !== rb) return ra - rb;
         return a.quarter.localeCompare(b.quarter) || a.entity_id.localeCompare(b.entity_id);
       });
-  }, [wb.universe, activeFy, planByEntity, ledgerByEntity, hasPriorLedgerData, missingRaForFy]);
+  }, [wb.universe, activeFy, planByEntity, ledgerByEntity, hasPriorLedgerData, missingRaForFy, quarterOverrides]);
 
   const cards = useMemo<KanbanCard[]>(() => {
     const q = search.trim().toLowerCase();
@@ -520,6 +581,29 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
               </button>
             ))}
           </div>
+          {canManagePlan && (
+            <>
+              <button
+                type="button"
+                disabled={savingOverrides}
+                onClick={() => void saveQuarterOverrides()}
+                className="h-8 rounded-lg border border-emerald-600/30 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 disabled:opacity-50"
+              >
+                {savingOverrides ? "Saving…" : "Save"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlanEditMode((v) => !v)}
+                className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
+                  planEditMode
+                    ? "bg-amber-600 text-white hover:bg-amber-700"
+                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                {planEditMode ? "Done Editing" : "Edit"}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -632,7 +716,32 @@ export function AuditPlanBoard({ wb, activeFy, onWorkbookUpdated }: Props) {
                   <td className="px-4 py-2.5 font-semibold text-slate-900">
                     {card.entity_name}
                   </td>
-                  <td className="px-3 py-2.5 text-center font-mono font-semibold text-slate-700">{card.quarter}</td>
+                  <td className="px-3 py-2.5 text-center font-mono font-semibold text-slate-700" onClick={(e) => planEditMode && e.stopPropagation()}>
+                    {planEditMode && canManagePlan ? (
+                      <select
+                        value={card.quarter}
+                        onChange={(e) => {
+                          const nextQ = e.target.value;
+                          setHasUnsavedOverrides(true);
+                          setQuarterOverrides((prev) => ({
+                            ...prev,
+                            [activeFy]: {
+                              ...(prev[activeFy] ?? {}),
+                              [card.entity_id]: nextQ,
+                            },
+                          }));
+                        }}
+                        aria-label={`Scheduled quarter for ${card.entity_name}`}
+                        className="h-7 rounded-md border border-slate-300 bg-white px-1.5 font-mono text-xs font-semibold text-slate-900 focus:border-slate-500 focus:outline-none"
+                      >
+                        {(["Q1", "Q2", "Q3", "Q4"] as const).map((q) => (
+                          <option key={q} value={q}>{q}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      card.quarter
+                    )}
+                  </td>
                   <td className="px-3 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                     {card.review_period && card.review_period !== "—" ? card.review_period : formatFyLong(activeFy)}
                   </td>

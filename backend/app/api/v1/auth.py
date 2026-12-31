@@ -42,12 +42,27 @@ class MagicVerifyOtpIn(BaseModel):
     otp: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
+import time as _time
+_OTP_REQ_TIMES: dict[str, list[float]] = {}
+
+
+def _check_email_rate_window(email: str, max_requests: int = 3, window_seconds: int = 900) -> bool:
+    now = _time.monotonic()
+    bucket = [ts for ts in _OTP_REQ_TIMES.get(email, []) if now - ts < window_seconds]
+    if len(bucket) >= max_requests:
+        _OTP_REQ_TIMES[email] = bucket
+        return False
+    bucket.append(now)
+    _OTP_REQ_TIMES[email] = bucket
+    return True
+
+
 @router.post("/request-otp")
 async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSession = Depends(get_db)):
     email = payload.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
-    # OTP rate limit disabled for unrestricted requests
-    # if not await check_otp_rate_limit_db(session, email, ip):
+    # Temporarily disabled for testing:
+    # if not _check_email_rate_window(email) or not await check_otp_rate_limit_db(session, email, ip):
     #     raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
 
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
@@ -269,9 +284,8 @@ async def magic_request_otp(token: str, request: Request, session: AsyncSession 
     if not (await session.execute(select(DomainWhitelist.id).where(DomainWhitelist.domain == domain))).scalar_one_or_none():
         raise HTTPException(status_code=403, detail="Auditee email domain is no longer whitelisted.")
     ip = request.client.host if request.client else "unknown"
-    # OTP rate limit disabled for unrestricted requests
-    # if not await check_otp_rate_limit_db(session, link.auditee_email, ip):
-    #     raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
+    if not await check_otp_rate_limit_db(session, link.auditee_email, ip):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
     otp = generate_otp_code()
     now = utc_now()
     ttl = await policy_int(session, "otp_ttl_minutes", settings.otp_ttl_minutes)

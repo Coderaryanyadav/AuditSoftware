@@ -37,6 +37,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [plannedFys, setPlannedFys] = useState<Set<string>>(() => new Set(["FY 2627"]));
+  const [quarterOverrides, setQuarterOverrides] = useState<Record<string, Record<string, string>>>({});
 
   useEffect(() => {
     let active = true;
@@ -48,8 +49,14 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
         setPlannedFys(new Set(tabs.filter((fy) => !blanks.has(fy))));
       })
       .catch(() => null);
+    apiFetch<Record<string, Record<string, string>>>("/api/v1/v10/plan-overrides", { cache: "no-store" })
+      .then((res) => {
+        if (!active || !res || typeof res !== "object") return;
+        setQuarterOverrides(res);
+      })
+      .catch(() => null);
     return () => { active = false; };
-  }, []);
+  }, [activeFy]);
 
   const isEntityDueInFy = (entityId: string, _fy: string): boolean => {
     const u = wb.universe.find((x) => x.entity_id === entityId);
@@ -269,7 +276,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                               <span className="mt-0.5 font-mono text-[10px] tabular-nums opacity-80 whitespace-nowrap">
                                 {(() => {
                                   const u = wb.universe.find((x) => x.entity_id === row.entity_id);
-                                  const q = u
+                                  const suggestedQ = u
                                     ? (u.composite_rating === "EH" || u.composite_rating === "VH"
                                         ? "Q1"
                                         : u.composite_rating === "H"
@@ -278,6 +285,7 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                                             ? "Q3"
                                             : "Q4")
                                     : "Q1";
+                                  const q = quarterOverrides[fy]?.[row.entity_id] || suggestedQ;
                                   const digits = fy.replace(/[^0-9]/g, "");
                                   const fyStart = digits.length === 4 ? 2000 + Number(digits.slice(0, 2)) : 2026;
                                   const startMonth = q === "Q1" ? 4 : q === "Q2" ? 7 : q === "Q3" ? 10 : 1;
@@ -287,7 +295,9 @@ export function PeriodLedgerPanel({ wb, activeFy, editMode, onEditModeChange, on
                                   const revStart = new Date(Date.UTC(revEnd.getUTCFullYear() - 1, revEnd.getUTCMonth(), revEnd.getUTCDate() + 1));
                                   const fmt = (d: Date) =>
                                     d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).replace(/ /g, "-");
-                                  return `${fmt(revStart)} to ${fmt(revEnd)}`;
+                                  const rawCell = row.cells[fy] ?? "";
+                                  const startPart = rawCell.includes(" to ") ? rawCell.split(" to ")[0].trim() : fmt(revStart);
+                                  return `${startPart} to ${fmt(revEnd)}`;
                                 })()}
                               </span>
                             </div>
