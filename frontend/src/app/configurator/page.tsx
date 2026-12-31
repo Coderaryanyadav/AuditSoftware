@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/AppShell";
 import { ThresholdsAndRulesPanel } from "@/components/ThresholdsAndRulesPanel";
+import { apiFetch } from "@/lib/api";
 import { useV10Workbook } from "@/features/universe/useV10Workbook";
 import { globalFyToV10 } from "@/lib/v10";
 import { useAuthStore } from "@/store/authStore";
@@ -23,13 +24,15 @@ export default function ConfiguratorPage() {
   const { wb, setWb, loading, error, load } = useV10Workbook(activeFy);
 
   useEffect(() => {
-    fetch("/api/v1/v10/ra-state", { credentials: "include", cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : null))
+    apiFetch<{ configured_years?: string[]; year_tabs?: string[] }>("/api/v1/v10/ra-state")
       .then((data) => {
-        if (Array.isArray(data?.configured_years) && data.configured_years.length > 0) {
-          setYearTabs(data.configured_years);
+        const merged = Array.from(
+          new Set([...(data?.configured_years ?? []), ...(data?.year_tabs ?? [])])
+        ).sort();
+        if (merged.length > 0) {
+          setYearTabs(merged);
           try {
-            localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(data.configured_years));
+            localStorage.setItem(TABS_STORAGE_KEY, JSON.stringify(merged));
           } catch {
             // ignore
           }
@@ -106,10 +109,8 @@ export default function ConfiguratorPage() {
     if (canEdit && wb) {
       setSaveError(null);
       try {
-        const res = await fetch(`/api/v1/v10/methodology?active_fy=${encodeURIComponent(fy)}`, {
+        await apiFetch(`/api/v1/v10/methodology?active_fy=${encodeURIComponent(fy)}`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
           body: JSON.stringify({
             table_1a: wb.methodology.table_1a,
             table_1b: wb.methodology.table_1b,
@@ -118,10 +119,6 @@ export default function ConfiguratorPage() {
             matrix_cells: wb.methodology.matrix_cells,
           }),
         });
-        if (!res.ok) {
-          const text = await res.text().catch(() => "");
-          setSaveError(`Failed to initialize ${fy} methodology in PostgreSQL (${res.status}). ${text.slice(0, 120)}`);
-        }
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : `Failed to initialize ${fy} methodology.`);
       }
