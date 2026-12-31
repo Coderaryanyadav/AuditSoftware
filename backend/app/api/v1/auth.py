@@ -61,9 +61,8 @@ def _check_email_rate_window(email: str, max_requests: int = 3, window_seconds: 
 async def request_otp(payload: RequestOtpIn, request: Request, session: AsyncSession = Depends(get_db)):
     email = payload.email.strip().lower()
     ip = request.client.host if request.client else "unknown"
-    # Temporarily disabled for testing:
-    # if not _check_email_rate_window(email) or not await check_otp_rate_limit_db(session, email, ip):
-    #     raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
+    if not _check_email_rate_window(email) or not await check_otp_rate_limit_db(session, email, ip):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded: max 3 OTP requests per 15 minutes.")
 
     user = (await session.execute(select(User).where(User.email == email, User.is_active.is_(True)))).scalar_one_or_none()
     domain = email.split("@")[-1]
